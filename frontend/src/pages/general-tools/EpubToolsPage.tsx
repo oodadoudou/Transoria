@@ -18,6 +18,7 @@ import { TxtToEpubPage } from "./TxtToEpubPage";
 import { editorWasOpen, markEditorOpen } from "./epubEditorDraft";
 import { nativeEditor } from "@/bridge/native";
 import { ChevronLeft } from "lucide-react";
+import { EpubToolIcon } from "./EpubToolIcons";
 import styles from "./EpubToolsPage.module.css";
 
 type EpubToolPage = Exclude<GeneralToolsPage, "epubTools">;
@@ -150,8 +151,8 @@ export function EpubToolsPage({ initialTool = null }: EpubToolsPageProps) {
                   else navigate({ module: "general-tools", page: item.id });
                 }}
               >
+                <EpubToolIcon id={item.id} />
                 <span>{item.title}</span>
-                <strong>{text.open}</strong>
               </button>
             ))}
           </div>

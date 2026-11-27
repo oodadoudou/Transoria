@@ -1027,7 +1027,6 @@ export interface Messages {
       title: string;
       sub: string;
       intro: string;
-      open: string;
       close: string;
     };
     epubCompress: { title: string; sub: string };

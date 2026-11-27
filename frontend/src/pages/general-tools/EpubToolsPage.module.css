@@ -5,21 +5,30 @@
 }
 
 .toolButton {
-  display: grid;
-  grid-template-rows: 1fr auto;
-  gap: 6px;
-  min-height: 88px;
+  --tool-tile: #f6f1e8;
+  --tool-tile-line: rgba(17, 17, 20, 0.08);
+  --tool-gold: #b08d57;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
   border: 1px solid var(--hairline, #ece8e2);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--panel, #fffaf3);
   color: var(--ink, #2a2620);
-  padding: 14px;
+  padding: 12px 14px;
   text-align: left;
   cursor: pointer;
   transition:
     border-color 140ms ease,
     transform 140ms ease,
     background 140ms ease;
+}
+
+:global(:root[data-theme="dark"]) .toolButton {
+  --tool-tile: #2a2721;
+  --tool-tile-line: rgba(245, 241, 232, 0.1);
+  --tool-gold: #c9ad78;
 }
 
 .toolButton:hover {
@@ -32,17 +41,48 @@
   transform: translateY(0);
 }
 
-.toolButton span {
+.toolButton > span:last-child {
+  min-width: 0;
   font-size: 15px;
   font-weight: 750;
 }
 
-.toolButton strong {
-  color: var(--ink, #2a2620);
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.toolIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--tool-tile-line);
+  border-radius: 9px;
+  background: var(--tool-tile);
+}
+
+.toolIcon svg {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.iconInk {
+  stroke: var(--ink, #2a2620);
+}
+
+.iconGold {
+  stroke: var(--tool-gold);
+}
+
+.iconGoldFill {
+  fill: var(--tool-gold);
+}
+
+.iconLetter {
+  fill: var(--ink, #2a2620);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 10px;
 }
 
 .overlay {
@@ -213,7 +253,6 @@
 }
 
 
-:global(:root[data-theme='dark']) .toolButton strong,
 :global(:root[data-theme='dark']) .dialogHeader h2 {
   color: var(--ink);
 }

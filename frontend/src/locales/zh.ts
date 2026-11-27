@@ -1489,7 +1489,6 @@ export const zh: Messages = {
       title: "EPUB 工具",
       sub: "把 EPUB 压缩、合并、转换、元数据、修复和 TXT 转 EPUB 集中在一个页面中。",
       intro: "选择一个工具后会打开独立弹窗，保留原有功能和任务缓存。",
-      open: "打开",
       close: "关闭",
     },
     epubCompress: {

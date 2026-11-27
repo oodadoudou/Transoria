@@ -1534,7 +1534,6 @@ export const en: Messages = {
       sub: "EPUB compression, merge, conversion, metadata, repair, and TXT to EPUB now live in one compact workspace.",
       intro:
         "Pick a tool to open its focused dialog. Existing behavior and task cache are preserved.",
-      open: "Open",
       close: "Close",
     },
     epubCompress: {
