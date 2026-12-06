@@ -1119,6 +1119,11 @@ export const en: Messages = {
       regeneratePartial:
         "Regenerated {n} files, but some files failed: {reason}",
       regenerateFailed: "Regenerate failed: {reason}",
+      sourceMissingTitle: "Original book not found",
+      sourceMissingBody: "The original book was moved, renamed or changed. Choose the folder it is in now to continue.",
+      sourceMissingWrongFolder: "No file in this folder matches the original book. Choose another folder.",
+      sourceMissingPick: "Choose folder",
+      sourceMissingCancel: "Cancel",
       regenerateFailureReasons: {
         noMatchingTranslations:
           "The source file does not match this task cache: no translated segments matched this file. The original input may have been moved/replaced, or an old-version cache was regenerated directly.",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -201,6 +202,14 @@ def test_orchestrator_translates_txt_file_end_to_end(tmp_path: Path) -> None:
     assert stats["failed_subtasks"] == 0
     assert stats["input_tokens"] >= 10
     assert stats["output_tokens"] >= 20
+    recorded = orchestrator.cache.load_record(result.task_id).metadata["source_files"]
+    assert recorded == [
+        {
+            "path": "Sample Novel.txt",
+            "size": source.stat().st_size,
+            "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        }
+    ]
 
 
 def test_advanced_routes_translate_chunks_with_both_profiles(

@@ -50,6 +50,7 @@ _POSSIBLE_DUPLICATE_REASON = "adjacent_translation_possible_duplicate"
 _TERM_INCONSISTENCY_TAG = "term_inconsistency"
 _TERM_INCONSISTENCY_REASON = "glossary_term_translation_inconsistent"
 _GLOSSARY_NOT_APPLIED_TAG = "glossary_not_applied"
+SOURCE_MISSING_MESSAGE_KEY = "proofreading.source_missing"
 _GLOSSARY_NOT_APPLIED_REASON = "glossary_term_target_missing"
 _DUPLICATE_SCAN_MIN_TRANSLATION_LENGTH = 4
 _DUPLICATE_SCAN_WINDOW = 3
@@ -1050,9 +1051,13 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
             TranslationConfig,
         )
         from transoria.workflows.translation.orchestrator import (  # noqa: PLC0415
+            _parse_documents,
             _prepare_segments,
             _scan_and_parse,
             _write_outputs,
+        )
+        from transoria.workflows.translation.source_files import (  # noqa: PLC0415
+            locate_sources,
         )
         from transoria.workflows.translation.rules import Glossary  # noqa: PLC0415
 
@@ -1072,11 +1077,22 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
                 details={"task_id": task_id},
             )
 
-        input_dir = Path(input_dir_str)
-        if not input_dir.exists():
-            raise BridgeError.not_found(
-                f"input folder {input_dir_str!r} no longer exists.",
-                details={"task_id": task_id, "input_dir": input_dir_str},
+        relocated_dir = str(payload.get("input_dir") or "").strip()
+        input_dir = Path(relocated_dir or input_dir_str).expanduser()
+        recorded_sources = record_metadata.get("source_files")
+        located_sources = None
+        if isinstance(recorded_sources, list) and recorded_sources:
+            located_sources = locate_sources(input_dir, recorded_sources)
+            if located_sources is None:
+                raise _source_missing(task_id, input_dir)
+        elif not input_dir.is_dir():
+            raise _source_missing(task_id, input_dir)
+        if relocated_dir and str(input_dir) != input_dir_str:
+            service.cache.save_task(
+                replace(
+                    snapshot.record,
+                    metadata={**record_metadata, "input_dir": str(input_dir)},
+                )
             )
 
         # Build a minimal TranslationConfig sufficient for the writer.
@@ -1134,18 +1150,15 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
         )
 
         try:
-            parsed_files = _scan_and_parse(config.input_dir, buffer_epub_archives=False)
-        except FileNotFoundError as exc:
-            raise BridgeError.not_found(
-                f"input folder {input_dir_str!r} no longer exists.",
-                details={"task_id": task_id, "input_dir": input_dir_str},
-            ) from exc
-        if not parsed_files:
-            raise BridgeError.invalid_argument(
-                f"input folder {input_dir_str!r} contains no .epub or .txt files; "
-                "the original source may have been moved or renamed.",
-                details={"task_id": task_id, "input_dir": input_dir_str},
+            parsed_files = (
+                _parse_documents(located_sources, buffer_epub_archives=False)
+                if located_sources is not None
+                else _scan_and_parse(config.input_dir, buffer_epub_archives=False)
             )
+        except FileNotFoundError as exc:
+            raise _source_missing(task_id, input_dir) from exc
+        if not parsed_files:
+            raise _source_missing(task_id, input_dir)
         _flat, prepared_per_file = _prepare_segments(parsed_files, config)
 
         translations_by_segment = _collect_translations_from_cache(snapshot)
@@ -1326,3 +1339,12 @@ def register(router: BridgeRouter, *, service: TaskService) -> None:
 
 
 __all__ = ["register"]
+
+
+def _source_missing(task_id: str, input_dir: Path) -> BridgeError:
+    return BridgeError(
+        "bridge.not_found",
+        f"the original source files are no longer in {str(input_dir)!r}.",
+        message_key=SOURCE_MISSING_MESSAGE_KEY,
+        details={"task_id": task_id, "input_dir": str(input_dir)},
+    )

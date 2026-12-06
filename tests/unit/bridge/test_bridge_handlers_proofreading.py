@@ -1555,8 +1555,71 @@ def test_regenerate_outputs_rejects_input_dir_with_no_supported_files(
             "proofreading.regenerate_outputs",
             {"task_id": "translation-pf-empty-input"},
         )
-    assert caught.value.code == "bridge.invalid_argument"
-    assert "no .epub or .txt" in caught.value.payload.message
+    assert caught.value.code == "bridge.not_found"
+    assert caught.value.payload.message_key == "proofreading.source_missing"
+
+
+def test_regenerate_outputs_finds_moved_source_by_fingerprint(router_and_service):
+    from transoria.workflows.translation.source_files import source_fingerprints
+
+    router, service, tmp_path = router_and_service
+    original_dir = tmp_path / "in"
+    original_dir.mkdir()
+    source = original_dir / "sample.txt"
+    source.write_text("안녕\n산\n", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    _seed_translation_task(
+        service,
+        task_id="translation-pf-moved",
+        input_dir=original_dir,
+        output_dir=output_dir,
+        file_segments=[("0:0", "안녕", "你好"), ("0:1", "산", "山")],
+        metadata_overrides={"source_files": source_fingerprints([source], original_dir)},
+    )
+    moved_dir = tmp_path / "library"
+    moved_dir.mkdir()
+    (moved_dir / "another-book.txt").write_text("다른 책\n", encoding="utf-8")
+    source.rename(moved_dir / "renamed.txt")
+    original_dir.rmdir()
+
+    with pytest.raises(BridgeError) as caught:
+        router.call("proofreading.regenerate_outputs", {"task_id": "translation-pf-moved"})
+    assert caught.value.payload.message_key == "proofreading.source_missing"
+
+    response = router.call(
+        "proofreading.regenerate_outputs",
+        {"task_id": "translation-pf-moved", "input_dir": str(moved_dir)},
+    )
+
+    assert len(response["translated_files"]) == 1
+    assert "山" in Path(response["translated_files"][0]).read_text(encoding="utf-8")
+    assert service.cache.load_record("translation-pf-moved").metadata["input_dir"] == str(moved_dir)
+
+
+def test_regenerate_outputs_rejects_an_edited_source(router_and_service):
+    from transoria.workflows.translation.source_files import source_fingerprints
+
+    router, service, tmp_path = router_and_service
+    input_dir = tmp_path / "in"
+    input_dir.mkdir()
+    source = input_dir / "sample.txt"
+    source.write_text("안녕\n", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    _seed_translation_task(
+        service,
+        task_id="translation-pf-edited",
+        input_dir=input_dir,
+        output_dir=output_dir,
+        file_segments=[("0:0", "안녕", "你好")],
+        metadata_overrides={"source_files": source_fingerprints([source], input_dir)},
+    )
+    source.write_text("잘 가\n", encoding="utf-8")
+
+    with pytest.raises(BridgeError) as caught:
+        router.call("proofreading.regenerate_outputs", {"task_id": "translation-pf-edited"})
+    assert caught.value.payload.message_key == "proofreading.source_missing"
 
 
 def test_regenerate_outputs_rejects_missing_metadata(router_and_service):

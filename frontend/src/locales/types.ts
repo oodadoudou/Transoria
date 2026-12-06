@@ -662,6 +662,11 @@ export interface Messages {
       regenerateSuccess: string;
       regeneratePartial: string;
       regenerateFailed: string;
+      sourceMissingTitle: string;
+      sourceMissingBody: string;
+      sourceMissingWrongFolder: string;
+      sourceMissingPick: string;
+      sourceMissingCancel: string;
       regenerateFailureReasons: {
         noMatchingTranslations: string;
         cacheSegmentMismatch: string;

@@ -1098,6 +1098,11 @@ export const zh: Messages = {
       regenerateSuccess: "已重新生成 {n} 个文件。",
       regeneratePartial: "已重新生成 {n} 个文件，但部分文件失败：{reason}",
       regenerateFailed: "重新生成失败：{reason}",
+      sourceMissingTitle: "找不到原文",
+      sourceMissingBody: "原书已被移动、改名或修改。选择它现在所在的文件夹后会继续生成。",
+      sourceMissingWrongFolder: "这个文件夹里没有与原书一致的文件。请重新选择。",
+      sourceMissingPick: "选择文件夹",
+      sourceMissingCancel: "取消",
       regenerateFailureReasons: {
         noMatchingTranslations:
           "源文件和任务缓存对不上：这个文件没有匹配到任何已翻译段落。可能是原输入文件被移动、替换或用旧版本缓存直接重新生成。",

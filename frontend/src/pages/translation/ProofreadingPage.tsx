@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { format, useI18n, useMessages } from "@/locales";
 import {
   BridgeError,
+  dialogsBridge,
   proofreadingBridge,
   type ModelProfile,
   type ProofreadingItem,
@@ -27,6 +28,7 @@ import { useModelProfiles } from "@/store/useModelProfilesStore";
 import { usePromptPresets } from "@/store/usePromptPresetsStore";
 import { useModuleSettings } from "@/store/useSettingsStore";
 import { AddGlossaryTermModal, type GlossaryTermDraft } from "@/components/AddGlossaryTermModal";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useWorkflowPresets } from "@/store/useWorkflowPresetsStore";
 import {
   EMPTY_PROOFREADING_RETRANSLATE_SESSION,
@@ -113,6 +115,7 @@ const EMPTY_RISK_COUNTS: RiskCounts = {
 };
 
 const REVIEW_RISK_MAX_RANK = 6;
+const SOURCE_MISSING_KEY = "proofreading.source_missing";
 const RETRANSLATE_CONCURRENCY_FALLBACK = 4;
 const RETRANSLATE_CONCURRENCY_AUTO_MAX = 48;
 const RETRANSLATE_FRONTEND_JOB_CAP = 50;
@@ -454,6 +457,7 @@ export function ProofreadingPage() {
   const [regenerateFeedback, setRegenerateFeedback] = useState<Feedback | null>(
     null,
   );
+  const [sourceMissing, setSourceMissing] = useState<{ bilingual: boolean; retried: boolean } | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [addTermDraft, setAddTermDraft] = useState<GlossaryTermDraft | null>(null);
   const [addingTerm, setAddingTerm] = useState(false);
@@ -1162,7 +1166,23 @@ export function ProofreadingPage() {
     }
   };
 
-  const handleRegenerate = async (bilingual = false) => {
+  const relocateSourceAndRegenerate = async () => {
+    const bilingual = sourceMissing?.bilingual ?? false;
+    setSourceMissing(null);
+    try {
+      const picked = await dialogsBridge.chooseInputDirectory();
+      if (picked.path) await handleRegenerate(bilingual, picked.path);
+    } catch (err) {
+      setRegenerateFeedback({
+        kind: "error",
+        text: format(m.regenerateFailed, {
+          reason: BridgeError.isBridgeError(err) ? `${err.code}: ${err.message}` : String(err),
+        }),
+      });
+    }
+  };
+
+  const handleRegenerate = async (bilingual = false, inputDir?: string) => {
     if (!activeTaskId || regenerating) return;
     setRegenerating(bilingual ? "bilingual" : "translated");
     setRegenerateFeedback(null);
@@ -1170,6 +1190,7 @@ export function ProofreadingPage() {
       const result = await proofreadingBridge.regenerateOutputs(
         activeTaskId,
         bilingual,
+        inputDir,
       );
       const total =
         result.translated_files.length + result.bilingual_files.length;
@@ -1191,6 +1212,10 @@ export function ProofreadingPage() {
         });
       }
     } catch (err) {
+      if (BridgeError.isBridgeError(err) && err.messageKey === SOURCE_MISSING_KEY) {
+        setSourceMissing({ bilingual, retried: Boolean(inputDir) });
+        return;
+      }
       setRegenerateFeedback({
         kind: "error",
         text: format(m.regenerateFailed, {
@@ -3030,6 +3055,16 @@ export function ProofreadingPage() {
           busy={addingTerm}
           onSave={(term) => void handleAddTerm(term)}
           onCancel={() => setAddTermDraft(null)}
+        />
+      ) : null}
+      {sourceMissing ? (
+        <ConfirmDialog
+          title={m.sourceMissingTitle}
+          body={sourceMissing.retried ? m.sourceMissingWrongFolder : m.sourceMissingBody}
+          confirm={m.sourceMissingPick}
+          cancel={m.sourceMissingCancel}
+          onConfirm={() => void relocateSourceAndRegenerate()}
+          onCancel={() => setSourceMissing(null)}
         />
       ) : null}
     </Panel>

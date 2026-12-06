@@ -509,7 +509,7 @@ export const proofreadingBridge = {
       dst,
     });
   },
-  regenerateOutputs(taskId: string, bilingual = false): Promise<{
+  regenerateOutputs(taskId: string, bilingual = false, inputDir?: string): Promise<{
     task_id: string;
     translated_files: string[];
     bilingual_files: string[];
@@ -523,6 +523,7 @@ export const proofreadingBridge = {
     return call("proofreading.regenerate_outputs", {
       task_id: taskId,
       bilingual,
+      ...(inputDir ? { input_dir: inputDir } : {}),
     });
   },
   retranslateSegment(

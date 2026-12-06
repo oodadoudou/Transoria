@@ -38,10 +38,10 @@ import json
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 from uuid import uuid4
 
-from transoria.domain import SubtaskStatus, TaskKind, TaskStatus
+from transoria.domain import DocumentFile, SubtaskStatus, TaskKind, TaskStatus
 from transoria.formats.epub_parser import parse_epub_file
 from transoria.formats.epub_writer import write_bilingual_epub, write_translated_epub
 from transoria.formats.scanner import scan_input_directory
@@ -89,6 +89,7 @@ from transoria.workflows.translation.runner import (
     TranslationSubtaskRunner,
     encode_subtask_payload,
 )
+from transoria.workflows.translation.source_files import source_fingerprints
 from transoria.workflows.translation.segment_state import (
     ACCEPTED_OVERRIDE_SEGMENTS_KEY,
     collect_segment_state_from_authoritative_subtasks,
@@ -212,6 +213,9 @@ class TranslationOrchestrator:
                 updated_at=started_at,
                 metadata={
                     "input_dir": str(config.input_dir),
+                    "source_files": source_fingerprints(
+                        [parsed.document.path for parsed in parsed_files], config.input_dir
+                    ),
                     "output_dir": str(config.output_dir),
                     "source_language": config.source_language.value,
                     "target_language": config.target_language.value,
@@ -629,9 +633,16 @@ def _should_split_failed_subtask(subtask: Subtask) -> bool:
 
 
 def _scan_and_parse(input_dir: Path, *, buffer_epub_archives: bool) -> tuple[_ParsedFile, ...]:
-    discovered = scan_input_directory(input_dir)
+    return _parse_documents(
+        scan_input_directory(input_dir), buffer_epub_archives=buffer_epub_archives
+    )
+
+
+def _parse_documents(
+    documents: Sequence[DocumentFile], *, buffer_epub_archives: bool
+) -> tuple[_ParsedFile, ...]:
     parsed: list[_ParsedFile] = []
-    for index, document_file in enumerate(discovered):
+    for index, document_file in enumerate(documents):
         if document_file.format.value == "txt":
             text_doc = parse_txt_file(document_file.path)
             parsed.append(
