@@ -538,6 +538,14 @@ def _create_release_zip() -> Path:
 
 def _run(cmd: list[str], *, cwd: Path) -> None:
     print("[build]", " ".join(cmd))
+    if cmd[0].lower().endswith((".cmd", ".bat")):
+        # Batch files (npm.cmd) run through cmd.exe. Pass /d so a broken
+        # HKCU/HKLM "Command Processor\AutoRun" entry on the build machine
+        # cannot turn a successful run into exit status 1. /s with the outer
+        # quotes keeps cmd from mangling a quoted path such as Program Files.
+        line = f'cmd.exe /d /s /c "{subprocess.list2cmdline(cmd)}"'
+        subprocess.run(line, cwd=cwd, check=True)
+        return
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
