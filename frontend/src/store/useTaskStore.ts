@@ -173,7 +173,8 @@ export type ProofreadingFilterKey =
   | "model_anomaly"
   | "untranslated"
   | "truncated"
-  | "format_rescue";
+  | "format_rescue"
+  | "ai_suggestion";
 
 export const DEFAULT_PROOFREADING_FILTERS: ProofreadingFilterKey[] = [
   "low_conf",

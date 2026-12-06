@@ -29,6 +29,10 @@ import { usePromptPresets } from "@/store/usePromptPresetsStore";
 import { useModuleSettings } from "@/store/useSettingsStore";
 import { AddGlossaryTermModal, type GlossaryTermDraft } from "@/components/AddGlossaryTermModal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import type { ReviewIssue } from "@/bridge";
+import { AiReviewDialog } from "./AiReviewDialog";
+import { AiReviewBar, SuggestionCard } from "./AiReviewPanel";
+import { useAiReview } from "./useAiReview";
 import { useWorkflowPresets } from "@/store/useWorkflowPresetsStore";
 import {
   EMPTY_PROOFREADING_RETRANSLATE_SESSION,
@@ -459,6 +463,10 @@ export function ProofreadingPage() {
   );
   const [sourceMissing, setSourceMissing] = useState<{ bilingual: boolean; retried: boolean } | null>(null);
   const [regenerateConfirm, setRegenerateConfirm] = useState<{ bilingual: boolean } | null>(null);
+  const [aiReviewOpen, setAiReviewOpen] = useState(false);
+  const [aiReviewIssue, setAiReviewIssue] = useState<ReviewIssue | null>(null);
+  const [aiReviewBusy, setAiReviewBusy] = useState(false);
+  const aiReview = useAiReview(activeTaskId, () => reloadProofreadingSnapshot());
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [addTermDraft, setAddTermDraft] = useState<GlossaryTermDraft | null>(null);
   const [addingTerm, setAddingTerm] = useState(false);
@@ -902,6 +910,16 @@ export function ProofreadingPage() {
     setDraftDst(selectedItem?.dst ?? "");
   }, [selectedItem]);
 
+  const aiPendingIds = useMemo(
+    () =>
+      new Set(
+        aiReview.pending
+          .filter((item) => aiReviewIssue === null || item.issue === aiReviewIssue)
+          .map((item) => item.segment_id),
+      ),
+    [aiReview.pending, aiReviewIssue],
+  );
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q && filters.size === 0) return proofreadingIndex.sortedItems;
@@ -919,7 +937,8 @@ export function ProofreadingPage() {
           (filters.has("model_anomaly") && meta?.modelAnomaly) ||
           (filters.has("untranslated") && meta?.untranslated) ||
           (filters.has("truncated") && meta?.truncated) ||
-          (filters.has("format_rescue") && meta?.formatRescue)
+          (filters.has("format_rescue") && meta?.formatRescue) ||
+          (filters.has("ai_suggestion") && aiPendingIds.has(item.segment_id))
         )
       ) {
         return false;
@@ -931,7 +950,7 @@ export function ProofreadingPage() {
         item.dst.toLowerCase().includes(q)
       );
     });
-  }, [proofreadingIndex, search, filters]);
+  }, [proofreadingIndex, search, filters, aiPendingIds]);
 
   const dirty = selectedItem !== null && draftDst !== (selectedItem?.dst ?? "");
 
@@ -951,6 +970,25 @@ export function ProofreadingPage() {
       ).length,
     [proofreadingIndex],
   );
+  const aiFlaggedIds = useMemo(
+    () =>
+      proofreadingIndex.sortedItems
+        .filter(
+          (item) =>
+            (proofreadingIndex.metaBySegmentId.get(item.segment_id)?.rank ?? 7) <= REVIEW_RISK_MAX_RANK,
+        )
+        .map((item) => item.segment_id),
+    [proofreadingIndex],
+  );
+  const resolveAiSuggestions = async (action: "accept" | "reject" | "undo", ids: string[]) => {
+    setAiReviewBusy(true);
+    try {
+      const skipped = await aiReview.resolve(action, ids);
+      if (skipped > 0) setFeedback({ kind: "error", text: format(m.aiReviewSkipped, { n: skipped }) });
+    } finally {
+      setAiReviewBusy(false);
+    }
+  };
   const requestRegenerate = (bilingual: boolean) => {
     if (remainingIssueCount > 0) {
       setRegenerateConfirm({ bilingual });
@@ -2237,6 +2275,13 @@ export function ProofreadingPage() {
             launcherVariant="bare"
           />
           <Button
+            variant="ghost"
+            onClick={() => setAiReviewOpen(true)}
+            disabled={!activeTaskId || aiReview.running}
+          >
+            {m.aiReviewAction}
+          </Button>
+          <Button
             onClick={() => requestRegenerate(false)}
             disabled={Boolean(regenerating) || !activeTaskId}
           >
@@ -2493,6 +2538,14 @@ export function ProofreadingPage() {
           </button>
           <button
             type="button"
+            className={`${styles.filterChip} ${filters.has("ai_suggestion") ? styles.filterChipActive : ""}`.trim()}
+            aria-pressed={filters.has("ai_suggestion")}
+            onClick={() => toggleFilter("ai_suggestion")}
+          >
+            {m.filterOnlyAiSuggestion}
+          </button>
+          <button
+            type="button"
             className={styles.filterChip}
             onClick={handleSelectNextRisk}
             disabled={!filteredHasRisk}
@@ -2739,6 +2792,28 @@ export function ProofreadingPage() {
         ) : null}
       </div>
 
+      <AiReviewBar
+        running={aiReview.running}
+        progress={aiReview.progress}
+        pending={aiReview.pending}
+        issue={aiReviewIssue}
+        onIssueChange={setAiReviewIssue}
+        onStop={aiReview.stop}
+        onAcceptAll={(ids) => void resolveAiSuggestions("accept", ids)}
+        onRejectAll={(ids) => void resolveAiSuggestions("reject", ids)}
+      />
+      {aiReview.error ? (
+        <div className={styles.aiReviewError} role="alert">
+          <span>
+            {(aiReview.error.messageKey && messages.errors.bridgeMessages[aiReview.error.messageKey]) ||
+              aiReview.error.message}
+          </span>
+          <Button size="sm" variant="quiet" onClick={aiReview.clearError}>
+            {messages.errors.dismiss}
+          </Button>
+        </div>
+      ) : null}
+
       <div className={styles.layout}>
         <div className={styles.tableContainer}>
           <div className={styles.tableHead}>
@@ -2837,6 +2912,14 @@ export function ProofreadingPage() {
                               ? m.statusEmpty
                               : m.statusOk}
                         </span>
+                        {aiPendingIds.has(item.segment_id) ? (
+                          <span
+                            className={`${styles.statusChip} ${styles.statusTerm}`}
+                            title={m.statusAiSuggestionHint}
+                          >
+                            {m.statusAiSuggestion}
+                          </span>
+                        ) : null}
                         {item.tags?.some((tag) =>
                           STRUCTURAL_REVIEW_TAGS.has(tag),
                         ) ? (
@@ -2928,6 +3011,15 @@ export function ProofreadingPage() {
                   onChange={(e) => setDraftDst(e.target.value)}
                 />
               </div>
+              {aiReview.suggestions.get(selectedItem.segment_id) ? (
+                <SuggestionCard
+                  suggestion={aiReview.suggestions.get(selectedItem.segment_id)!}
+                  busy={aiReviewBusy || dirty}
+                  onAccept={() => void resolveAiSuggestions("accept", [selectedItem.segment_id])}
+                  onReject={() => void resolveAiSuggestions("reject", [selectedItem.segment_id])}
+                  onUndo={() => void resolveAiSuggestions("undo", [selectedItem.segment_id])}
+                />
+              ) : null}
               <div className={styles.editorActions}>
                 <span className={styles.editorHint}>
                   {dirty ? (
@@ -3070,6 +3162,19 @@ export function ProofreadingPage() {
           busy={addingTerm}
           onSave={(term) => void handleAddTerm(term)}
           onCancel={() => setAddTermDraft(null)}
+        />
+      ) : null}
+      {aiReviewOpen ? (
+        <AiReviewDialog
+          flaggedIds={aiFlaggedIds}
+          selectedIds={proofreadingIndex.sortedItems
+            .filter((item) => selectedSegmentIds.has(item.segment_id))
+            .map((item) => item.segment_id)}
+          onStart={(ids) => {
+            setAiReviewOpen(false);
+            void aiReview.start(ids);
+          }}
+          onClose={() => setAiReviewOpen(false)}
         />
       ) : null}
       {regenerateConfirm ? (
