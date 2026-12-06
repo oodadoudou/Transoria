@@ -30,8 +30,7 @@ def _reply(lines: list[dict[str, str]]) -> TransportResult:
     )
 
 
-@pytest.fixture
-def review_env(tmp_path: Path):
+def _make_env(tmp_path: Path, file_segments: list[tuple[str, str, str]]):
     cache_root = tmp_path / "cache"
     cache_root.mkdir()
     transport = QueuedTransport()
@@ -65,14 +64,22 @@ def review_env(tmp_path: Path):
         task_id="translation-review",
         input_dir=tmp_path / "in",
         output_dir=tmp_path / "out",
-        file_segments=[
+        file_segments=file_segments,
+        metadata_overrides={"glossary": [{"src": "민지", "dst": "敏智", "info": "female"}]},
+    )
+    return router, transport
+
+
+@pytest.fixture
+def review_env(tmp_path: Path):
+    return _make_env(
+        tmp_path,
+        [
             ("0:0", "민지가 들어왔다.", "敏智进来了。"),
             ("0:1", "그녀가 웃었다.", "他笑了。"),
             ("0:2", "나는 떠났다.", "我离开了。"),
         ],
-        metadata_overrides={"glossary": [{"src": "민지", "dst": "敏智", "info": "female"}]},
     )
-    return router, transport
 
 
 def _dst(router: BridgeRouter, segment_id: str) -> str:
@@ -157,3 +164,17 @@ def test_review_without_a_model_reports_it(review_env, tmp_path: Path) -> None:
     with pytest.raises(BridgeError) as caught:
         router.call("proofreading.review_segments", {"task_id": "translation-review", "segment_ids": ["0:1"]})
     assert caught.value.payload.message_key == "model.not_selected"
+
+
+
+def test_review_context_reads_eight_before_and_three_after(tmp_path: Path) -> None:
+    router, transport = _make_env(
+        tmp_path, [(f"0:{index}", f"문장 {index}.", f"句子{index}。") for index in range(16)]
+    )
+    transport.responses.append(_reply([]))
+
+    router.call("proofreading.review_segments", {"task_id": "translation-review", "segment_ids": ["0:10"]})
+
+    user_prompt = transport.captured[0]["payload"]["messages"][-1]["content"]
+    context_ids = [index for index in range(16) if f'"id": "0:{index}"' in user_prompt and index != 10]
+    assert context_ids == [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13]

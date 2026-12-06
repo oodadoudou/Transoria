@@ -31,7 +31,8 @@ if TYPE_CHECKING:
 
 SUGGESTIONS_FILENAME = "review-suggestions.json"
 MAX_REVIEW_BATCH = 40
-CONTEXT_RADIUS = 2
+CONTEXT_BEFORE = 8
+CONTEXT_AFTER = 3
 
 Handler = Callable[[Mapping[str, object]], dict[str, object]]
 
@@ -235,7 +236,7 @@ def _context_items(
     picked: dict[int, ReviewItem] = {}
     for position in positions:
         file_key = _file_of(str(items[position]["segment_id"]))
-        for neighbour in range(position - CONTEXT_RADIUS, position + CONTEXT_RADIUS + 1):
+        for neighbour in range(position - CONTEXT_BEFORE, position + CONTEXT_AFTER + 1):
             if not 0 <= neighbour < len(items) or neighbour in picked:
                 continue
             segment_id = str(items[neighbour]["segment_id"])
