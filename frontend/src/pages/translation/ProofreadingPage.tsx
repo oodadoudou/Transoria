@@ -924,16 +924,17 @@ export function ProofreadingPage() {
 
   const reviewWasRunning = useRef(false);
   useEffect(() => {
-    if (reviewWasRunning.current && !aiReview.running && aiPendingIds.size > 0) {
+    if (reviewWasRunning.current && !aiReview.running && aiPendingIds.size + aiReview.blocked.length > 0) {
       setSuggestionView({ ids: [...aiPendingIds], initialId: null });
     }
     reviewWasRunning.current = aiReview.running;
-  }, [aiReview.running, aiPendingIds]);
+  }, [aiReview.running, aiPendingIds, aiReview.blocked.length]);
   const viewedSuggestions = useMemo(() => {
     if (!suggestionView) return [];
     const byId = new Map(aiReview.pending.map((item) => [item.segment_id, item]));
-    return suggestionView.ids.flatMap((id) => byId.get(id) ?? []);
-  }, [suggestionView, aiReview.pending]);
+    const blocked = aiReview.blocked.filter((item) => aiReviewIssue === null || item.issue === aiReviewIssue);
+    return [...suggestionView.ids.flatMap((id) => byId.get(id) ?? []), ...blocked];
+  }, [suggestionView, aiReview.pending, aiReview.blocked, aiReviewIssue]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -2801,6 +2802,7 @@ export function ProofreadingPage() {
         running={aiReview.running}
         progress={aiReview.progress}
         pending={aiReview.pending}
+        blockedCount={aiReview.blocked.length}
         issue={aiReviewIssue}
         onIssueChange={setAiReviewIssue}
         onStop={aiReview.stop}

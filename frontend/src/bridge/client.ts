@@ -482,11 +482,26 @@ export interface ReviewSuggestion {
   status: "pending" | "accepted";
 }
 
+export type ReviewCheck =
+  | "line_count"
+  | "source_residue"
+  | "line_break_drift"
+  | "truncated"
+  | "model_chatter"
+  | "function_word_residue"
+  | "target_language_weak"
+  | "glossary_dropped";
+
+export interface ReviewBlocked extends Omit<ReviewSuggestion, "status"> {
+  failed: ReviewCheck[];
+  dropped_term: string;
+}
+
 export interface ReviewBatchResult {
   task_id: string;
   reviewed: string[];
   suggestions: ReviewSuggestion[];
-  rejected: Array<{ segment_id: string; reason: string }>;
+  rejected: ReviewBlocked[];
   usage: { input_tokens: number; output_tokens: number };
 }
 

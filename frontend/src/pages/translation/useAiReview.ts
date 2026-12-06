@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BridgeError, proofreadingBridge, type ReviewSuggestion } from "@/bridge";
+import { BridgeError, proofreadingBridge, type ReviewBlocked, type ReviewSuggestion } from "@/bridge";
 
 const REVIEW_BATCH_SIZE = 20;
 const REVIEW_CONCURRENCY = 4;
@@ -7,6 +7,7 @@ const REVIEW_CONCURRENCY = 4;
 export interface AiReviewProgress {
   done: number;
   total: number;
+  suggested: number;
   rejected: number;
   tokens: number;
 }
@@ -14,6 +15,7 @@ export interface AiReviewProgress {
 export interface AiReviewState {
   suggestions: Map<string, ReviewSuggestion>;
   pending: ReviewSuggestion[];
+  blocked: ReviewBlocked[];
   running: boolean;
   progress: AiReviewProgress | null;
   error: BridgeError | null;
@@ -38,6 +40,7 @@ function toMap(list: ReviewSuggestion[]): Map<string, ReviewSuggestion> {
 
 export function useAiReview(taskId: string | null, onApplied: () => Promise<unknown>): AiReviewState {
   const [suggestions, setSuggestions] = useState<Map<string, ReviewSuggestion>>(new Map());
+  const [blocked, setBlocked] = useState<ReviewBlocked[]>([]);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<AiReviewProgress | null>(null);
   const [error, setError] = useState<BridgeError | null>(null);
@@ -45,6 +48,7 @@ export function useAiReview(taskId: string | null, onApplied: () => Promise<unkn
 
   useEffect(() => {
     setSuggestions(new Map());
+    setBlocked([]);
     setProgress(null);
     setError(null);
     if (!taskId) return;
@@ -72,7 +76,8 @@ export function useAiReview(taskId: string | null, onApplied: () => Promise<unkn
       stopRef.current = false;
       setError(null);
       setRunning(true);
-      setProgress({ done: 0, total: segmentIds.length, rejected: 0, tokens: 0 });
+      setBlocked([]);
+      setProgress({ done: 0, total: segmentIds.length, suggested: 0, rejected: 0, tokens: 0 });
       let next = 0;
       const worker = async () => {
         while (!stopRef.current && next < batches.length) {
@@ -85,11 +90,13 @@ export function useAiReview(taskId: string | null, onApplied: () => Promise<unkn
               for (const item of result.suggestions) merged.set(item.segment_id, item);
               return merged;
             });
+            if (result.rejected.length > 0) setBlocked((prev) => [...prev, ...result.rejected]);
             setProgress((prev) =>
               prev
                 ? {
                     ...prev,
                     done: prev.done + batch.length,
+                    suggested: prev.suggested + result.suggestions.length,
                     rejected: prev.rejected + result.rejected.length,
                     tokens: prev.tokens + result.usage.input_tokens + result.usage.output_tokens,
                   }
@@ -135,6 +142,7 @@ export function useAiReview(taskId: string | null, onApplied: () => Promise<unkn
   return {
     suggestions,
     pending,
+    blocked,
     running,
     progress,
     error,

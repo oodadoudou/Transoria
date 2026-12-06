@@ -1,3 +1,5 @@
+import type { ReviewCheck } from "@/bridge";
+
 /** Shape of every locale catalogue. Both en.ts and zh.ts implement this. */
 export interface Messages {
   brand: { name: string };
@@ -674,6 +676,11 @@ export interface Messages {
       aiReviewReject: string;
       aiReviewAccept: string;
       aiReviewSkipped: string;
+      aiReviewNoIssues: string;
+      aiReviewFailed: string;
+      aiReviewCopy: string;
+      aiReviewCopied: string;
+      aiReviewChecks: Record<ReviewCheck, string>;
       aiReviewView: string;
       aiReviewClose: string;
       aiReviewBefore: string;

@@ -103,7 +103,9 @@ def test_review_proposes_gated_suggestions_without_touching_translations(review_
     )
 
     assert [s["segment_id"] for s in result["suggestions"]] == ["0:1"]
-    assert [r["segment_id"] for r in result["rejected"]] == ["0:2"]
+    assert [(r["segment_id"], r["suggested_dst"], r["failed"]) for r in result["rejected"]] == [
+        ("0:2", "나는 走了。", ["source_residue"])
+    ]
     assert result["usage"] == {"input_tokens": 120, "output_tokens": 30}
     user_prompt = transport.captured[0]["payload"]["messages"][-1]["content"]
     assert "민지 -> 敏智 (female)" in user_prompt

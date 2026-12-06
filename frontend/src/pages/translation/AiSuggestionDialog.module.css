@@ -140,3 +140,8 @@
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
+
+.failed .label,
+.failed .reason {
+  color: var(--warning, #8a4b0c);
+}

@@ -25,7 +25,7 @@ export {
   tasksBridge,
   updatesBridge,
 } from "./client";
-export type { ProofreadingItem, ProofreadingSnapshot, ReviewBatchResult, ReviewIssue, ReviewSuggestion } from "./client";
+export type { ProofreadingItem, ProofreadingSnapshot, ReviewBatchResult, ReviewBlocked, ReviewCheck, ReviewIssue, ReviewSuggestion } from "./client";
 export type {
   TranslationRuleKind,
   TextPreserveRulePayload,

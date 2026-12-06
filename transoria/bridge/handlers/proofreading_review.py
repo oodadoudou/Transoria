@@ -153,7 +153,7 @@ def build_review_handlers(
             "task_id": task_id,
             "reviewed": wanted,
             "suggestions": [{**suggestion.to_dict(), "status": "pending"} for suggestion in suggestions],
-            "rejected": [{"segment_id": item.segment_id, "reason": item.reason} for item in rejected],
+            "rejected": [item.to_dict() for item in rejected],
             "usage": {
                 "input_tokens": response.usage.input_tokens,
                 "output_tokens": response.usage.output_tokens,

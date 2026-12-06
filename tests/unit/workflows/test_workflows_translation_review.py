@@ -64,9 +64,13 @@ def test_gate_drops_unchanged_and_rejects_unsafe_fixes() -> None:
     named = ReviewItem("0:5", "민지가 웃었다.", "敏智笑了。")
 
     assert _gate(ReviewProposal("0:2", "他笑了。 ", "other", ""), item) is None
-    assert isinstance(_gate(ReviewProposal("0:2", "그녀가 笑了。", "residue", ""), item), ReviewRejection)
-    assert isinstance(_gate(ReviewProposal("0:4", "第一行第二行", "other", ""), two_lines), ReviewRejection)
-    rejection = _gate(
-        ReviewProposal("0:5", "民智笑了。", "name", ""), named, [GlossaryTerm("민지", "敏智")]
+    residue = _gate(ReviewProposal("0:2", "그녀가 笑了。", "residue", "主语"), item)
+    assert residue == ReviewRejection(
+        ReviewSuggestion("0:2", "他笑了。", "그녀가 笑了。", "residue", "主语"), ("source_residue",)
     )
-    assert isinstance(rejection, ReviewRejection) and "敏智" in rejection.reason
+    split = _gate(ReviewProposal("0:4", "第一行第二行", "other", ""), two_lines)
+    assert isinstance(split, ReviewRejection) and split.failed == ("line_count",)
+    dropped = _gate(ReviewProposal("0:5", "民智笑了。", "name", ""), named, [GlossaryTerm("민지", "敏智")])
+    assert isinstance(dropped, ReviewRejection)
+    assert dropped.failed == ("glossary_dropped",) and dropped.dropped_term == "敏智"
+    assert dropped.to_dict()["suggested_dst"] == "民智笑了。"

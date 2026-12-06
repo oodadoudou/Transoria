@@ -95,8 +95,16 @@ class ReviewSuggestion:
 
 @dataclass(frozen=True)
 class ReviewRejection:
-    segment_id: str
-    reason: str
+    suggestion: ReviewSuggestion
+    failed: tuple[str, ...]
+    dropped_term: str = ""
+
+    @property
+    def segment_id(self) -> str:
+        return self.suggestion.segment_id
+
+    def to_dict(self) -> dict[str, object]:
+        return {**self.suggestion.to_dict(), "failed": list(self.failed), "dropped_term": self.dropped_term}
 
 
 def build_review_system_prompt(
@@ -172,8 +180,15 @@ def gate_proposal(
     suggested = proposal.dst
     if suggested.strip() == item.dst.strip():
         return None
+    suggestion = ReviewSuggestion(
+        segment_id=item.segment_id,
+        original_dst=item.dst,
+        suggested_dst=suggested,
+        issue=proposal.issue,
+        reason=proposal.reason,
+    )
     if suggested.count("\n") != item.src.count("\n"):
-        return ReviewRejection(item.segment_id, "line count differs from the source")
+        return ReviewRejection(suggestion, ("line_count",))
     verdict = evaluate_segment_confidence(
         item.src,
         suggested,
@@ -183,19 +198,13 @@ def gate_proposal(
         source_language=source_language,
         target_language=target_language,
     )
-    blocking = [tag for tag in verdict.tags if tag in _BLOCKING_TAGS]
+    blocking = tuple(tag for tag in verdict.tags if tag in _BLOCKING_TAGS)
     if blocking:
-        return ReviewRejection(item.segment_id, ", ".join(blocking))
+        return ReviewRejection(suggestion, blocking)
     for term in glossary:
         if term.src in item.src and term.dst in item.dst and term.dst not in suggested:
-            return ReviewRejection(item.segment_id, f"drops glossary term {term.dst}")
-    return ReviewSuggestion(
-        segment_id=item.segment_id,
-        original_dst=item.dst,
-        suggested_dst=suggested,
-        issue=proposal.issue,
-        reason=proposal.reason,
-    )
+            return ReviewRejection(suggestion, ("glossary_dropped",), dropped_term=term.dst)
+    return suggestion
 
 
 __all__ = [

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReviewSuggestion } from "@/bridge";
+import type { ReviewBlocked, ReviewSuggestion } from "@/bridge";
 import { Button } from "@/components/Button";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
-import { useMessages } from "@/locales";
+import { format, useMessages } from "@/locales";
 import { splitDiff } from "./AiReviewPanel";
 import styles from "./AiSuggestionDialog.module.css";
 
 interface AiSuggestionDialogProps {
-  suggestions: ReviewSuggestion[];
+  suggestions: Array<ReviewSuggestion | ReviewBlocked>;
   initialId: string | null;
   sourceOf: (segmentId: string) => string;
   busy: boolean;
@@ -29,6 +29,7 @@ export function AiSuggestionDialog({
   onClose,
 }: AiSuggestionDialogProps) {
   const m = useMessages().translation.proofreadingPage;
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [index, setIndex] = useState(() =>
     Math.max(0, suggestions.findIndex((item) => item.segment_id === initialId)),
   );
@@ -50,6 +51,15 @@ export function AiSuggestionDialog({
 
   if (!current) return null;
   const diff = splitDiff(current.original_dst, current.suggested_dst);
+  const blocked = "failed" in current ? current : null;
+  const copy = async (segmentId: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(segmentId);
+    } catch {
+      setCopiedId(null);
+    }
+  };
   return (
     <ModalOverlay
       className={styles.overlay}
@@ -89,6 +99,20 @@ export function AiSuggestionDialog({
             {diff.after[2]}
           </div>
         </section>
+        {blocked ? (
+          <section className={`${styles.block} ${styles.failed}`}>
+            <div className={styles.label}>{m.aiReviewFailed}</div>
+            <p className={styles.reason}>
+              {blocked.failed
+                .map((check) =>
+                  check === "glossary_dropped"
+                    ? format(m.aiReviewChecks.glossary_dropped, { term: blocked.dropped_term })
+                    : m.aiReviewChecks[check],
+                )
+                .join("、")}
+            </p>
+          </section>
+        ) : null}
         {current.reason ? (
           <section className={styles.block}>
             <div className={styles.label}>{m.aiReviewReason}</div>
@@ -119,12 +143,20 @@ export function AiSuggestionDialog({
               →
             </Button>
           </span>
-          <Button variant="ghost" disabled={busy} onClick={() => onReject(current.segment_id)}>
-            {m.aiReviewReject}
-          </Button>
-          <Button disabled={busy} onClick={() => onAccept(current.segment_id)}>
-            {m.aiReviewAccept}
-          </Button>
+          {blocked ? (
+            <Button variant="ghost" onClick={() => void copy(blocked.segment_id, blocked.suggested_dst)}>
+              {copiedId === blocked.segment_id ? m.aiReviewCopied : m.aiReviewCopy}
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" disabled={busy} onClick={() => onReject(current.segment_id)}>
+                {m.aiReviewReject}
+              </Button>
+              <Button disabled={busy} onClick={() => onAccept(current.segment_id)}>
+                {m.aiReviewAccept}
+              </Button>
+            </>
+          )}
         </div>
       </div>
     </ModalOverlay>
