@@ -14,6 +14,7 @@ interface AiReviewBarProps {
   issue: ReviewIssue | null;
   onIssueChange: (issue: ReviewIssue | null) => void;
   onStop: () => void;
+  onView: (ids: string[]) => void;
   onAcceptAll: (ids: string[]) => void;
   onRejectAll: (ids: string[]) => void;
 }
@@ -25,6 +26,7 @@ export function AiReviewBar({
   issue,
   onIssueChange,
   onStop,
+  onView,
   onAcceptAll,
   onRejectAll,
 }: AiReviewBarProps) {
@@ -82,6 +84,9 @@ export function AiReviewBar({
             ))}
           </span>
           <span className={styles.batch}>
+            <Button size="sm" variant="ghost" onClick={() => onView(scoped.map((item) => item.segment_id))}>
+              {m.aiReviewView}
+            </Button>
             <Button size="sm" variant="ghost" onClick={() => onRejectAll(scoped.map((item) => item.segment_id))}>
               {m.aiReviewRejectAll}
             </Button>
@@ -134,7 +139,7 @@ export function SuggestionCard({ suggestion, busy, onAccept, onReject, onUndo }:
   );
 }
 
-function Diff({ before, after }: { before: string; after: string }) {
+export function splitDiff(before: string, after: string): { before: string[]; after: string[] } {
   let start = 0;
   while (start < before.length && start < after.length && before[start] === after[start]) start += 1;
   let end = 0;
@@ -146,19 +151,22 @@ function Diff({ before, after }: { before: string; after: string }) {
     end += 1;
   }
   const parts = (text: string) => [text.slice(0, start), text.slice(start, text.length - end), text.slice(text.length - end)];
-  const [beforeHead, beforeMid, beforeTail] = parts(before);
-  const [afterHead, afterMid, afterTail] = parts(after);
+  return { before: parts(before), after: parts(after) };
+}
+
+function Diff({ before, after }: { before: string; after: string }) {
+  const parts = splitDiff(before, after);
   return (
     <div className={styles.diff}>
       <div className={styles.diffBefore}>
-        {beforeHead}
-        <del>{beforeMid}</del>
-        {beforeTail}
+        {parts.before[0]}
+        <del>{parts.before[1]}</del>
+        {parts.before[2]}
       </div>
       <div className={styles.diffAfter}>
-        {afterHead}
-        <ins>{afterMid}</ins>
-        {afterTail}
+        {parts.after[0]}
+        <ins>{parts.after[1]}</ins>
+        {parts.after[2]}
       </div>
     </div>
   );

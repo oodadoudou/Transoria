@@ -32,6 +32,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { ReviewIssue } from "@/bridge";
 import { AiReviewDialog } from "./AiReviewDialog";
 import { AiReviewBar, SuggestionCard } from "./AiReviewPanel";
+import { AiSuggestionDialog } from "./AiSuggestionDialog";
 import { useAiReview } from "./useAiReview";
 import { useWorkflowPresets } from "@/store/useWorkflowPresetsStore";
 import {
@@ -467,6 +468,7 @@ export function ProofreadingPage() {
   const [aiReviewIssue, setAiReviewIssue] = useState<ReviewIssue | null>(null);
   const [aiReviewBusy, setAiReviewBusy] = useState(false);
   const aiReview = useAiReview(activeTaskId, () => reloadProofreadingSnapshot());
+  const [suggestionView, setSuggestionView] = useState<{ ids: string[]; initialId: string | null } | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [addTermDraft, setAddTermDraft] = useState<GlossaryTermDraft | null>(null);
   const [addingTerm, setAddingTerm] = useState(false);
@@ -919,6 +921,19 @@ export function ProofreadingPage() {
       ),
     [aiReview.pending, aiReviewIssue],
   );
+
+  const reviewWasRunning = useRef(false);
+  useEffect(() => {
+    if (reviewWasRunning.current && !aiReview.running && aiPendingIds.size > 0) {
+      setSuggestionView({ ids: [...aiPendingIds], initialId: null });
+    }
+    reviewWasRunning.current = aiReview.running;
+  }, [aiReview.running, aiPendingIds]);
+  const viewedSuggestions = useMemo(() => {
+    if (!suggestionView) return [];
+    const byId = new Map(aiReview.pending.map((item) => [item.segment_id, item]));
+    return suggestionView.ids.flatMap((id) => byId.get(id) ?? []);
+  }, [suggestionView, aiReview.pending]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -2799,6 +2814,7 @@ export function ProofreadingPage() {
         issue={aiReviewIssue}
         onIssueChange={setAiReviewIssue}
         onStop={aiReview.stop}
+        onView={(ids) => setSuggestionView({ ids, initialId: null })}
         onAcceptAll={(ids) => void resolveAiSuggestions("accept", ids)}
         onRejectAll={(ids) => void resolveAiSuggestions("reject", ids)}
       />
@@ -2913,12 +2929,17 @@ export function ProofreadingPage() {
                               : m.statusOk}
                         </span>
                         {aiPendingIds.has(item.segment_id) ? (
-                          <span
-                            className={`${styles.statusChip} ${styles.statusTerm}`}
+                          <button
+                            type="button"
+                            className={`${styles.statusChip} ${styles.statusTerm} ${styles.statusChipButton}`}
                             title={m.statusAiSuggestionHint}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSuggestionView({ ids: [...aiPendingIds], initialId: item.segment_id });
+                            }}
                           >
                             {m.statusAiSuggestion}
-                          </span>
+                          </button>
                         ) : null}
                         {item.tags?.some((tag) =>
                           STRUCTURAL_REVIEW_TAGS.has(tag),
@@ -3162,6 +3183,23 @@ export function ProofreadingPage() {
           busy={addingTerm}
           onSave={(term) => void handleAddTerm(term)}
           onCancel={() => setAddTermDraft(null)}
+        />
+      ) : null}
+      {suggestionView ? (
+        <AiSuggestionDialog
+          suggestions={viewedSuggestions}
+          initialId={suggestionView.initialId}
+          sourceOf={(id) => proofreadingIndex.sortedItems.find((item) => item.segment_id === id)?.src ?? ""}
+          busy={aiReviewBusy}
+          onAccept={(id) => void resolveAiSuggestions("accept", [id])}
+          onReject={(id) => void resolveAiSuggestions("reject", [id])}
+          onLocate={(id) => {
+            const visibleIndex = filteredItems.findIndex((item) => item.segment_id === id);
+            if (visibleIndex < 0) return;
+            selectSingleSegment(id);
+            virtual.scrollToIndex(visibleIndex);
+          }}
+          onClose={() => setSuggestionView(null)}
         />
       ) : null}
       {aiReviewOpen ? (

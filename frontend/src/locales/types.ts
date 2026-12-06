@@ -674,6 +674,13 @@ export interface Messages {
       aiReviewReject: string;
       aiReviewAccept: string;
       aiReviewSkipped: string;
+      aiReviewView: string;
+      aiReviewClose: string;
+      aiReviewBefore: string;
+      aiReviewAfter: string;
+      aiReviewReason: string;
+      aiReviewPrev: string;
+      aiReviewNext: string;
       filterOnlyAiSuggestion: string;
       statusAiSuggestion: string;
       statusAiSuggestionHint: string;
