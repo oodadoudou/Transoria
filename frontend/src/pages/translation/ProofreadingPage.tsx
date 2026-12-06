@@ -458,6 +458,7 @@ export function ProofreadingPage() {
     null,
   );
   const [sourceMissing, setSourceMissing] = useState<{ bilingual: boolean; retried: boolean } | null>(null);
+  const [regenerateConfirm, setRegenerateConfirm] = useState<{ bilingual: boolean } | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [addTermDraft, setAddTermDraft] = useState<GlossaryTermDraft | null>(null);
   const [addingTerm, setAddingTerm] = useState(false);
@@ -943,6 +944,20 @@ export function ProofreadingPage() {
   const endIndex = virtual.endIndex;
   const visibleItems = filteredItems.slice(startIndex, endIndex);
   const selectedCount = selectedSegmentIds.size;
+  const remainingIssueCount = useMemo(
+    () =>
+      [...proofreadingIndex.metaBySegmentId.values()].filter(
+        (meta) => meta.rank <= REVIEW_RISK_MAX_RANK,
+      ).length,
+    [proofreadingIndex],
+  );
+  const requestRegenerate = (bilingual: boolean) => {
+    if (remainingIssueCount > 0) {
+      setRegenerateConfirm({ bilingual });
+      return;
+    }
+    void handleRegenerate(bilingual);
+  };
   const filteredHasRisk = useMemo(
     () =>
       filteredItems.some(
@@ -2222,7 +2237,7 @@ export function ProofreadingPage() {
             launcherVariant="bare"
           />
           <Button
-            onClick={() => void handleRegenerate(false)}
+            onClick={() => requestRegenerate(false)}
             disabled={Boolean(regenerating) || !activeTaskId}
           >
             {regenerating === "translated"
@@ -2231,7 +2246,7 @@ export function ProofreadingPage() {
           </Button>
           <Button
             variant="ghost"
-            onClick={() => void handleRegenerate(true)}
+            onClick={() => requestRegenerate(true)}
             disabled={Boolean(regenerating) || !activeTaskId}
           >
             {regenerating === "bilingual"
@@ -3055,6 +3070,20 @@ export function ProofreadingPage() {
           busy={addingTerm}
           onSave={(term) => void handleAddTerm(term)}
           onCancel={() => setAddTermDraft(null)}
+        />
+      ) : null}
+      {regenerateConfirm ? (
+        <ConfirmDialog
+          title={m.regenerateIssuesTitle}
+          body={format(m.regenerateIssuesBody, { n: remainingIssueCount })}
+          confirm={m.regenerateIssuesConfirm}
+          cancel={m.sourceMissingCancel}
+          onConfirm={() => {
+            const { bilingual } = regenerateConfirm;
+            setRegenerateConfirm(null);
+            void handleRegenerate(bilingual);
+          }}
+          onCancel={() => setRegenerateConfirm(null)}
         />
       ) : null}
       {sourceMissing ? (

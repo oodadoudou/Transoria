@@ -667,6 +667,9 @@ export interface Messages {
       sourceMissingWrongFolder: string;
       sourceMissingPick: string;
       sourceMissingCancel: string;
+      regenerateIssuesTitle: string;
+      regenerateIssuesBody: string;
+      regenerateIssuesConfirm: string;
       regenerateFailureReasons: {
         noMatchingTranslations: string;
         cacheSegmentMismatch: string;

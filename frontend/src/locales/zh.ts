@@ -1103,6 +1103,9 @@ export const zh: Messages = {
       sourceMissingWrongFolder: "这个文件夹里没有与原书一致的文件。请重新选择。",
       sourceMissingPick: "选择文件夹",
       sourceMissingCancel: "取消",
+      regenerateIssuesTitle: "还有问题未处理",
+      regenerateIssuesBody: "还有 {n} 段被标记为需要校对，仍要生成吗？",
+      regenerateIssuesConfirm: "仍要生成",
       regenerateFailureReasons: {
         noMatchingTranslations:
           "源文件和任务缓存对不上：这个文件没有匹配到任何已翻译段落。可能是原输入文件被移动、替换或用旧版本缓存直接重新生成。",

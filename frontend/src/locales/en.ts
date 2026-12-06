@@ -1124,6 +1124,9 @@ export const en: Messages = {
       sourceMissingWrongFolder: "No file in this folder matches the original book. Choose another folder.",
       sourceMissingPick: "Choose folder",
       sourceMissingCancel: "Cancel",
+      regenerateIssuesTitle: "Issues remain",
+      regenerateIssuesBody: "{n} segments are still flagged for proofreading. Generate anyway?",
+      regenerateIssuesConfirm: "Generate anyway",
       regenerateFailureReasons: {
         noMatchingTranslations:
           "The source file does not match this task cache: no translated segments matched this file. The original input may have been moved/replaced, or an old-version cache was regenerated directly.",
