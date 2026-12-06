@@ -21,6 +21,8 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
+from typing import Callable
 
 from transoria.domain import LATIN_SOURCE_LANGUAGES, Language
 from transoria.workflows.prefilter import is_decorative_line, is_fixed_identifier_line
@@ -144,6 +146,13 @@ def evaluate_segment_confidence(
             source_language=source_language,
             target_language=target_language,
             allow_source_phonetic_jamo=allow_source_phonetic_jamo,
+        )
+    if not preserved_title_or_identifier and not residue_reason:
+        residue_reason = _simplified_chinese_script_residue(
+            source_text,
+            translated_text,
+            source_language=source_language,
+            target_language=target_language,
         )
     if residue_reason:
         reasons.append(residue_reason)
@@ -730,6 +739,45 @@ def _source_language_residue(
         ):
             return f"{policy.name} source residue remains in Chinese translation"
     return None
+
+
+def _simplified_chinese_script_residue(
+    source_text: str,
+    translated_text: str,
+    *,
+    source_language: Language | None,
+    target_language: Language | None,
+) -> str | None:
+    if target_language is not Language.CHINESE_SIMPLIFIED:
+        return None
+    # Simplified text stays inside GB2312, so only lines with other Han characters need a closer look.
+    outside = {
+        char
+        for char in translated_text
+        if _CJK_IDEOGRAPH_PATTERN.match(char) and not _in_gb2312(char)
+    }
+    if not outside:
+        return None
+    if _to_simplified()(translated_text) != translated_text:
+        return "traditional Chinese characters remain in simplified translation"
+    if source_language is Language.JAPANESE and any(char in source_text for char in outside):
+        return "Japanese kanji forms remain in simplified translation"
+    return None
+
+
+def _in_gb2312(char: str) -> bool:
+    try:
+        char.encode("gb2312")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+@lru_cache(maxsize=1)
+def _to_simplified() -> Callable[[str], str]:
+    from opencc import OpenCC  # noqa: PLC0415
+
+    return OpenCC("t2s").convert
 
 
 def _without_preserved_phonetic_fragments(source: str, translated: str) -> str:

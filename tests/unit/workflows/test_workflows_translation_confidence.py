@@ -1318,3 +1318,30 @@ def test_decorative_line_kept_unchanged_is_confident_and_added_line_breaks_are_n
     assert evaluate_segment_confidence("ㅇㅇ", "ㅇㅇ", **kwargs).is_low_confidence
     leaked = evaluate_segment_confidence("그는 웃었다.", "他笑了。\n她也笑了。", **kwargs)
     assert leaked.is_low_confidence and "line_break_drift" in leaked.tags
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "source_language", "flagged"),
+    [
+        ("気分が楽になった。", "他的気分轻松了。", Language.JAPANESE, True),
+        ("薫が笑った。", "薫笑了。", Language.JAPANESE, True),
+        ("그녀가 말했다.", "她說話很快。", Language.KOREAN, True),
+        ("駅で待っている。", "在车站等着。", Language.JAPANESE, False),
+        ("그는 유명한 작가다.", "他是著名作家，乾隆年间的人。", Language.KOREAN, False),
+        ("喆이 웃었다.", "喆笑了。", Language.KOREAN, False),
+    ],
+)
+def test_simplified_output_flags_traditional_and_japanese_kanji_forms(
+    source: str, translated: str, source_language: Language, flagged: bool
+) -> None:
+    verdict = evaluate_segment_confidence(
+        source,
+        translated,
+        min_length_ratio=0.1,
+        max_length_ratio=10.0,
+        max_punctuation_delta=10,
+        source_language=source_language,
+        target_language=Language.CHINESE_SIMPLIFIED,
+    )
+
+    assert (TAG_SOURCE_RESIDUE in verdict.tags) is flagged
