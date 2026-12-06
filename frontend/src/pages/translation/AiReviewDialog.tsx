@@ -12,16 +12,16 @@ import { useModuleSettings } from "@/store/useSettingsStore";
 import { useTaskStore } from "@/store/useTaskStore";
 import styles from "./AiReviewDialog.module.css";
 
-type Scope = "flagged" | "selected";
+type Scope = "listed" | "selected";
 
 interface AiReviewDialogProps {
-  flaggedIds: string[];
+  listedIds: string[];
   selectedIds: string[];
   onStart: (segmentIds: string[]) => void;
   onClose: () => void;
 }
 
-export function AiReviewDialog({ flaggedIds, selectedIds, onStart, onClose }: AiReviewDialogProps) {
+export function AiReviewDialog({ listedIds, selectedIds, onStart, onClose }: AiReviewDialogProps) {
   const messages = useMessages();
   const m = messages.translation.proofreadingPage;
   const locale = useI18n((state) => state.locale);
@@ -29,13 +29,13 @@ export function AiReviewDialog({ flaggedIds, selectedIds, onStart, onClose }: Ai
   const profiles = useModelProfiles();
   const prompts = usePromptPresets("translation_review").translation_review;
   const app = useModuleSettings("app").draft;
-  const [scope, setScope] = useState<Scope>(selectedIds.length > 1 || flaggedIds.length === 0 ? "selected" : "flagged");
+  const [scope, setScope] = useState<Scope>(selectedIds.length > 1 || listedIds.length === 0 ? "selected" : "listed");
   const [picker, setPicker] = useState<"model" | "prompt" | null>(null);
   useEscapeKey(() => {
     if (!picker) onClose();
   });
 
-  const ids = scope === "flagged" ? flaggedIds : selectedIds;
+  const ids = scope === "listed" ? listedIds : selectedIds;
   const modelId = app?.active_translation_review_model_id ?? null;
   const model = modelId ? profiles.profiles.find((item) => item.id === modelId) : undefined;
   const fallbackPromptId = `default-translation-review-${locale}`;
@@ -53,7 +53,7 @@ export function AiReviewDialog({ flaggedIds, selectedIds, onStart, onClose }: Ai
         <Segmented<Scope>
           ariaLabel={m.aiReviewScope}
           options={[
-            { id: "flagged", label: format(m.aiReviewScopeFlagged, { n: flaggedIds.length }) },
+            { id: "listed", label: format(m.aiReviewScopeListed, { n: listedIds.length }) },
             { id: "selected", label: format(m.aiReviewScopeSelected, { n: selectedIds.length }) },
           ]}
           value={scope}

@@ -1080,7 +1080,7 @@ export const zh: Messages = {
       aiReviewAction: "AI 复核",
       aiReviewTitle: "AI 复核",
       aiReviewScope: "复核范围",
-      aiReviewScopeFlagged: "已标记 {n} 段",
+      aiReviewScopeListed: "当前列表 {n} 段",
       aiReviewScopeSelected: "选中 {n} 段",
       aiReviewModel: "模型",
       aiReviewPrompt: "提示词",

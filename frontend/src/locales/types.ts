@@ -655,7 +655,7 @@ export interface Messages {
       aiReviewAction: string;
       aiReviewTitle: string;
       aiReviewScope: string;
-      aiReviewScopeFlagged: string;
+      aiReviewScopeListed: string;
       aiReviewScopeSelected: string;
       aiReviewModel: string;
       aiReviewPrompt: string;

@@ -985,16 +985,6 @@ export function ProofreadingPage() {
       ).length,
     [proofreadingIndex],
   );
-  const aiFlaggedIds = useMemo(
-    () =>
-      proofreadingIndex.sortedItems
-        .filter(
-          (item) =>
-            (proofreadingIndex.metaBySegmentId.get(item.segment_id)?.rank ?? 7) <= REVIEW_RISK_MAX_RANK,
-        )
-        .map((item) => item.segment_id),
-    [proofreadingIndex],
-  );
   const resolveAiSuggestions = async (action: "accept" | "reject" | "undo", ids: string[]) => {
     setAiReviewBusy(true);
     try {
@@ -3204,7 +3194,7 @@ export function ProofreadingPage() {
       ) : null}
       {aiReviewOpen ? (
         <AiReviewDialog
-          flaggedIds={aiFlaggedIds}
+          listedIds={filteredItems.map((item) => item.segment_id)}
           selectedIds={proofreadingIndex.sortedItems
             .filter((item) => selectedSegmentIds.has(item.segment_id))
             .map((item) => item.segment_id)}

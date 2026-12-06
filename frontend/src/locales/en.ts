@@ -1110,7 +1110,7 @@ export const en: Messages = {
       aiReviewAction: "AI review",
       aiReviewTitle: "AI review",
       aiReviewScope: "Review scope",
-      aiReviewScopeFlagged: "{n} flagged",
+      aiReviewScopeListed: "{n} in list",
       aiReviewScopeSelected: "{n} selected",
       aiReviewModel: "Model",
       aiReviewPrompt: "Prompt",
