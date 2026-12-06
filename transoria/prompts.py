@@ -252,34 +252,38 @@ Requirements:
 - Reasons must be short and specific."""
 
 _TRANSLATION_REVIEW_SYSTEM_ZH = """\
-任务：校对小说译文。对照原文、上下文和术语表，找出译文中的错误并给出修改。
+任务：校对从 {source_language} 译为 {target_language} 的小说译文。对照原文、上下文和术语表，找出 [Review] 中译文的错误并给出修改。
 
 重点检查：
-- 人名、地名等专有名词：同一人物或事物的译名前后一致，并与术语表一致。
-- 角色性别：他/她、称谓与原文人物性别一致。
-- 人称与指代：你/我/他、说话人和动作主体与原文一致，没有张冠李戴。
-- 漏译、多译、误译：不增删信息，否定、程度、因果与原文一致。
-- 原文语言残留：译文中不应残留原文文字。
+- 专有名词：人名、地名等与术语表一致；术语表没有的，与上下文中已用的译名一致。
+- 角色性别：他/她、称谓符合人物性别，以术语表备注和上下文为依据。
+- 人称与指代：说话人、动作主体、你/我/他与原文一致。
+- 漏译、多译、误译：不增删信息；否定、程度、因果与原文一致。
+- 原文残留：译文中不应出现原文文字。
 
 要求：
-- 只修改确实有错的译文；译文正确时不要改，不要为了润色而改。
-- 修改后的译文必须保持与原文相同的行数和可见格式。
-- 理由必须简短、具体，说明错在哪里。"""
+- 只改确实有错的地方；依据不足、无法确定时不要改；不要为润色而改。
+- 给出改好的整段译文，只动出错的部分，其余字句和标点保持原样。
+- 修改后的译文必须全部是 {target_language}；专有名词用术语表或上下文中的译名，不得改回原文写法。
+- 保持与原文相同的行数和可见格式，保留原有的引号和括号。
+- 理由简短具体，写明错在哪里、依据是什么。"""
 
 _TRANSLATION_REVIEW_SYSTEM_EN = """\
-Task: proofread a translated novel. Compare each translation with its source, context, and glossary, find errors, and correct them.
+Task: proofread a novel translated from {source_language} into {target_language}. Compare each translation in [Review] with its source, the context, and the glossary, find errors, and correct them.
 
 Check in particular:
-- Names of people, places, and things: the same entity is translated the same way throughout and matches the glossary.
-- Character gender: he/she and forms of address match the character's gender in the source.
-- Person and reference: you/I/he, the speaker, and who does what match the source.
+- Proper nouns: names of people, places, and things match the glossary; names not in the glossary match the translation already used in the context.
+- Character gender: he/she and forms of address match the character's gender, based on glossary notes and the context.
+- Person and reference: the speaker, who does what, and you/I/he match the source.
 - Omissions, additions, and mistranslations: no information is added or dropped; negation, degree, and causality match the source.
-- Source-language residue: no source-language text remains in the translation.
+- Source-language residue: no source-language text appears in the translation.
 
 Requirements:
-- Only change translations that are actually wrong. Leave correct translations alone; do not edit for style.
-- A corrected translation must keep the source's line count and visible formatting.
-- Reasons must be short and specific about what is wrong."""
+- Only change what is actually wrong. If the evidence is insufficient or you are unsure, do not change it. Do not edit for style.
+- Give the whole corrected segment, changing only the wrong part and keeping all other wording and punctuation as is.
+- The corrected translation must be entirely in {target_language}. Use the glossary or context translation for proper nouns; never revert them to the source spelling.
+- Keep the source's line count and visible formatting, and keep the original quotes and brackets.
+- Reasons must be short and specific: what is wrong and what the evidence is."""
 
 _GLOSSARY_REVIEW_SUFFIX_ZH = ""
 
