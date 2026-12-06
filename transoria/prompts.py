@@ -23,6 +23,7 @@ class PromptKind(str, Enum):
     TRANSLATION = "translation"
     GLOSSARY = "glossary"
     GLOSSARY_REVIEW = "glossary_review"
+    TRANSLATION_REVIEW = "translation_review"
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,11 @@ def _system_thinking_prompt(kind: PromptKind) -> str:
             "Before answering, internally check term consistency, reference "
             "evidence, category, and output format. Output only the requested result."
         )
+    if kind is PromptKind.TRANSLATION_REVIEW:
+        return (
+            "Before answering, internally check each translation against its source, "
+            "context, and glossary. Output only the requested result."
+        )
     return (
         "Before answering, internally check meaning, context, terminology, "
         "protected text, and output format. Output only the requested result."
@@ -147,6 +153,8 @@ DEFAULT_GLOSSARY_REVIEW_PRESET_ID = "default-glossary-review-zh"
 DEFAULT_TRANSLATION_EN_ID = "default-translation-en"
 DEFAULT_GLOSSARY_EN_ID = "default-glossary-en"
 DEFAULT_GLOSSARY_REVIEW_EN_ID = "default-glossary-review-en"
+DEFAULT_TRANSLATION_REVIEW_PRESET_ID = "default-translation-review-zh"
+DEFAULT_TRANSLATION_REVIEW_EN_ID = "default-translation-review-en"
 
 
 _TRANSLATION_SYSTEM_ZH = """\
@@ -243,6 +251,36 @@ Requirements:
 - Mark non-terms, noise, corrupt text, generic particles, or entries that should not be in a glossary for deletion.
 - Reasons must be short and specific."""
 
+_TRANSLATION_REVIEW_SYSTEM_ZH = """\
+任务：校对小说译文。对照原文、上下文和术语表，找出译文中的错误并给出修改。
+
+重点检查：
+- 人名、地名等专有名词：同一人物或事物的译名前后一致，并与术语表一致。
+- 角色性别：他/她、称谓与原文人物性别一致。
+- 人称与指代：你/我/他、说话人和动作主体与原文一致，没有张冠李戴。
+- 漏译、多译、误译：不增删信息，否定、程度、因果与原文一致。
+- 原文语言残留：译文中不应残留原文文字。
+
+要求：
+- 只修改确实有错的译文；译文正确时不要改，不要为了润色而改。
+- 修改后的译文必须保持与原文相同的行数和可见格式。
+- 理由必须简短、具体，说明错在哪里。"""
+
+_TRANSLATION_REVIEW_SYSTEM_EN = """\
+Task: proofread a translated novel. Compare each translation with its source, context, and glossary, find errors, and correct them.
+
+Check in particular:
+- Names of people, places, and things: the same entity is translated the same way throughout and matches the glossary.
+- Character gender: he/she and forms of address match the character's gender in the source.
+- Person and reference: you/I/he, the speaker, and who does what match the source.
+- Omissions, additions, and mistranslations: no information is added or dropped; negation, degree, and causality match the source.
+- Source-language residue: no source-language text remains in the translation.
+
+Requirements:
+- Only change translations that are actually wrong. Leave correct translations alone; do not edit for style.
+- A corrected translation must keep the source's line count and visible formatting.
+- Reasons must be short and specific about what is wrong."""
+
 _GLOSSARY_REVIEW_SUFFIX_ZH = ""
 
 _GLOSSARY_REVIEW_SUFFIX_EN = ""
@@ -336,12 +374,36 @@ def _seeded_glossary_review_en() -> PromptPreset:
     )
 
 
+def _seeded_translation_review_zh() -> PromptPreset:
+    return PromptPreset(
+        id=DEFAULT_TRANSLATION_REVIEW_PRESET_ID,
+        name="默认",
+        kind=PromptKind.TRANSLATION_REVIEW,
+        system_prompt=_TRANSLATION_REVIEW_SYSTEM_ZH,
+        description="默认译文复核预设。",
+        is_system=True,
+    )
+
+
+def _seeded_translation_review_en() -> PromptPreset:
+    return PromptPreset(
+        id=DEFAULT_TRANSLATION_REVIEW_EN_ID,
+        name="Default",
+        kind=PromptKind.TRANSLATION_REVIEW,
+        system_prompt=_TRANSLATION_REVIEW_SYSTEM_EN,
+        description="Default translation review preset.",
+        is_system=True,
+    )
+
+
 def seeded_presets(kind: PromptKind) -> tuple[PromptPreset, ...]:
     """Return all presets seeded into a fresh prompts.<kind>.json."""
     if kind is PromptKind.TRANSLATION:
         return (_seeded_translation_zh(), _seeded_translation_en())
     if kind is PromptKind.GLOSSARY:
         return (_seeded_glossary_zh(), _seeded_glossary_en())
+    if kind is PromptKind.TRANSLATION_REVIEW:
+        return (_seeded_translation_review_zh(), _seeded_translation_review_en())
     return (_seeded_glossary_review_zh(), _seeded_glossary_review_en())
 
 
@@ -355,6 +417,8 @@ def _default_preset_id(kind: PromptKind) -> str:
         return DEFAULT_TRANSLATION_PRESET_ID
     if kind is PromptKind.GLOSSARY:
         return DEFAULT_GLOSSARY_PRESET_ID
+    if kind is PromptKind.TRANSLATION_REVIEW:
+        return DEFAULT_TRANSLATION_REVIEW_PRESET_ID
     return DEFAULT_GLOSSARY_REVIEW_PRESET_ID
 
 @dataclass(frozen=True)
@@ -469,4 +533,6 @@ __all__ = [
     "DEFAULT_TRANSLATION_EN_ID",
     "DEFAULT_GLOSSARY_EN_ID",
     "DEFAULT_GLOSSARY_REVIEW_EN_ID",
+    "DEFAULT_TRANSLATION_REVIEW_EN_ID",
+    "DEFAULT_TRANSLATION_REVIEW_PRESET_ID",
 ]

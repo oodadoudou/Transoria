@@ -42,6 +42,7 @@ import type {
   ProviderTemplate,
   ProbeContinuable,
   PromptKind,
+  WorkflowPresetKind,
   PersistedGlossaryEntry,
   PromptPresetBody,
   PromptPresetSummary,
@@ -318,7 +319,7 @@ export const modelProfilesBridge = {
     });
   },
   selectActive(
-    module: "translation" | "glossary" | "glossary_review",
+    module: "translation" | "glossary" | "glossary_review" | "translation_review",
     profileId: string | null,
   ): Promise<{ app: AppSettings }> {
     return call("model_profiles.select_active", {
@@ -384,11 +385,11 @@ export const promptsBridge = {
 };
 
 export const workflowPresetsBridge = {
-  list(kind: PromptKind): Promise<WorkflowPresetListResult> {
+  list(kind: WorkflowPresetKind): Promise<WorkflowPresetListResult> {
     return call("workflow_presets.list", { kind });
   },
   create(
-    kind: PromptKind,
+    kind: WorkflowPresetKind,
     preset: WorkflowPresetDraft,
   ): Promise<{ preset: WorkflowPreset }> {
     return call("workflow_presets.create", { kind, preset });
@@ -406,7 +407,7 @@ export const workflowPresetsBridge = {
     return call("workflow_presets.delete", { id });
   },
   apply(
-    kind: PromptKind,
+    kind: WorkflowPresetKind,
     id: string,
   ): Promise<{ app: AppSettings; settings: ModuleSettings }> {
     return call("workflow_presets.apply", { kind, id });
@@ -470,6 +471,25 @@ export interface ProofreadingItem {
   tags?: string[];
 }
 
+export type ReviewIssue = "name" | "gender" | "pronoun" | "omission" | "mistranslation" | "residue" | "other";
+
+export interface ReviewSuggestion {
+  segment_id: string;
+  original_dst: string;
+  suggested_dst: string;
+  issue: ReviewIssue;
+  reason: string;
+  status: "pending" | "accepted";
+}
+
+export interface ReviewBatchResult {
+  task_id: string;
+  reviewed: string[];
+  suggestions: ReviewSuggestion[];
+  rejected: Array<{ segment_id: string; reason: string }>;
+  usage: { input_tokens: number; output_tokens: number };
+}
+
 export interface ProofreadingSnapshot {
   task_id: string;
   task_status: string;
@@ -507,6 +527,23 @@ export const proofreadingBridge = {
       task_id: taskId,
       segment_id: segmentId,
       dst,
+    });
+  },
+  reviewSegments(taskId: string, segmentIds: string[]): Promise<ReviewBatchResult> {
+    return call("proofreading.review_segments", { task_id: taskId, segment_ids: segmentIds });
+  },
+  reviewSuggestions(taskId: string): Promise<{ task_id: string; suggestions: ReviewSuggestion[] }> {
+    return call("proofreading.review_suggestions", { task_id: taskId });
+  },
+  resolveReviewSuggestions(
+    taskId: string,
+    action: "accept" | "reject" | "undo",
+    segmentIds: string[],
+  ): Promise<{ task_id: string; suggestions: ReviewSuggestion[]; skipped: string[] }> {
+    return call("proofreading.resolve_review_suggestions", {
+      task_id: taskId,
+      action,
+      segment_ids: segmentIds,
     });
   },
   regenerateOutputs(taskId: string, bilingual = false, inputDir?: string): Promise<{

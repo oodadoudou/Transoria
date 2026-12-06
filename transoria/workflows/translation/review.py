@@ -1,0 +1,212 @@
+"""AI review of finished translations: request building, reply parsing and the quality gate.
+
+The model only proposes edits. Every proposal must pass the same checks as a
+translation (alignment, residue, glossary) before a person sees it.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from transoria.domain import Language, language_prompt_label
+from transoria.llm.decoders import _parse_json_line, _preprocess
+from transoria.prompts import PromptContext, PromptPreset, build_prompt
+from transoria.workflows.translation.confidence import (
+    TAG_FUNCTION_WORD_RESIDUE,
+    TAG_LINE_BREAK_DRIFT,
+    TAG_MODEL_CHATTER,
+    TAG_SOURCE_RESIDUE,
+    TAG_TARGET_LANGUAGE_WEAK,
+    TAG_TRUNCATED,
+    evaluate_segment_confidence,
+)
+
+ISSUE_TYPES: tuple[str, ...] = (
+    "name",
+    "gender",
+    "pronoun",
+    "omission",
+    "mistranslation",
+    "residue",
+    "other",
+)
+
+_BLOCKING_TAGS = frozenset(
+    {
+        TAG_SOURCE_RESIDUE,
+        TAG_LINE_BREAK_DRIFT,
+        TAG_TRUNCATED,
+        TAG_MODEL_CHATTER,
+        TAG_FUNCTION_WORD_RESIDUE,
+        TAG_TARGET_LANGUAGE_WEAK,
+    }
+)
+
+_OUTPUT_FORMAT = """\
+Output format:
+- For each item in [Review] whose translation is wrong, output one JSON object per line:
+  {{"id": "<id>", "dst": "<corrected translation>", "issue": "<issue>", "reason": "<short reason>"}}
+- <issue> is one of: {issues}.
+- Write <reason> in {target_language}.
+- Output nothing for items whose translation is correct. Output nothing else."""
+
+
+@dataclass(frozen=True)
+class ReviewItem:
+    segment_id: str
+    src: str
+    dst: str
+
+
+@dataclass(frozen=True)
+class GlossaryTerm:
+    src: str
+    dst: str
+    info: str = ""
+
+
+@dataclass(frozen=True)
+class ReviewProposal:
+    segment_id: str
+    dst: str
+    issue: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ReviewSuggestion:
+    segment_id: str
+    original_dst: str
+    suggested_dst: str
+    issue: str
+    reason: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "segment_id": self.segment_id,
+            "original_dst": self.original_dst,
+            "suggested_dst": self.suggested_dst,
+            "issue": self.issue,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class ReviewRejection:
+    segment_id: str
+    reason: str
+
+
+def build_review_system_prompt(
+    preset: PromptPreset, *, source_language: Language, target_language: Language
+) -> str:
+    target_label = language_prompt_label(target_language)
+    body = build_prompt(
+        preset,
+        PromptContext(
+            source_language=language_prompt_label(source_language),
+            target_language=target_label,
+        ),
+    )
+    output_format = _OUTPUT_FORMAT.format(
+        issues=", ".join(ISSUE_TYPES), target_language=target_label
+    )
+    return f"{body}\n\n{output_format}"
+
+
+def build_review_user_prompt(
+    items: Sequence[ReviewItem],
+    *,
+    context: Sequence[ReviewItem],
+    glossary: Sequence[GlossaryTerm],
+) -> str:
+    sections: list[str] = []
+    if glossary:
+        lines = [f"{term.src} -> {term.dst}" + (f" ({term.info})" if term.info else "") for term in glossary]
+        sections.append("[Glossary]\n" + "\n".join(lines))
+    if context:
+        sections.append("[Context] read-only\n" + "\n".join(_item_line(item) for item in context))
+    sections.append("[Review]\n" + "\n".join(_item_line(item) for item in items))
+    return "\n\n".join(sections)
+
+
+def _item_line(item: ReviewItem) -> str:
+    return json.dumps({"id": item.segment_id, "src": item.src, "dst": item.dst}, ensure_ascii=False)
+
+
+def parse_review_reply(raw: str, *, allowed_ids: set[str]) -> list[ReviewProposal]:
+    proposals: dict[str, ReviewProposal] = {}
+    for line in _preprocess(raw).splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        parsed = _parse_json_line(line)
+        if not isinstance(parsed, Mapping):
+            continue
+        segment_id = str(parsed.get("id", "")).strip()
+        dst = parsed.get("dst")
+        if segment_id not in allowed_ids or not isinstance(dst, str):
+            continue
+        issue = str(parsed.get("issue", "")).strip().lower()
+        proposals[segment_id] = ReviewProposal(
+            segment_id=segment_id,
+            dst=dst,
+            issue=issue if issue in ISSUE_TYPES else "other",
+            reason=str(parsed.get("reason", "")).strip(),
+        )
+    return list(proposals.values())
+
+
+def gate_proposal(
+    proposal: ReviewProposal,
+    item: ReviewItem,
+    *,
+    glossary: Sequence[GlossaryTerm],
+    source_language: Language | None,
+    target_language: Language | None,
+) -> ReviewSuggestion | ReviewRejection | None:
+    """``None`` means the proposal changes nothing and is dropped silently."""
+
+    suggested = proposal.dst
+    if suggested.strip() == item.dst.strip():
+        return None
+    if suggested.count("\n") != item.src.count("\n"):
+        return ReviewRejection(item.segment_id, "line count differs from the source")
+    verdict = evaluate_segment_confidence(
+        item.src,
+        suggested,
+        min_length_ratio=0.25,
+        max_length_ratio=4.0,
+        max_punctuation_delta=12,
+        source_language=source_language,
+        target_language=target_language,
+    )
+    blocking = [tag for tag in verdict.tags if tag in _BLOCKING_TAGS]
+    if blocking:
+        return ReviewRejection(item.segment_id, ", ".join(blocking))
+    for term in glossary:
+        if term.src in item.src and term.dst in item.dst and term.dst not in suggested:
+            return ReviewRejection(item.segment_id, f"drops glossary term {term.dst}")
+    return ReviewSuggestion(
+        segment_id=item.segment_id,
+        original_dst=item.dst,
+        suggested_dst=suggested,
+        issue=proposal.issue,
+        reason=proposal.reason,
+    )
+
+
+__all__ = [
+    "GlossaryTerm",
+    "ISSUE_TYPES",
+    "ReviewItem",
+    "ReviewProposal",
+    "ReviewRejection",
+    "ReviewSuggestion",
+    "build_review_system_prompt",
+    "build_review_user_prompt",
+    "gate_proposal",
+    "parse_review_reply",
+]

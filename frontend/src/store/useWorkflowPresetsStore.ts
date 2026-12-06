@@ -7,7 +7,7 @@ import {
   type AppSettings,
   type GlossaryReviewSettings,
   type GlossarySettings,
-  type PromptKind,
+  type WorkflowPresetKind,
   type TranslationSettings,
   type WorkflowPreset,
   type WorkflowPresetDraft,
@@ -29,7 +29,7 @@ type ModuleSettingsByKind = {
   glossary_review: GlossaryReviewSettings;
 };
 
-type ApplyResult<K extends PromptKind> = {
+type ApplyResult<K extends WorkflowPresetKind> = {
   app: AppSettings;
   settings: ModuleSettingsByKind[K];
 };
@@ -40,10 +40,10 @@ interface WorkflowPresetsState {
   glossary_review: KindSlice;
   mutationError: BridgeError | null;
 
-  hydrate: (kind: PromptKind) => Promise<void>;
-  refresh: (kind: PromptKind) => Promise<void>;
+  hydrate: (kind: WorkflowPresetKind) => Promise<void>;
+  refresh: (kind: WorkflowPresetKind) => Promise<void>;
   createPreset: (
-    kind: PromptKind,
+    kind: WorkflowPresetKind,
     draft: WorkflowPresetDraft,
   ) => Promise<WorkflowPreset | null>;
   updatePreset: (
@@ -56,9 +56,9 @@ interface WorkflowPresetsState {
   ) => Promise<WorkflowPreset | null>;
   deletePreset: (id: string) => Promise<boolean>;
   applyPreset: (
-    kind: PromptKind,
+    kind: WorkflowPresetKind,
     id: string,
-  ) => Promise<ApplyResult<PromptKind> | null>;
+  ) => Promise<ApplyResult<WorkflowPresetKind> | null>;
   clearMutationError: () => void;
 }
 
@@ -81,7 +81,7 @@ function asBridgeError(error: unknown): BridgeError {
 
 export const useWorkflowPresetsStore = create<WorkflowPresetsState>(
   (set, get) => {
-    const refresh = async (kind: PromptKind): Promise<void> => {
+    const refresh = async (kind: WorkflowPresetKind): Promise<void> => {
       set((state) => ({
         [kind]: { ...state[kind], loading: true, loadError: null },
       }));
@@ -203,7 +203,7 @@ export const useWorkflowPresetsStore = create<WorkflowPresetsState>(
   },
 );
 
-export function useWorkflowPresets(kind: PromptKind): WorkflowPresetsState {
+export function useWorkflowPresets(kind: WorkflowPresetKind): WorkflowPresetsState {
   const state = useWorkflowPresetsStore();
   useEffect(() => {
     void state.hydrate(kind);

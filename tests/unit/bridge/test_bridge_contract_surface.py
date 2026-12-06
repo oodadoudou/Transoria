@@ -130,6 +130,9 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "proofreading.load_snapshot",
     "proofreading.update_segment",
     "proofreading.add_glossary_term",
+    "proofreading.review_segments",
+    "proofreading.review_suggestions",
+    "proofreading.resolve_review_suggestions",
     "proofreading.regenerate_outputs",
     "proofreading.retranslate_segment",
     "proofreading.retranslate_status",
@@ -293,9 +296,11 @@ def test_backend_registers_full_contract(router):
     # 6 added 2026-06-28 (workflow presets) +
     # 1 added 2026-07-05 (model_profiles.duplicate) +
     # 1 added 2026-07-21 (epub_repair.preview) +
-    # 2 added 2026-11-27 (proofreading.add_glossary_term, glossary.read_folder_background).
+    # 2 added 2026-11-27 (proofreading.add_glossary_term, glossary.read_folder_background) +
+    # 3 added 2026-12-06 (proofreading AI review: review_segments, review_suggestions,
+    # resolve_review_suggestions).
     # 11 removed before 1.1.0 release (file organizer pulled from scope).
-    assert len(actual) == 203
+    assert len(actual) == 206
 
 
 # Test 2 — frontend bridge wraps every backend method
@@ -462,6 +467,13 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
         "task_id": "translation-missing",
         "src": "x",
         "dst": "y",
+    },
+    "proofreading.review_segments": {"task_id": "missing", "segment_ids": ["0:0"]},
+    "proofreading.review_suggestions": {"task_id": "missing"},
+    "proofreading.resolve_review_suggestions": {
+        "task_id": "missing",
+        "action": "reject",
+        "segment_ids": [],
     },
     "proofreading.regenerate_outputs": {"task_id": "translation-missing"},
     "proofreading.retranslate_segment": {

@@ -47,7 +47,7 @@ interface ModelProfilesState {
   duplicateProfile: (id: string) => Promise<ModelProfile | null>;
   setApiKey: (id: string, apiKeys: string[]) => Promise<ModelProfile | null>;
   selectActive: (
-    module: "translation" | "glossary" | "glossary_review",
+    module: "translation" | "glossary" | "glossary_review" | "translation_review",
     profileId: string | null,
   ) => Promise<AppSettings | null>;
   testConnection: (id: string) => Promise<void>;

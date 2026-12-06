@@ -25,6 +25,7 @@ interface PromptPresetsState {
   translation: KindSlice;
   glossary: KindSlice;
   glossary_review: KindSlice;
+  translation_review: KindSlice;
   mutationError: BridgeError | null;
 
   hydrate: (kind: PromptKind) => Promise<void>;
@@ -55,6 +56,13 @@ interface PromptPresetsState {
   resetToDefault: (id: string) => Promise<PromptPresetBody | null>;
   clearMutationError: () => void;
 }
+
+const ACTIVE_PROMPT_FIELD: Record<PromptKind, keyof AppSettings> = {
+  translation: "active_translation_prompt_id",
+  glossary: "active_glossary_prompt_id",
+  glossary_review: "active_glossary_review_prompt_id",
+  translation_review: "active_translation_review_prompt_id",
+};
 
 function asBridgeError(error: unknown): BridgeError {
   if (BridgeError.isBridgeError(error)) return error;
@@ -104,6 +112,7 @@ export const usePromptPresetsStore = create<PromptPresetsState>((set, get) => {
     translation: { ...emptySlice },
     glossary: { ...emptySlice },
     glossary_review: { ...emptySlice },
+    translation_review: { ...emptySlice },
     mutationError: null,
 
     hydrate: async (kind) => {
@@ -165,7 +174,12 @@ export const usePromptPresetsStore = create<PromptPresetsState>((set, get) => {
       set({ mutationError: null });
       try {
         await promptsBridge.delete(id);
-        await Promise.all([refresh("translation"), refresh("glossary"), refresh("glossary_review")]);
+        await Promise.all([
+          refresh("translation"),
+          refresh("glossary"),
+          refresh("glossary_review"),
+          refresh("translation_review"),
+        ]);
         return true;
       } catch (error) {
         set({ mutationError: asBridgeError(error) });
@@ -182,13 +196,7 @@ export const usePromptPresetsStore = create<PromptPresetsState>((set, get) => {
           [kind]: {
             ...state[kind],
             activeId:
-              app[
-                kind === "translation"
-                  ? "active_translation_prompt_id"
-                  : kind === "glossary"
-                    ? "active_glossary_prompt_id"
-                    : "active_glossary_review_prompt_id"
-              ] ?? null,
+              (app[ACTIVE_PROMPT_FIELD[kind]] as string | null | undefined) ?? null,
           },
         }));
         return app;

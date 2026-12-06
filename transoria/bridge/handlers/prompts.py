@@ -20,6 +20,7 @@ from transoria.model_profiles import ModelProfileStore
 from transoria.prompts import (
     DEFAULT_GLOSSARY_PRESET_ID,
     DEFAULT_GLOSSARY_REVIEW_PRESET_ID,
+    DEFAULT_TRANSLATION_REVIEW_PRESET_ID,
     DEFAULT_TRANSLATION_PRESET_ID,
     PromptContext,
     PromptKind,
@@ -34,12 +35,14 @@ ACTIVE_FIELD_BY_KIND = {
     "translation": "active_translation_prompt_id",
     "glossary": "active_glossary_prompt_id",
     "glossary_review": "active_glossary_review_prompt_id",
+    "translation_review": "active_translation_review_prompt_id",
 }
 
 ACTIVE_MODEL_FIELD_BY_KIND = {
     PromptKind.TRANSLATION: "active_translation_model_id",
     PromptKind.GLOSSARY: "active_glossary_model_id",
     PromptKind.GLOSSARY_REVIEW: "active_glossary_review_model_id",
+    PromptKind.TRANSLATION_REVIEW: "active_translation_review_model_id",
 }
 
 
@@ -51,8 +54,10 @@ def _expect_kind(payload: Mapping[str, object]) -> PromptKind:
         return PromptKind.GLOSSARY
     if raw == "glossary_review":
         return PromptKind.GLOSSARY_REVIEW
+    if raw == "translation_review":
+        return PromptKind.TRANSLATION_REVIEW
     raise BridgeError.invalid_argument(
-        "kind must be 'translation', 'glossary', or 'glossary_review'.",
+        "kind must be 'translation', 'glossary', 'glossary_review', or 'translation_review'.",
         field="kind",
     )
 
@@ -62,6 +67,8 @@ def _default_id(kind: PromptKind) -> str:
         return DEFAULT_TRANSLATION_PRESET_ID
     if kind is PromptKind.GLOSSARY:
         return DEFAULT_GLOSSARY_PRESET_ID
+    if kind is PromptKind.TRANSLATION_REVIEW:
+        return DEFAULT_TRANSLATION_REVIEW_PRESET_ID
     return DEFAULT_GLOSSARY_REVIEW_PRESET_ID
 
 

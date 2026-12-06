@@ -1,7 +1,7 @@
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Language, PresetRoute, PromptKind, WorkflowPreset } from "@/bridge";
+import type { Language, PresetRoute, PromptKind, WorkflowPreset, WorkflowPresetKind } from "@/bridge";
 import { useMessages, useI18n } from "@/locales";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useModelProfiles } from "@/store/useModelProfilesStore";
@@ -16,7 +16,7 @@ import { OverflowMenu } from "@/components/OverflowMenu";
 import styles from "./WorkflowPresetsPage.module.css";
 
 interface WorkflowPresetsPageProps {
-  owner: PromptKind;
+  owner: WorkflowPresetKind;
 }
 
 type ModalMode = "create" | "edit";
@@ -441,7 +441,7 @@ function suggestedRouteModel(options: Option[], routes: PresetRoute[]): string {
 
 interface WorkflowPresetModalProps {
   mode: ModalMode;
-  owner: PromptKind;
+  owner: WorkflowPresetKind;
   seed: FormState;
   modelOptions: Option[];
   promptOptions: Option[];

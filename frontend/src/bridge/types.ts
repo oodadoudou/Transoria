@@ -58,7 +58,8 @@ export type SettingsModule =
   | "glossary_review"
   | "replacement";
 
-export type PromptKind = "translation" | "glossary" | "glossary_review";
+export type PromptKind = "translation" | "glossary" | "glossary_review" | "translation_review";
+export type WorkflowPresetKind = Exclude<PromptKind, "translation_review">;
 
 export interface EpubContentFile {
   path: string;
@@ -115,9 +116,11 @@ export interface AppSettings {
   active_translation_workflow_preset_id: string | null;
   active_glossary_model_id: string | null;
   active_glossary_review_model_id: string | null;
+  active_translation_review_model_id: string | null;
   active_translation_prompt_id: string | null;
   active_glossary_prompt_id: string | null;
   active_glossary_review_prompt_id: string | null;
+  active_translation_review_prompt_id: string | null;
   /** Tag of the latest release the user has chosen to ignore. The
    * startup update prompt only appears when ``latest_version`` differs
    * from this value, so a confirmed-or-dismissed release never re-nags. */
@@ -350,7 +353,7 @@ export interface PromptPreviewResult {
 export interface WorkflowPreset {
   id: string;
   name: string;
-  kind: PromptKind;
+  kind: WorkflowPresetKind;
   model_profile_id: string;
   prompt_preset_id: string;
   source_language: Language;

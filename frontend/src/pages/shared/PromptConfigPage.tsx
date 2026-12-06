@@ -21,6 +21,7 @@ function ownerToKind(owner: PromptKind): PromptKind {
 
 function defaultPromptId(kind: PromptKind, locale: string): string {
   if (kind === "glossary_review") return `default-glossary-review-${locale}`;
+  if (kind === "translation_review") return `default-translation-review-${locale}`;
   return `default-${kind}-${locale}`;
 }
 
