@@ -42,6 +42,8 @@ _TASK_STOPPING_ERROR_CODES = frozenset({"llm.thinking_off_ignored", "llm.thinkin
 _TASK_PAUSING_ERROR_CODES = frozenset({"llm.rate_limited"})
 # One 429 is often a burst; pause only once the provider keeps refusing.
 RATE_LIMIT_PAUSE_THRESHOLD = 20
+RATE_LIMIT_COOLDOWN_SECONDS = 15.0
+RATE_LIMIT_MAX_COOLDOWN_SECONDS = 60.0
 
 
 class SubtaskFailedWithResult(RuntimeError):
@@ -108,6 +110,7 @@ class TaskExecutor:
     launch_spacing_seconds: float = 0.0
     launch_clock: Callable[[], float] = time.monotonic
     launch_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    rate_limit_cooldown_seconds: float = RATE_LIMIT_COOLDOWN_SECONDS
 
     _stop_event: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
     _pause_request: asyncio.Event = field(
@@ -121,6 +124,16 @@ class TaskExecutor:
     _stopping_error: str = field(default="", init=False, repr=False)
     _pause_reason: str = field(default="", init=False, repr=False)
     _rate_limited_failures: int = field(default=0, init=False, repr=False)
+    _rate_limited_retried: set[str] = field(default_factory=set, init=False, repr=False)
+    _admitted_limit: int = field(default=1, init=False, repr=False)
+    _in_flight: int = field(default=0, init=False, repr=False)
+    _launch_seq: int = field(default=0, init=False, repr=False)
+    _cut_after_seq: int = field(default=0, init=False, repr=False)
+    _cooldown_until: float = field(default=0.0, init=False, repr=False)
+    _cooldown_step: float = field(default=0.0, init=False, repr=False)
+    _slot_freed: asyncio.Condition = field(
+        default_factory=asyncio.Condition, init=False, repr=False
+    )
     _next_launch_at: float = field(default=0.0, init=False, repr=False)
     _launch_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _run_returned: bool = field(default=False, init=False, repr=False)
@@ -225,6 +238,14 @@ class TaskExecutor:
         self._stopping_error = ""
         self._pause_reason = ""
         self._rate_limited_failures = 0
+        self._rate_limited_retried = set()
+        self._admitted_limit = max(1, self.concurrency_limit)
+        self._in_flight = 0
+        self._launch_seq = 0
+        self._cut_after_seq = 0
+        self._cooldown_until = 0.0
+        self._cooldown_step = 0.0
+        self._slot_freed = asyncio.Condition()
         self._next_launch_at = 0.0
         self._launch_lock = asyncio.Lock()
         self._update_record_status(task_id, TaskStatus.RUNNING)
@@ -289,7 +310,7 @@ class TaskExecutor:
                 subtask = work_queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
-            await self._execute_one(task_id, subtask, limiter)
+            await self._execute_one(task_id, subtask, limiter, work_queue)
 
     async def _handle_stop(
         self, task_id: str, workers: list[asyncio.Task[None]]
@@ -369,6 +390,7 @@ class TaskExecutor:
         task_id: str,
         subtask: Subtask,
         limiter: RpmLimiter,
+        work_queue: asyncio.Queue[Subtask],
     ) -> None:
         if self._stop_event.is_set():
             return
@@ -388,8 +410,23 @@ class TaskExecutor:
             return
         try:
             await self._pace_launch()
+            await self._admit()
         except asyncio.CancelledError:
             return
+        self._launch_seq += 1
+        launch_seq = self._launch_seq
+        try:
+            await self._run_admitted(task_id, subtask, work_queue, launch_seq)
+        finally:
+            await self._release_slot()
+
+    async def _run_admitted(
+        self,
+        task_id: str,
+        subtask: Subtask,
+        work_queue: asyncio.Queue[Subtask],
+        launch_seq: int,
+    ) -> None:
         if self._stop_event.is_set():
             return
 
@@ -466,6 +503,21 @@ class TaskExecutor:
                 code = getattr(exc, "code", None)
                 if isinstance(code, str) and code:
                     code_prefix = f"[{code}] "
+                if code in _TASK_PAUSING_ERROR_CODES:
+                    self._back_off(launch_seq)
+                    if running.id not in self._rate_limited_retried:
+                        self._rate_limited_retried.add(running.id)
+                        retry = replace(
+                            running,
+                            status=SubtaskStatus.PENDING,
+                            last_error=f"{code_prefix}{type(exc).__name__}: {exc}",
+                            last_error_at=self.clock(),
+                            started_at="",
+                        )
+                        self.cache.save_subtask(retry)
+                        self._fire_progress(task_id, retry.id)
+                        work_queue.put_nowait(retry)
+                        return
                 failed = replace(
                     running,
                     status=SubtaskStatus.FAILED,
@@ -526,10 +578,45 @@ class TaskExecutor:
             )
             self.cache.save_subtask(completed)
             self._fire_progress(task_id, completed.id)
+            self._recover_after_success()
         finally:
             self._active_runners -= 1
             if runner is not self.runner:
                 runner.close()
+
+    async def _admit(self) -> None:
+        while True:
+            wait_for = self._cooldown_until - self.launch_clock()
+            if wait_for > 0:
+                await self.launch_sleep(wait_for)
+                continue
+            if self._in_flight < self._admitted_limit:
+                self._in_flight += 1
+                return
+            async with self._slot_freed:
+                await self._slot_freed.wait()
+
+    async def _release_slot(self) -> None:
+        self._in_flight -= 1
+        async with self._slot_freed:
+            self._slot_freed.notify_all()
+
+    def _back_off(self, launch_seq: int) -> None:
+        # One cut per wave: replies from requests launched before the last cut say nothing new.
+        if launch_seq <= self._cut_after_seq:
+            return
+        self._cut_after_seq = self._launch_seq
+        self._admitted_limit = max(1, self._admitted_limit // 2)
+        base = max(0.0, self.rate_limit_cooldown_seconds)
+        self._cooldown_step = (
+            min(self._cooldown_step * 2, RATE_LIMIT_MAX_COOLDOWN_SECONDS) if self._cooldown_step else base
+        )
+        self._cooldown_until = self.launch_clock() + self._cooldown_step
+
+    def _recover_after_success(self) -> None:
+        self._cooldown_step = 0.0
+        if self._admitted_limit < max(1, self.concurrency_limit):
+            self._admitted_limit += 1
 
     async def _pace_launch(self) -> None:
         spacing = max(0.0, self.launch_spacing_seconds)

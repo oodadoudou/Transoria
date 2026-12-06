@@ -692,7 +692,7 @@ def test_rate_limit_pauses_task_after_enough_chunks_fail(tmp_path: Path) -> None
     runner = _FakeRunner(
         raise_exception=lambda subtask: LlmRequestError("HTTP 429 from provider", code="llm.rate_limited")
     )
-    executor = TaskExecutor(cache=cache, runner=runner, concurrency_limit=1, rpm_limit=0)
+    executor = TaskExecutor(cache=cache, runner=runner, concurrency_limit=1, rpm_limit=0, rate_limit_cooldown_seconds=0)
 
     snapshot = asyncio.run(executor.run("t1"))
 
@@ -703,7 +703,7 @@ def test_rate_limit_pauses_task_after_enough_chunks_fail(tmp_path: Path) -> None
     assert statuses.count(SubtaskStatus.PENDING) == 3
 
     resumed = asyncio.run(
-        TaskExecutor(cache=cache, runner=_FakeRunner(), concurrency_limit=1, rpm_limit=0).run("t1")
+        TaskExecutor(cache=cache, runner=_FakeRunner(), concurrency_limit=1, rpm_limit=0, rate_limit_cooldown_seconds=0).run("t1")
     )
     assert resumed.record.status is not TaskStatus.PAUSED
     assert "pause_reason" not in resumed.record.metadata
@@ -723,7 +723,7 @@ def test_a_few_rate_limited_chunks_fail_without_pausing(tmp_path: Path) -> None:
     )
 
     snapshot = asyncio.run(
-        TaskExecutor(cache=cache, runner=runner, concurrency_limit=1, rpm_limit=0).run("t1")
+        TaskExecutor(cache=cache, runner=runner, concurrency_limit=1, rpm_limit=0, rate_limit_cooldown_seconds=0).run("t1")
     )
 
     by_id = {s.id: s.status for s in snapshot.subtasks}
@@ -742,14 +742,14 @@ def test_manual_pause_after_a_rate_limit_drops_the_stale_reason(tmp_path: Path) 
     limited = _FakeRunner(
         raise_exception=lambda subtask: LlmRequestError("HTTP 429 from provider", code="llm.rate_limited")
     )
-    asyncio.run(TaskExecutor(cache=cache, runner=limited, concurrency_limit=1, rpm_limit=0).run("t1"))
+    asyncio.run(TaskExecutor(cache=cache, runner=limited, concurrency_limit=1, rpm_limit=0, rate_limit_cooldown_seconds=0).run("t1"))
     record = cache.load_record("t1")
     assert "pause_reason" in record.metadata
     cache.save_task(replace(record, status=TaskStatus.RUNNING))
 
     hang_event = asyncio.Event()
     runner = _FakeRunner(hang_event=hang_event)
-    executor = TaskExecutor(cache=cache, runner=runner, concurrency_limit=1, rpm_limit=0)
+    executor = TaskExecutor(cache=cache, runner=runner, concurrency_limit=1, rpm_limit=0, rate_limit_cooldown_seconds=0)
 
     async def scenario() -> TaskSnapshot:
         async def pause_once_started() -> None:
@@ -767,3 +767,72 @@ def test_manual_pause_after_a_rate_limit_drops_the_stale_reason(tmp_path: Path) 
 
     assert snapshot.record.status is TaskStatus.PAUSED
     assert "pause_reason" not in snapshot.record.metadata
+
+
+def test_a_transient_rate_limit_is_retried_after_a_cooldown(tmp_path: Path) -> None:
+    from transoria.llm import LlmRequestError
+
+    cache = TaskCache(root=tmp_path)
+    _seed(cache, "t1", count=3)
+    limited_once: set[str] = set()
+
+    def limit_first_call(subtask: Subtask) -> Exception | None:
+        if subtask.id == "s1" and subtask.id not in limited_once:
+            limited_once.add(subtask.id)
+            return LlmRequestError("HTTP 429 from provider", code="llm.rate_limited")
+        return None
+
+    waits: list[float] = []
+
+    async def record_sleep(seconds: float) -> None:
+        waits.append(seconds)
+        clock[0] += seconds
+
+    clock = [0.0]
+    executor = TaskExecutor(
+        cache=cache,
+        runner=_FakeRunner(raise_exception=limit_first_call),
+        concurrency_limit=1,
+        rpm_limit=0,
+        launch_clock=lambda: clock[0],
+        launch_sleep=record_sleep,
+        rate_limit_cooldown_seconds=15,
+    )
+
+    snapshot = asyncio.run(executor.run("t1"))
+
+    assert snapshot.record.status is TaskStatus.COMPLETED
+    assert all(s.status is SubtaskStatus.COMPLETED for s in snapshot.subtasks)
+    assert waits == [15]
+
+
+def test_rate_limits_halve_in_flight_requests(tmp_path: Path) -> None:
+    from transoria.llm import LlmRequestError
+
+    cache = TaskCache(root=tmp_path)
+    _seed(cache, "t1", count=12)
+    calls = {"n": 0}
+    limits_after_wave: list[int] = []
+
+    def limit_early_calls(subtask: Subtask) -> Exception | None:
+        calls["n"] += 1
+        if calls["n"] <= 4:
+            return LlmRequestError("HTTP 429 from provider", code="llm.rate_limited")
+        limits_after_wave.append(executor._admitted_limit)
+        return None
+
+    runner = _FakeRunner(raise_exception=limit_early_calls, delay_per_subtask=0.01)
+    executor = TaskExecutor(
+        cache=cache,
+        runner=runner,
+        concurrency_limit=4,
+        rpm_limit=0,
+        rate_limit_cooldown_seconds=0,
+    )
+
+    snapshot = asyncio.run(executor.run("t1"))
+
+    assert snapshot.record.status is TaskStatus.COMPLETED
+    assert runner.concurrent_high_water == 4
+    assert limits_after_wave[0] == 2
+    assert executor._admitted_limit == 4
