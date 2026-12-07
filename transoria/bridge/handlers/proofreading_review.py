@@ -13,18 +13,13 @@ from transoria.bridge.call_lock import released
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
 from transoria.domain import Language
-from transoria.llm.client import ChatRequest
 from transoria.prompts import PromptKind
 from transoria.workflows.translation.review import (
-    GlossaryTerm,
     ReviewItem,
-    ReviewRejection,
     ReviewSuggestion,
     build_review_system_prompt,
-    build_review_user_prompt,
-    gate_proposal,
-    parse_review_reply,
 )
+from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions
 from transoria.workflows.translation.rules import Glossary
 
 if TYPE_CHECKING:
@@ -32,8 +27,6 @@ if TYPE_CHECKING:
 
 SUGGESTIONS_FILENAME = "review-suggestions.json"
 MAX_REVIEW_BATCH = 40
-CONTEXT_BEFORE = 8
-CONTEXT_AFTER = 3
 
 Handler = Callable[[Mapping[str, object]], dict[str, object]]
 
@@ -130,51 +123,43 @@ def build_review_handlers(
             settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
         )
 
-        review_items = [_review_item(items[position[segment_id]]) for segment_id in wanted]
-        context = _context_items(items, [position[segment_id] for segment_id in wanted], set(wanted))
-        glossary = _matched_terms(record.metadata.get("glossary"), [*review_items, *context])
-        request = ChatRequest(
-            model=model,
-            system_prompt=build_review_system_prompt(
-                preset, source_language=source_language, target_language=target_language
-            ),
-            user_prompt=build_review_user_prompt(review_items, context=context, glossary=glossary),
+        raw_glossary = record.metadata.get("glossary")
+        glossary = (
+            Glossary.from_records([entry for entry in raw_glossary if isinstance(entry, Mapping)])
+            if isinstance(raw_glossary, list)
+            else None
         )
         client = service.llm_client_factory()
 
-        async def call():
+        async def call() -> ReviewBatchOutcome:
             try:
-                return await client.chat(request)
+                return await review_positions(
+                    client=client,
+                    model=model,
+                    system_prompt=build_review_system_prompt(
+                        preset, source_language=source_language, target_language=target_language
+                    ),
+                    book=[_review_item(item) for item in items],
+                    positions=[position[segment_id] for segment_id in wanted],
+                    glossary=glossary,
+                    source_language=source_language,
+                    target_language=target_language,
+                )
             finally:
                 await client.aclose()
 
         with released():
-            response = asyncio.run(call())
-        by_id = {item.segment_id: item for item in review_items}
-        suggestions: list[ReviewSuggestion] = []
-        rejected: list[ReviewRejection] = []
-        for proposal in parse_review_reply(response.content, allowed_ids=set(by_id)):
-            outcome = gate_proposal(
-                proposal,
-                by_id[proposal.segment_id],
-                glossary=glossary,
-                source_language=source_language,
-                target_language=target_language,
-            )
-            if isinstance(outcome, ReviewSuggestion):
-                suggestions.append(outcome)
-            elif isinstance(outcome, ReviewRejection):
-                rejected.append(outcome)
-
+            outcome = asyncio.run(call())
+        suggestions = outcome.suggestions
         store_pending_suggestions(service, task_id, suggestions)
         return {
             "task_id": task_id,
             "reviewed": wanted,
             "suggestions": [{**suggestion.to_dict(), "status": "pending"} for suggestion in suggestions],
-            "rejected": [item.to_dict() for item in rejected],
+            "rejected": [item.to_dict() for item in outcome.rejections],
             "usage": {
-                "input_tokens": response.usage.input_tokens,
-                "output_tokens": response.usage.output_tokens,
+                "input_tokens": outcome.usage.input_tokens,
+                "output_tokens": outcome.usage.output_tokens,
             },
         }
 
@@ -248,37 +233,6 @@ def _review_item(item: Mapping[str, object]) -> ReviewItem:
     return ReviewItem(
         segment_id=str(item["segment_id"]), src=str(item.get("src", "")), dst=str(item.get("dst", ""))
     )
-
-
-def _file_of(segment_id: str) -> str:
-    return segment_id.split(":", 1)[0]
-
-
-def _context_items(
-    items: list[Mapping[str, object]], positions: list[int], reviewed: set[str]
-) -> list[ReviewItem]:
-    picked: dict[int, ReviewItem] = {}
-    for position in positions:
-        file_key = _file_of(str(items[position]["segment_id"]))
-        for neighbour in range(position - CONTEXT_BEFORE, position + CONTEXT_AFTER + 1):
-            if not 0 <= neighbour < len(items) or neighbour in picked:
-                continue
-            segment_id = str(items[neighbour]["segment_id"])
-            if segment_id in reviewed or _file_of(segment_id) != file_key:
-                continue
-            picked[neighbour] = _review_item(items[neighbour])
-    return [picked[index] for index in sorted(picked)]
-
-
-def _matched_terms(raw_glossary: object, items: list[ReviewItem]) -> list[GlossaryTerm]:
-    if not isinstance(raw_glossary, list):
-        return []
-    glossary = Glossary.from_records([entry for entry in raw_glossary if isinstance(entry, Mapping)])
-    terms: dict[tuple[str, str], GlossaryTerm] = {}
-    for item in items:
-        for entry in glossary.match(item.src):
-            terms[(entry.src, entry.dst)] = GlossaryTerm(src=entry.src, dst=entry.dst, info=entry.info)
-    return list(terms.values())
 
 
 __all__ = [

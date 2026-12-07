@@ -520,6 +520,8 @@ export type AgentTool =
   | "list_flags"
   | "glossary"
   | "term_usage"
+  | "glossary_check"
+  | "batch_review"
   | "propose_edits";
 
 export type AgentEvent = { seq: number; at: string } & (
@@ -551,7 +553,7 @@ export interface AgentPoll extends AgentSessionSummary {
   task_id: string;
   events: AgentEvent[];
   cursor: number;
-  doing: { what?: "thinking" | "tool"; tool?: AgentTool };
+  doing: { what?: "thinking" | "tool"; tool?: AgentTool; done?: number; total?: number };
   usage: AgentUsage;
 }
 

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import pytest
+
 from transoria.domain import Language
 from transoria.llm.tools import ToolCall
-from transoria.workflows.translation.agent_tools import BookIndex, run_tool
+from transoria.workflows.translation.agent_tools import BookIndex, batch_positions, run_tool
 
 
 def _index() -> BookIndex:
@@ -82,3 +84,22 @@ def test_unknown_tool_and_invalid_arguments_are_reported_to_the_model() -> None:
     assert not run_tool(_index(), _call("delete_book")).ok
     broken = ToolCall(id="c", name="search", arguments={}, invalid_arguments="{oops")
     assert "not a JSON object" in run_tool(_index(), broken).text
+
+
+def test_glossary_check_lists_terms_with_gaps() -> None:
+    outcome = run_tool(_index(), _call("glossary_check"))
+
+    assert outcome.summary == "1/1"
+    assert "민지 -> 敏智: in 3 segments, translation lacks it in 1 (e.g. 0:1)" in outcome.text
+
+
+def test_batch_positions_range_ids_and_flags() -> None:
+    index = _index()
+
+    assert batch_positions(index, {"start_id": "0:2", "end_id": "0:0"}) == [0, 1, 2]
+    assert batch_positions(index, {"segment_ids": ["1:0", "0:1"]}) == [1, 3]
+    assert batch_positions(index, {"start_id": "0:0", "end_id": "1:0", "only_flagged": True}) == [1]
+    with pytest.raises(ValueError, match="start_id and end_id"):
+        batch_positions(index, {"start_id": "9:9"})
+    with pytest.raises(ValueError, match="no segments"):
+        batch_positions(index, {"start_id": "0:2", "only_flagged": True})

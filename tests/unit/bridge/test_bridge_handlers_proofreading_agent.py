@@ -88,7 +88,10 @@ def _env(tmp_path: Path, transport) -> BridgeRouter:
     profile_store.create(profile)
     profile_store.set_api_keys(profile.id, ("key",))
     settings_store = SettingsStore(path=cache_root / "settings.json")
-    settings_store.save_partial("app", {"active_translation_agent_model_id": profile.id})
+    settings_store.save_partial(
+        "app",
+        {"active_translation_agent_model_id": profile.id, "active_translation_review_model_id": profile.id},
+    )
     service = TaskService(
         cache=TaskCache(root=cache_root / "tasks"),
         registry=TaskRegistry(),
@@ -201,3 +204,28 @@ def test_model_errors_end_the_turn_with_an_error_event(tmp_path: Path) -> None:
 
     assert [event["kind"] for event in state["events"]] == ["user", "error"]
     assert "bad request" in state["events"][1]["message"]
+
+
+def test_batch_review_uses_the_review_model_and_tags_suggestions(tmp_path: Path) -> None:
+    review_line = json.dumps({"id": "0:1", "dst": "她笑了。", "issue": "gender", "reason": "敏智是女性"}, ensure_ascii=False)
+    transport = QueuedTransport(
+        responses=[
+            _tool_reply(("batch_review", {"start_id": "0:0", "end_id": "0:1"})),
+            _text_reply(review_line),
+            _text_reply("查完了。"),
+        ]
+    )
+    router = _env(tmp_path, transport)
+
+    started = router.call("proofreading_agent.send", {"task_id": TASK, "message": "全书检查"})
+    state = _wait(router, started["session_id"])
+
+    tool = state["events"][1]
+    assert (tool["tool"], tool["summary"], tool["proposed"]) == ("batch_review", "1/2", ["0:1"])
+    review_request = transport.captured[1]["payload"]
+    assert "tools" not in review_request and "0:1" in review_request["messages"][-1]["content"]
+    assert "suggestions shown to the user: 1 (gender 1)" in transport.captured[2]["payload"]["messages"][-1]["content"]
+    suggestions = router.call("proofreading.review_suggestions", {"task_id": TASK})["suggestions"]
+    assert [(item["segment_id"], item["source"], item["session_id"]) for item in suggestions] == [
+        ("0:1", "agent", started["session_id"])
+    ]

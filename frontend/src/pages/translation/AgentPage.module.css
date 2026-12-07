@@ -505,3 +505,7 @@
     margin-left: 0;
   }
 }
+
+.progress {
+  font-variant-numeric: tabular-nums;
+}

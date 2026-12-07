@@ -30,6 +30,7 @@ SNIPPET_CHARS = 160
 MAX_LIST = 50
 MAX_READ_AROUND = 20
 MAX_EDITS_PER_CALL = 20
+MAX_BATCH_REVIEW = 1000
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,31 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         parameters=_object(
             {"src": _STR, "variants": {"type": "array", "items": _STR}},
             ["src"],
+        ),
+    ),
+    ToolSpec(
+        name="glossary_check",
+        description=(
+            "Check every glossary term across the whole book: for each term, how many segments contain the "
+            "source term and in how many the translation lacks the glossary translation. Worst terms first."
+        ),
+        parameters=_object({"limit": {**_INT, "description": f"At most {MAX_LIST}. Default 30."}}),
+    ),
+    ToolSpec(
+        name="batch_review",
+        description=(
+            "Have the review model check a range of segments in the background, with neighbouring context, "
+            f"at most {MAX_BATCH_REVIEW} segments per call. Give start_id and end_id (inclusive, book order) "
+            "or segment_ids; only_flagged keeps only segments the automatic checks flagged. Passing edits "
+            "are shown to the user directly; the result summarises them by issue."
+        ),
+        parameters=_object(
+            {
+                "start_id": _STR,
+                "end_id": _STR,
+                "segment_ids": {"type": "array", "items": _STR},
+                "only_flagged": {"type": "boolean"},
+            }
         ),
     ),
     ToolSpec(
@@ -417,6 +443,51 @@ def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOut
     )
 
 
+def _glossary_check(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+    if index.glossary is None or not index.glossary_records:
+        return ToolOutcome(text="the glossary is empty", summary="0")
+    found: Counter[tuple[str, str]] = Counter()
+    missing: dict[tuple[str, str], list[str]] = {}
+    for segment in index.segments:
+        for entry in index.glossary.match(segment.src):
+            key = (entry.src, entry.dst)
+            found[key] += 1
+            if entry.dst and entry.dst not in segment.dst:
+                missing.setdefault(key, []).append(segment.segment_id)
+    ranked = sorted(missing.items(), key=lambda item: (-len(item[1]), -len(item[1]) / found[item[0]]))
+    limit = _int(arguments, "limit", 30, low=1, high=MAX_LIST)
+    lines = [
+        f"{src} -> {dst}: in {found[(src, dst)]} segments, translation lacks it in {len(ids)} "
+        f"(e.g. {', '.join(ids[:3])})"
+        for (src, dst), ids in ranked[:limit]
+    ]
+    tail = f"terms found in the book: {len(found)}, with gaps: {len(ranked)}"
+    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(found)}")
+
+
+def batch_positions(index: BookIndex, arguments: Mapping[str, object]) -> list[int]:
+    raw_ids = arguments.get("segment_ids")
+    if isinstance(raw_ids, list) and raw_ids:
+        missing = [str(item) for item in raw_ids if str(item) not in index.position]
+        if missing:
+            raise ValueError(f"unknown segment ids: {', '.join(missing[:10])}")
+        positions = sorted({index.position[str(item)] for item in raw_ids})
+    else:
+        start_id = str(arguments.get("start_id") or "")
+        end_id = str(arguments.get("end_id") or start_id)
+        if start_id not in index.position or end_id not in index.position:
+            raise ValueError("give segment_ids, or start_id and end_id that exist")
+        start, end = sorted((index.position[start_id], index.position[end_id]))
+        positions = list(range(start, end + 1))
+    if arguments.get("only_flagged"):
+        positions = [position for position in positions if index.segments[position].tags]
+    if not positions:
+        raise ValueError("no segments to review")
+    if len(positions) > MAX_BATCH_REVIEW:
+        raise ValueError(f"{len(positions)} segments; at most {MAX_BATCH_REVIEW} per call, split the range")
+    return positions
+
+
 _HANDLERS = {
     "overview": _overview,
     "search": _search,
@@ -424,6 +495,7 @@ _HANDLERS = {
     "list_flags": _list_flags,
     "glossary": _glossary,
     "term_usage": _term_usage,
+    "glossary_check": _glossary_check,
     "propose_edits": _propose_edits,
 }
 
@@ -438,10 +510,12 @@ def describe_arguments(call: ToolCall) -> str:
 
 __all__ = [
     "BookIndex",
+    "MAX_BATCH_REVIEW",
     "MAX_RESULT_CHARS",
     "Segment",
     "TOOL_SPECS",
     "ToolOutcome",
+    "batch_positions",
     "describe_arguments",
     "run_tool",
 ]

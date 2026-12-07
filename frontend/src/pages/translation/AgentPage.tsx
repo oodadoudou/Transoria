@@ -200,6 +200,11 @@ export function AgentPage() {
               <div className={styles.doing}>
                 <span className={styles.pulse} aria-hidden="true" />
                 {agent.doing.what === "tool" && agent.doing.tool ? m.tools[agent.doing.tool] : m.thinking}
+                {agent.doing.total ? (
+                  <span className={styles.progress}>
+                    {agent.doing.done ?? 0} / {agent.doing.total}
+                  </span>
+                ) : null}
               </div>
             ) : null}
           </div>

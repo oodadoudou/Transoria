@@ -667,7 +667,7 @@ export interface Messages {
       send: string;
       stop: string;
       thinking: string;
-      tools: Record<"overview" | "search" | "read" | "list_flags" | "glossary" | "term_usage" | "propose_edits", string>;
+      tools: Record<"overview" | "search" | "read" | "list_flags" | "glossary" | "term_usage" | "glossary_check" | "batch_review" | "propose_edits", string>;
       toolFailed: string;
       proposed: string;
       rejected: string;

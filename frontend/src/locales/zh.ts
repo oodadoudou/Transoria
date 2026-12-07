@@ -1098,6 +1098,8 @@ export const zh: Messages = {
         list_flags: "查看标记",
         glossary: "术语表",
         term_usage: "译名统计",
+        glossary_check: "术语一致性",
+        batch_review: "批量审校",
         propose_edits: "提交修改",
       },
       toolFailed: "失败",

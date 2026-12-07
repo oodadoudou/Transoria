@@ -18,15 +18,19 @@ from transoria.bridge.handlers._utils import expect_string
 from transoria.bridge.handlers.proofreading_review import store_pending_suggestions
 from transoria.domain import Language
 from transoria.llm.client import LlmRequestError
+from transoria.llm.config import ModelConfig, effective_concurrency_limit
 from transoria.llm.tools import ChatMessage
+from transoria.prompts import PromptKind, PromptPreset
 from transoria.workflows.translation.agent_session import (
+    Reviewer,
     TurnUsage,
     message_from_dict,
     message_to_dict,
     run_turn,
 )
 from transoria.workflows.translation.agent_tools import BookIndex
-from transoria.workflows.translation.review import ReviewSuggestion
+from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, build_review_system_prompt
+from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions
 
 if TYPE_CHECKING:
     from transoria.bridge.task_service import TaskService
@@ -34,6 +38,7 @@ if TYPE_CHECKING:
 SESSIONS_DIRNAME = "agent-sessions"
 MAX_MESSAGE_CHARS = 4000
 TITLE_CHARS = 40
+MAX_REVIEW_CONCURRENCY = 4
 
 Handler = Callable[[Mapping[str, object]], dict[str, object]]
 
@@ -158,9 +163,51 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
         with session.lock:
             session.history.append(message)
 
-    def worker(session: _Session, index: BookIndex, model, text: str) -> None:
+    def review_setup() -> tuple[ModelConfig, PromptPreset] | None:
+        settings = service.settings_store.load_all()
+        try:
+            model = service._resolve_model_profile(
+                settings.app.active_translation_review_model_id, field="active_translation_review_model_id"
+            )
+            preset = service._resolve_prompt_preset(
+                settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
+            )
+        except BridgeError:
+            return None
+        return model, preset
+
+    def worker(
+        session: _Session, index: BookIndex, model: ModelConfig, review: tuple[ModelConfig, PromptPreset] | None, text: str
+    ) -> None:
         loop = asyncio.new_event_loop()
         client = service.llm_client_factory()
+        review_client = service.llm_client_factory() if review is not None else None
+        reviewer = None
+        source_language, target_language = index.source_language, index.target_language
+        if review is not None and review_client is not None and source_language and target_language:
+            review_model, preset = review
+            book = [ReviewItem(segment_id=item.segment_id, src=item.src, dst=item.dst) for item in index.segments]
+            system_prompt = build_review_system_prompt(
+                preset, source_language=source_language, target_language=target_language
+            )
+
+            async def review_group(positions: Sequence[int]) -> ReviewBatchOutcome:
+                return await review_positions(
+                    client=review_client,
+                    model=review_model,
+                    system_prompt=system_prompt,
+                    book=book,
+                    positions=positions,
+                    glossary=index.glossary,
+                    source_language=source_language,
+                    target_language=target_language,
+                    log_label="proofreading agent review",
+                )
+
+            reviewer = Reviewer(
+                review=review_group,
+                concurrency=min(MAX_REVIEW_CONCURRENCY, effective_concurrency_limit(review_model)),
+            )
 
         async def main() -> None:
             try:
@@ -174,9 +221,12 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
                     emit=lambda kind, data: emit(session, kind, data),
                     save_suggestions=lambda items: save(session, items),
                     should_stop=session.stop.is_set,
+                    reviewer=reviewer,
                 )
             finally:
                 await client.aclose()
+                if review_client is not None:
+                    await review_client.aclose()
 
         try:
             task = loop.create_task(main())
@@ -226,6 +276,7 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
         model = service._resolve_model_profile(
             settings.app.active_translation_agent_model_id, field="active_translation_agent_model_id"
         )
+        review = review_setup()
         index = book_index(task_id)
         raw_session = payload.get("session_id")
         if isinstance(raw_session, str) and raw_session:
@@ -245,7 +296,7 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
             session.doing = {"what": "thinking"}
         emit(session, "user", {"text": text})
         threading.Thread(
-            target=worker, args=(session, index, model, text), name=f"agent-{session.id}", daemon=True
+            target=worker, args=(session, index, model, review, text), name=f"agent-{session.id}", daemon=True
         ).start()
         return {"task_id": task_id, **session.summary()}
 

@@ -21,6 +21,7 @@ export function useAgentSession(taskId: string | null, onProposed: () => void) {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [running, setRunning] = useState(false);
   const [doing, setDoing] = useState<AgentPoll["doing"]>({});
+  const doneRef = useRef(0);
   const [usage, setUsage] = useState<AgentUsage>(EMPTY_USAGE);
   const [error, setError] = useState<string | null>(null);
   const cursorRef = useRef(0);
@@ -56,6 +57,9 @@ export function useAgentSession(taskId: string | null, onProposed: () => void) {
         onProposedRef.current();
       }
     }
+    const done = poll.doing.done ?? 0;
+    if (done > 0 && done !== doneRef.current) onProposedRef.current();
+    doneRef.current = done;
     setRunning(poll.running);
     setDoing(poll.doing);
     setUsage(poll.usage);

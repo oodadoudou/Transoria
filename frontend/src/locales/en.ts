@@ -1128,6 +1128,8 @@ export const en: Messages = {
         list_flags: "Flags",
         glossary: "Glossary",
         term_usage: "Term usage",
+        glossary_check: "Glossary check",
+        batch_review: "Batch review",
         propose_edits: "Propose edits",
       },
       toolFailed: "Failed",
