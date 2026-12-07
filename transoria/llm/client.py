@@ -25,6 +25,21 @@ from transoria.llm.glm import (
 )
 from transoria.llm.io_log import log_error, log_recv, log_send
 from transoria.llm.usage import TokenUsage, estimate_tokens_from_text
+from transoria.llm.tools import (
+    ChatMessage,
+    ToolCall,
+    ToolSpec,
+    anthropic_cache_last_message,
+    anthropic_messages,
+    anthropic_tool_calls,
+    anthropic_tools,
+    google_contents,
+    google_tool_calls,
+    google_tools,
+    openai_messages,
+    openai_tool_calls,
+    openai_tools,
+)
 from transoria.runtime.key_pool import AllKeysFailedError, KeyPool
 from transoria.runtime.rate_limit import check_request_stop, shared_rpm_limiter
 from transoria.runtime.request_log import RequestLogHandle, begin_llm_request
@@ -113,15 +128,6 @@ class LlmFilteredResponseError(LlmRequestError):
 
 
 @dataclass(frozen=True)
-class ChatMessage:
-    role: str
-    content: str
-
-    def to_payload(self) -> dict[str, str]:
-        return {"role": self.role, "content": self.content}
-
-
-@dataclass(frozen=True)
 class ChatRequest:
     model: ModelConfig
     system_prompt: str
@@ -141,6 +147,7 @@ class ChatRequest:
     log_label: str = ""
     # Explicit per-request output cap; None keeps each provider's own default.
     max_output_tokens: int | None = None
+    tools: tuple[ToolSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -150,6 +157,16 @@ class ChatResponse:
     raw: Mapping[str, object] | None = None
     finish_reason: str | None = None
     unsupported_parameters: tuple[str, ...] = ()
+    tool_calls: tuple[ToolCall, ...] = ()
+    native_message: object = None
+
+    def assistant_message(self) -> ChatMessage:
+        return ChatMessage(
+            role="assistant",
+            content=self.content,
+            tool_calls=self.tool_calls,
+            native=self.native_message,
+        )
 
 
 @dataclass(frozen=True)
@@ -639,7 +656,7 @@ def _record_request_response(
         )
     if request_log is None:
         return
-    if not response.content.strip():
+    if not response.content.strip() and not response.tool_calls:
         request_log.fail(
             error="Empty model response.",
             status_code=status_code,
@@ -1119,6 +1136,9 @@ class LlmClient:
         return await asyncio.wait_for(operation, timeout=timeout)
 
     async def chat(self, request: ChatRequest) -> ChatResponse:
+        if request.tools and request.stream:
+            # The streaming transport keeps text only; tool calls need the whole body.
+            request = replace(request, stream=False)
         provider = request.model.provider_format
         if provider in (
             ProviderFormat.OPENAI,
@@ -1141,16 +1161,19 @@ class LlmClient:
                 f"No API keys configured for model {request.model.id!r}"
             )
 
-        messages: list[dict[str, str]] = []
+        messages: list[dict[str, object]] = []
         if request.system_prompt:
             messages.append({"role": "system", "content": request.system_prompt})
-        messages.extend(message.to_payload() for message in request.history)
-        messages.append({"role": "user", "content": request.user_prompt})
+        messages.extend(openai_messages(request.history))
+        if request.user_prompt or not request.history:
+            messages.append({"role": "user", "content": request.user_prompt})
 
         payload: dict[str, object] = {
             "model": request.model.model_id,
             "messages": messages,
         }
+        if request.tools:
+            payload["tools"] = openai_tools(request.tools)
         # Per-call temperature override (request scope) wins; otherwise the
         # model-level override applies; otherwise we omit the key entirely.
         if request.temperature is not None:
@@ -1209,9 +1232,11 @@ class LlmClient:
                 f"No API keys configured for model {request.model.id!r}"
             )
 
-        messages: list[dict[str, str]] = []
-        messages.extend(message.to_payload() for message in request.history)
-        messages.append({"role": "user", "content": request.user_prompt})
+        messages = anthropic_messages(request.history)
+        if request.user_prompt or not request.history:
+            messages.append({"role": "user", "content": request.user_prompt})
+        if request.tools:
+            anthropic_cache_last_message(messages)
 
         payload: dict[str, object] = {
             "model": request.model.model_id,
@@ -1219,6 +1244,8 @@ class LlmClient:
             "max_tokens": request.max_output_tokens
             or _anthropic_max_tokens(request.model.max_output_tokens),
         }
+        if request.tools:
+            payload["tools"] = anthropic_tools(request.tools)
         if request.stream:
             payload["stream"] = True
         if request.system_prompt:
@@ -1269,17 +1296,13 @@ class LlmClient:
                 f"No API keys configured for model {request.model.id!r}"
             )
 
-        contents: list[dict[str, object]] = []
-        contents.extend(
-            {
-                "role": "model" if message.role == "assistant" else message.role,
-                "parts": [{"text": message.content}],
-            }
-            for message in request.history
-        )
-        contents.append({"role": "user", "parts": [{"text": request.user_prompt}]})
+        contents = google_contents(request.history)
+        if request.user_prompt or not request.history:
+            contents.append({"role": "user", "parts": [{"text": request.user_prompt}]})
 
         payload: dict[str, object] = {"contents": contents}
+        if request.tools:
+            payload["tools"] = google_tools(request.tools)
         if request.system_prompt:
             payload["systemInstruction"] = {
                 "role": "system",
@@ -1853,11 +1876,14 @@ def _parse_openai_response(body: Mapping[str, object]) -> ChatResponse:
         else TokenUsage()
     )
     finish_reason = first.get("finish_reason")
+    tool_calls = openai_tool_calls(message)
     return ChatResponse(
         content="" if content is None else str(content),
         usage=usage,
         raw=body,
         finish_reason=str(finish_reason) if finish_reason else None,
+        tool_calls=tool_calls,
+        native_message=dict(message) if tool_calls else None,
     )
 
 
@@ -1901,11 +1927,14 @@ def _parse_anthropic_response(body: Mapping[str, object]) -> ChatResponse:
             ),
         )
     stop_reason = body.get("stop_reason")
+    tool_calls = anthropic_tool_calls(blocks)
     return ChatResponse(
         content="".join(text_parts),
         usage=usage,
         raw=body,
         finish_reason=str(stop_reason) if stop_reason else None,
+        tool_calls=tool_calls,
+        native_message=list(blocks) if tool_calls else None,
     )
 
 
@@ -1965,11 +1994,14 @@ def _parse_google_response(body: Mapping[str, object]) -> ChatResponse:
             ),
         )
     finish_reason = first.get("finishReason")
+    tool_calls = google_tool_calls(parts) if isinstance(parts, list) else ()
     return ChatResponse(
         content="".join(text_parts),
         usage=usage,
         raw=body,
         finish_reason=str(finish_reason) if finish_reason else None,
+        tool_calls=tool_calls,
+        native_message=list(parts) if tool_calls else None,
     )
 
 
