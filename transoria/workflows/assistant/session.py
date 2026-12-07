@@ -137,6 +137,9 @@ async def run_turn(
         instructions=context.instructions,
         identity=context.identity,
     )
+    tools = TOOL_SPECS
+    if context.review_scope is not None:
+        tools = tuple(spec for spec in tools if spec.name not in {"ask_user", "update_plan"})
     seen_calls: Counter[tuple[str, str]] = Counter()
     fragment_offsets = fragments if fragments is not None else {}
     seen_read_ids = delivered if delivered is not None else set()
@@ -174,7 +177,7 @@ async def run_turn(
                 system_prompt=system_prompt,
                 user_prompt="",
                 history=compact_tool_results(messages),
-                tools=TOOL_SPECS,
+                tools=tools,
                 stream=True,
                 on_partial=preview,
                 log_label="assistant",
@@ -215,7 +218,7 @@ async def run_turn(
             no_progress_streak = 0
         else:
             no_progress_streak += 1
-        if any(call.name == "ask_user" for call in response.tool_calls):
+        if context.review_scope is None and any(call.name == "ask_user" for call in response.tool_calls):
             return TurnResult(asked_user=True, progress=total_progress, steps=steps_run)
         if context.max_no_progress_steps > 0 and no_progress_streak >= context.max_no_progress_steps:
             return TurnResult(stalled=True, progress=total_progress, steps=steps_run)
@@ -389,6 +392,12 @@ async def _run_calls(
         context.emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id})
         if call.name == "batch_review":
             outcome = await _batch_review(context, call)
+        elif context.review_scope is not None and call.name == "ask_user":
+            outcome = ToolOutcome(text="Save this question with record_uncertainty at its segment and continue the review.",
+                                  summary="record_uncertainty", ok=False)
+        elif context.review_scope is not None and call.name == "update_plan":
+            outcome = ToolOutcome(text="The job tracks its chapter plan automatically. Continue the current range.",
+                                  summary="job plan")
         elif call.name in _USER_TOOLS:
             outcome = _USER_TOOLS[call.name](call, context.emit)
         else:

@@ -702,3 +702,20 @@ def test_confirming_one_ambiguous_work_preserves_other_targets(tmp_path):
     env.call("job_action", {"session_id": sid, "action": "confirm_targets", "target_ids": ["2"]})
     state = env.wait(sid)
     assert {u["book_id"] for u in state["job"]["units"]} == {"2", "3"}
+
+
+def test_unattended_questions_go_to_final_review_without_a_continue_click(tmp_path):
+    path = _make_epub(tmp_path / "称谓.epub", [("ch.xhtml", ["<p>哥哥。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    transport = QueuedTransport(responses=[
+        _tool_reply(("ask_user", {"question": "是兄长吗？", "options": ["是", "否"]})),
+        _tool_reply(("record_uncertainty", {"segment_id": "1/0:0", "question": "是兄长吗？", "reason": "无原文"}),
+                    ("batch_review", {"segment_ids": ["1/0:0"]})),
+        _text_reply("OK"), _text_reply("结束"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("校对全书", sources=sources)
+    state = env.wait(sid)
+    assert state["job"]["status"] == "completed"
+    assert state["uncertainty_count"] == 1
+    assert not any(e["kind"] in {"ask", "step_limit"} for e in state["events"])
