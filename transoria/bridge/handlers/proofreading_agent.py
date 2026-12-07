@@ -177,7 +177,12 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
         return model, preset
 
     def worker(
-        session: _Session, index: BookIndex, model: ModelConfig, review: tuple[ModelConfig, PromptPreset] | None, text: str
+        session: _Session,
+        index: BookIndex,
+        model: ModelConfig,
+        review: tuple[ModelConfig, PromptPreset] | None,
+        notes: str,
+        text: str,
     ) -> None:
         loop = asyncio.new_event_loop()
         client = service.llm_client_factory()
@@ -222,6 +227,7 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
                     save_suggestions=lambda items: save(session, items),
                     should_stop=session.stop.is_set,
                     reviewer=reviewer,
+                    notes=notes,
                 )
             finally:
                 await client.aclose()
@@ -296,7 +302,7 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
             session.doing = {"what": "thinking"}
         emit(session, "user", {"text": text})
         threading.Thread(
-            target=worker, args=(session, index, model, review, text), name=f"agent-{session.id}", daemon=True
+            target=worker, args=(session, index, model, review, settings.translation.agent_notes, text), name=f"agent-{session.id}", daemon=True
         ).start()
         return {"task_id": task_id, **session.summary()}
 

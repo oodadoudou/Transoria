@@ -1122,6 +1122,10 @@ export const zh: Messages = {
       stale: "译文在建议之后被改过，未应用",
       locate: "在校对页打开",
       noTasks: "还没有可校对的翻译任务。",
+      savePrompt: "保存为快捷指令",
+      removePrompt: "删除快捷指令",
+      notes: "校对要求",
+      save: "保存",
       quickPrompts: [
         {
           label: "全文校对",

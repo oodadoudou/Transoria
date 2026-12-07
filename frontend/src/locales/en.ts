@@ -1152,6 +1152,10 @@ export const en: Messages = {
       stale: "The translation changed after this proposal; not applied",
       locate: "Open in proofreading",
       noTasks: "No translation tasks to proofread yet.",
+      savePrompt: "Save as quick prompt",
+      removePrompt: "Remove quick prompt",
+      notes: "Proofreading notes",
+      save: "Save",
       quickPrompts: [
         {
           label: "Whole book",

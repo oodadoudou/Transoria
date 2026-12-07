@@ -120,3 +120,10 @@ def test_compaction_stubs_oldest_results_and_keeps_recent(monkeypatch) -> None:
     ]
     assert compact_tool_results(messages[:3]) == tuple(messages[:3])
     assert messages[1].content == "0" * 300
+
+
+def test_user_notes_are_added_to_the_system_prompt() -> None:
+    index = _index(3)
+
+    assert "用户的校对要求" not in agent_session.build_agent_system_prompt(index, "  ")
+    assert agent_session.build_agent_system_prompt(index, "민지 是女性\n").endswith("用户的校对要求：\n민지 是女性")

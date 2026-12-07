@@ -90,6 +90,9 @@ class TranslationSettings:
     # Post-translation replacements: applied to the model's output
     # before writeback. Same shape as pre_replacements.
     post_replacements: tuple[dict[str, object], ...] = ()
+    # Whole-book proofreading agent: saved quick prompts ``{text}`` and notes added to its system prompt.
+    agent_quick_prompts: tuple[dict[str, object], ...] = ()
+    agent_notes: str = ""
 
 
 @dataclass(frozen=True)
@@ -204,6 +207,7 @@ _TRANSLATION_LIST_OF_MAPPING_FIELDS: frozenset[str] = frozenset(
         "text_preserve_rules",
         "pre_replacements",
         "post_replacements",
+        "agent_quick_prompts",
     }
 )
 

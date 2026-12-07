@@ -177,6 +177,8 @@ export interface TranslationSettings {
   text_preserve_rules: PersistedTextPreserveRule[];
   pre_replacements: PersistedTranslationReplacementRule[];
   post_replacements: PersistedTranslationReplacementRule[];
+  agent_quick_prompts: { text: string }[];
+  agent_notes: string;
 }
 
 export interface GlossarySettings {

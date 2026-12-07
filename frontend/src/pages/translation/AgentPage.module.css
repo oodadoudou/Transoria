@@ -28,8 +28,8 @@
 }
 
 .sessionSelect {
-  min-width: 160px;
-  max-width: 280px;
+  flex: 0 1 200px;
+  min-width: 120px;
 }
 
 .modelButton {
@@ -508,4 +508,52 @@
 
 .progress {
   font-variant-numeric: tabular-nums;
+}
+
+.savedPrompt {
+  position: relative;
+  display: inline-flex;
+}
+
+.removePrompt {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: none;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.savedPrompt:hover .removePrompt,
+.removePrompt:focus-visible {
+  display: inline-flex;
+}
+
+.quickPrompt:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.quickPrompt:has(svg) {
+  display: inline-flex;
+  align-items: center;
+}
+
+.notesActive {
+  color: var(--accent);
+}
+
+.notesInput {
+  composes: input;
+  width: 100%;
+  min-height: 200px;
+  max-height: 60vh;
 }

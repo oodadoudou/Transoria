@@ -41,12 +41,13 @@ _SYSTEM_PROMPT = """\
 - 用用户使用的语言回答，简短说明查了什么、发现了什么、提交了几处修改。"""
 
 
-def build_agent_system_prompt(index: BookIndex) -> str:
-    return _SYSTEM_PROMPT.format(
+def build_agent_system_prompt(index: BookIndex, notes: str = "") -> str:
+    prompt = _SYSTEM_PROMPT.format(
         source=language_prompt_label(index.source_language) if index.source_language else "原文",
         target=language_prompt_label(index.target_language) if index.target_language else "译文",
         segments=len(index.segments),
     )
+    return f"{prompt}\n\n用户的校对要求：\n{notes.strip()}" if notes.strip() else prompt
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,7 @@ async def run_turn(
     save_suggestions: Callable[[Sequence[ReviewSuggestion]], None],
     should_stop: Callable[[], bool],
     reviewer: Reviewer | None = None,
+    notes: str = "",
     max_steps: int = MAX_STEPS_PER_TURN,
 ) -> None:
     """``record`` receives each new message as soon as the conversation is valid with it."""
@@ -104,7 +106,7 @@ async def run_turn(
         record(message)
 
     add(ChatMessage(role="user", content=user_text))
-    system_prompt = build_agent_system_prompt(index)
+    system_prompt = build_agent_system_prompt(index, notes)
     for _step in range(max_steps):
         if should_stop():
             return

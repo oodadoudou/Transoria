@@ -229,3 +229,16 @@ def test_batch_review_uses_the_review_model_and_tags_suggestions(tmp_path: Path)
     assert [(item["segment_id"], item["source"], item["session_id"]) for item in suggestions] == [
         ("0:1", "agent", started["session_id"])
     ]
+
+
+def test_saved_notes_reach_the_system_prompt(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("好。")])
+    router = _env(tmp_path, transport)
+    SettingsStore(path=tmp_path / "cache" / "settings.json").save_partial(
+        "translation", {"agent_notes": "민지 是女性"}
+    )
+
+    started = router.call("proofreading_agent.send", {"task_id": TASK, "message": "看看"})
+    _wait(router, started["session_id"])
+
+    assert transport.captured[0]["payload"]["messages"][0]["content"].endswith("用户的校对要求：\n민지 是女性")

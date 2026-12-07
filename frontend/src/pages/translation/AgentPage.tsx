@@ -7,13 +7,14 @@ import {
   type TaskHeader,
 } from "@/bridge";
 import { IconButton } from "@/components/IconButton";
-import { PlusIcon, SendIcon, StopIcon, TrashIcon } from "@/components/Icon";
+import { CloseIcon, NoteIcon, PlusIcon, SendIcon, StopIcon, TrashIcon } from "@/components/Icon";
 import { Panel } from "@/components/Panel";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
 import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfilesStore";
-import { useModuleSettings } from "@/store/useSettingsStore";
+import { useModuleSettings, useSettingsStore } from "@/store/useSettingsStore";
 import { useTaskStore } from "@/store/useTaskStore";
+import { AgentNotesModal } from "./AgentNotesModal";
 import { AgentProposals } from "./AgentProposals";
 import { useAgentSession } from "./useAgentSession";
 import styles from "./AgentPage.module.css";
@@ -23,6 +24,22 @@ function compact(value: number): string {
   if (value >= 10_000) return `${Math.round(value / 1000)}k`;
   if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
   return String(value);
+}
+
+const PROMPT_LABEL_CHARS = 12;
+
+function promptLabel(text: string): string {
+  const line = text.split("\n", 1)[0].trim();
+  return line.length > PROMPT_LABEL_CHARS ? `${line.slice(0, PROMPT_LABEL_CHARS)}…` : line;
+}
+
+function saveTranslationField<K extends "agent_quick_prompts" | "agent_notes">(
+  key: K,
+  value: K extends "agent_notes" ? string : { text: string }[],
+) {
+  const store = useSettingsStore.getState();
+  store.updateField("translation", key, value as never);
+  void store.saveNow("translation");
 }
 
 function errorText(error: unknown): string {
@@ -36,6 +53,10 @@ export function AgentPage() {
   const openProofreadingTask = useTaskStore((state) => state.openProofreadingTask);
   const profiles = useModelProfiles();
   const app = useModuleSettings("app").draft;
+  const translation = useModuleSettings("translation").draft;
+  const savedPrompts = translation?.agent_quick_prompts ?? [];
+  const notes = translation?.agent_notes ?? "";
+  const [notesOpen, setNotesOpen] = useState(false);
   const [tasks, setTasks] = useState<TaskHeader[] | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [sources, setSources] = useState<Map<string, string>>(new Map());
@@ -180,6 +201,13 @@ export function AgentPage() {
         >
           <TrashIcon />
         </IconButton>
+        <IconButton
+          label={m.notes}
+          className={notes ? styles.notesActive : undefined}
+          onClick={() => setNotesOpen(true)}
+        >
+          <NoteIcon />
+        </IconButton>
         <button type="button" className={styles.modelButton} onClick={() => setPicker(true)} title={m.model}>
           <span className={styles.modelLabel}>{m.model}</span>
           <span className={model ? styles.modelName : styles.modelMissing}>
@@ -221,6 +249,44 @@ export function AgentPage() {
                   {prompt.label}
                 </button>
               ))}
+              {savedPrompts.map((prompt, index) => (
+                <span key={`${index}-${prompt.text}`} className={styles.savedPrompt}>
+                  <button
+                    type="button"
+                    className={styles.quickPrompt}
+                    title={prompt.text}
+                    onClick={() => setDraft(prompt.text)}
+                  >
+                    {promptLabel(prompt.text)}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.removePrompt}
+                    aria-label={m.removePrompt}
+                    title={m.removePrompt}
+                    onClick={() =>
+                      saveTranslationField(
+                        "agent_quick_prompts",
+                        savedPrompts.filter((_, position) => position !== index),
+                      )
+                    }
+                  >
+                    <CloseIcon size={10} />
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                className={styles.quickPrompt}
+                aria-label={m.savePrompt}
+                title={m.savePrompt}
+                disabled={!draft.trim() || savedPrompts.some((prompt) => prompt.text === draft.trim())}
+                onClick={() =>
+                  saveTranslationField("agent_quick_prompts", [...savedPrompts, { text: draft.trim() }])
+                }
+              >
+                <PlusIcon size={12} />
+              </button>
             </div>
             <div className={styles.inputRow}>
               <textarea
@@ -257,6 +323,16 @@ export function AgentPage() {
           onLocate={(id) => taskId && openProofreadingTask(taskId, [], id)}
         />
       </div>
+      {notesOpen ? (
+        <AgentNotesModal
+          initial={notes}
+          onCancel={() => setNotesOpen(false)}
+          onSave={(value) => {
+            saveTranslationField("agent_notes", value);
+            setNotesOpen(false);
+          }}
+        />
+      ) : null}
       {picker ? (
         <QuickSwitchModal
           title={messages.quickSwitch.titleModel}

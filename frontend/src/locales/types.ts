@@ -689,6 +689,10 @@ export interface Messages {
       locate: string;
       noTasks: string;
       quickPrompts: Array<{ label: string; text: string }>;
+      savePrompt: string;
+      removePrompt: string;
+      notes: string;
+      save: string;
     };
     proofreadingPage: {
       aiReviewAction: string;
