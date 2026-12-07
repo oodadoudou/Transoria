@@ -56,7 +56,8 @@ export type SettingsModule =
   | "translation"
   | "glossary"
   | "glossary_review"
-  | "replacement";
+  | "replacement"
+  | "assistant";
 
 export type PromptKind = "translation" | "glossary" | "glossary_review" | "translation_review";
 export type WorkflowPresetKind = Exclude<PromptKind, "translation_review">;
@@ -117,7 +118,7 @@ export interface AppSettings {
   active_glossary_model_id: string | null;
   active_glossary_review_model_id: string | null;
   active_translation_review_model_id: string | null;
-  active_translation_agent_model_id: string | null;
+  active_assistant_model_id: string | null;
   active_translation_prompt_id: string | null;
   active_glossary_prompt_id: string | null;
   active_glossary_review_prompt_id: string | null;
@@ -177,8 +178,6 @@ export interface TranslationSettings {
   text_preserve_rules: PersistedTextPreserveRule[];
   pre_replacements: PersistedTranslationReplacementRule[];
   post_replacements: PersistedTranslationReplacementRule[];
-  agent_quick_prompts: { text: string }[];
-  agent_notes: string;
 }
 
 export interface GlossarySettings {
@@ -226,12 +225,18 @@ export interface ReplacementSettings {
   stop_on_first_error: boolean;
 }
 
+export interface AssistantSettings {
+  quick_prompts: { text: string }[];
+  instructions: string;
+}
+
 export interface AllSettings {
   app: AppSettings;
   translation: TranslationSettings;
   glossary: GlossarySettings;
   glossary_review: GlossaryReviewSettings;
   replacement: ReplacementSettings;
+  assistant: AssistantSettings;
 }
 
 export type ModuleSettings =
@@ -239,7 +244,8 @@ export type ModuleSettings =
   | TranslationSettings
   | GlossarySettings
   | GlossaryReviewSettings
-  | ReplacementSettings;
+  | ReplacementSettings
+  | AssistantSettings;
 
 export interface DialogPathResult {
   path: string | null;

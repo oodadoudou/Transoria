@@ -1,0 +1,397 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+import pytest
+from openpyxl import Workbook, load_workbook
+
+from tests.helpers.transport import QueuedTransport
+from tests.unit.bridge.test_bridge_handlers_proofreading import _seed_translation_task
+from tests.unit.workflows.test_workflows_assistant_files import write_epub
+from transoria.workflows.assistant.books import load_book
+from transoria.bridge.errors import BridgeError
+from transoria.bridge.handlers.proofreading import register
+from transoria.bridge.router import BridgeRouter
+from transoria.bridge.task_registry import TaskRegistry
+from transoria.bridge.task_service import TaskService
+from transoria.llm.client import LlmClient, TransportResult
+from transoria.llm.config import ModelConfig, ProviderFormat, ThinkingLevel
+from transoria.model_profiles import ModelProfileStore
+from transoria.runtime.cache import TaskCache
+from transoria.settings import SettingsStore
+
+TASK = "translation-assistant"
+
+
+def _tool_reply(*calls: tuple[str, dict]) -> TransportResult:
+    return TransportResult(
+        200,
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": f"c{index}",
+                                "type": "function",
+                                "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+                            }
+                            for index, (name, arguments) in enumerate(calls)
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+        },
+    )
+
+
+def _text_reply(text: str, prompt_tokens: int = 50) -> TransportResult:
+    return TransportResult(
+        200,
+        {
+            "choices": [{"message": {"role": "assistant", "content": text}}],
+            "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 5},
+        },
+    )
+
+
+@dataclass
+class BlockingTransport:
+    started: list[bool] = field(default_factory=list)
+
+    async def execute(self, url: str, headers: Mapping[str, str], payload: Mapping[str, object], timeout: float):
+        self.started.append(True)
+        await asyncio.sleep(30)
+        raise AssertionError("should have been cancelled")
+
+
+@dataclass
+class Env:
+    router: BridgeRouter
+    settings: SettingsStore
+    root: Path
+
+    def call(self, method: str, payload: Mapping[str, object] | None = None) -> dict:
+        return self.router.call(f"assistant.{method}", dict(payload or {}))
+
+    def send(self, message: str, session_id: str | None = None, sources: list | None = None) -> str:
+        payload: dict[str, object] = {"message": message}
+        if session_id:
+            payload["session_id"] = session_id
+        if sources is not None:
+            payload["sources"] = sources
+        started = self.call("send", payload)
+        self.wait(started["session_id"])
+        return started["session_id"]
+
+    def wait(self, session_id: str) -> dict:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            state = self.call("poll", {"session_id": session_id})
+            if not state["running"]:
+                return state
+            time.sleep(0.02)
+        raise AssertionError("assistant session did not finish")
+
+    def proposals(self, session_id: str) -> list[dict]:
+        return self.call("proposals", {"session_id": session_id})["proposals"]
+
+
+def _env(tmp_path: Path, transport) -> Env:
+    cache_root = tmp_path / "cache"
+    cache_root.mkdir()
+    profile_store = ModelProfileStore.from_cache_root(cache_root)
+    profile = ModelConfig(
+        id="agent",
+        display_name="Agent",
+        provider_format=ProviderFormat.OPENAI,
+        base_url="https://example/api/v1/",
+        model_id="m",
+        api_keys=("key",),
+        thinking_level=ThinkingLevel.OFF,
+        rpm_limit=0,
+    )
+    profile_store.create(profile)
+    profile_store.set_api_keys(profile.id, ("key",))
+    settings_store = SettingsStore(path=cache_root / "settings.json")
+    settings_store.save_partial(
+        "app", {"active_assistant_model_id": profile.id, "active_translation_review_model_id": profile.id}
+    )
+    service = TaskService(
+        cache=TaskCache(root=cache_root / "tasks"),
+        registry=TaskRegistry(),
+        settings_store=settings_store,
+        profile_store=profile_store,
+        prompts_cache_root=cache_root,
+        llm_client_factory=lambda: LlmClient(transport=transport),
+    )
+    router = BridgeRouter()
+    register(router, service=service)
+    input_dir = tmp_path / "in"
+    input_dir.mkdir()
+    (input_dir / "sample.txt").write_text("민지가 들어왔다.\n그녀가 웃었다.\n", encoding="utf-8")
+    _seed_translation_task(
+        service,
+        task_id=TASK,
+        input_dir=input_dir,
+        output_dir=tmp_path / "out",
+        file_segments=[("0:0", "민지가 들어왔다.", "敏智进来了。"), ("0:1", "그녀가 웃었다.", "他笑了。")],
+        metadata_overrides={"glossary": [{"src": "민지", "dst": "敏智", "info": "female"}]},
+    )
+    return Env(router=router, settings=settings_store, root=tmp_path)
+
+
+TASK_SOURCE = {"kind": "task", "task_id": TASK, "label": "任务"}
+GENDER_EDIT = (
+    "propose_edits",
+    {"edits": [{"segment_id": "1/0:1", "old": "他", "new": "她", "issue": "gender", "reason": "민지 is female"}]},
+)
+
+
+def test_a_turn_over_a_task_proposes_and_accepting_writes_cache_and_output(tmp_path: Path) -> None:
+    transport = QueuedTransport(
+        responses=[_tool_reply(("search", {"query": "그녀", "field": "src"})), _tool_reply(GENDER_EDIT), _text_reply("改了 1 处。")]
+    )
+    env = _env(tmp_path, transport)
+
+    session_id = env.send("检查性别", sources=[TASK_SOURCE])
+    state = env.call("poll", {"session_id": session_id})
+
+    assert [event["kind"] for event in state["events"]] == ["user", "tool", "proposals", "tool", "assistant"]
+    assert state["sources"] == [{**TASK_SOURCE, "id": "1"}]
+    assert state["usage"] == {"input_tokens": 250, "output_tokens": 25, "cached_input_tokens": 0}
+    assert state["context_tokens"] == 50 and state["context_window"] == 128_000
+    first_request = transport.captured[0]["payload"]
+    assert first_request["messages"][-1] == {"role": "user", "content": "检查性别"}
+    assert "1 本书、0 张表" in first_request["messages"][0]["content"]
+    [proposal] = env.proposals(session_id)
+    assert (proposal["kind"], proposal["source"], proposal["segment_id"], proposal["suggested_dst"], proposal["src"]) == (
+        "text", "1", "1/0:1", "她笑了。", "그녀가 웃었다."
+    )
+
+    [output] = env.router.call("proofreading.regenerate_outputs", {"task_id": TASK})["translated_files"]
+    env.call("set_backup", {"session_id": session_id, "backup": True})
+    result = env.call("resolve", {"session_id": session_id, "action": "accept", "ids": [proposal["id"]]})
+
+    assert result["warnings"] == [] and result["proposals"][0]["status"] == "accepted"
+    assert env.router.call("proofreading.load_snapshot", {"task_id": TASK})["items"][1]["dst"] == "她笑了。"
+    assert "她笑了。" in Path(output).read_text("utf-8")
+    [backup] = [path for path in (tmp_path / "out").iterdir() if ".backup" in path.name]
+    assert "他笑了。" in backup.read_text("utf-8")
+    [change] = env.call("changes", {"session_id": session_id})["changes"]
+    assert (change["kind"], change["source_label"], change["items"][0]["after"]) == ("text", "任务", "她笑了。")
+
+    env.call("resolve", {"session_id": session_id, "action": "undo", "ids": [proposal["id"]]})
+    assert env.router.call("proofreading.load_snapshot", {"task_id": TASK})["items"][1]["dst"] == "他笑了。"
+    assert env.proposals(session_id)[0]["status"] == "pending"
+    assert "他笑了。" in Path(output).read_text("utf-8")
+    assert len(list((tmp_path / "out").glob("*.backup*"))) == 1
+
+
+def test_sessions_are_listed_renamed_continued_and_deleted_in_batches(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("没有问题。"), _text_reply("好的。"), _text_reply("嗯。")])
+    env = _env(tmp_path, transport)
+    first = env.send("看看")
+    second = env.send("第二个")
+
+    env.call("rename", {"session_id": first, "title": "名字校对"})
+    listed = env.call("sessions")["sessions"]
+    assert [(item["session_id"], item["title"]) for item in listed] == [(second, "第二个"), (first, "名字校对")]
+    env.send("继续", session_id=first)
+    roles = [message["role"] for message in transport.captured[2]["payload"]["messages"]]
+    assert roles == ["system", "user", "assistant", "user"]
+
+    assert sorted(env.call("delete", {"session_ids": [first, second, "missing"]})["deleted"]) == sorted([first, second])
+    assert env.call("sessions")["sessions"] == []
+
+
+def test_stop_cancels_the_running_request(tmp_path: Path) -> None:
+    transport = BlockingTransport()
+    env = _env(tmp_path, transport)
+    session_id = env.call("send", {"message": "全文校对"})["session_id"]
+    deadline = time.time() + 5
+    while not transport.started and time.time() < deadline:
+        time.sleep(0.01)
+
+    with pytest.raises(BridgeError):
+        env.call("send", {"session_id": session_id, "message": "again"})
+    assert env.call("delete", {"session_ids": [session_id]})["deleted"] == []
+    env.call("stop", {"session_id": session_id})
+    state = env.wait(session_id)
+
+    assert [event["kind"] for event in state["events"]] == ["user", "stopped"]
+
+
+def test_model_errors_and_unreadable_sources_are_reported(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[TransportResult(400, {"error": {"message": "bad request"}})])
+    env = _env(tmp_path, transport)
+
+    session_id = env.send("看看", sources=[{"kind": "epub", "path": str(tmp_path / "gone.epub"), "label": "gone.epub"}])
+    state = env.call("poll", {"session_id": session_id})
+
+    assert [event["kind"] for event in state["events"]] == ["user", "warning", "error"]
+    assert state["events"][1]["messages"][0].startswith("gone.epub:")
+    assert "bad request" in state["events"][2]["message"]
+    assert transport.captured[0]["payload"]["messages"][-1]["content"].startswith("[无法读取的来源]\ngone.epub:")
+
+
+def test_batch_review_uses_the_review_model(tmp_path: Path) -> None:
+    review_line = json.dumps({"id": "1/0:1", "old": "他", "new": "她", "issue": "gender", "reason": "敏智是女性"}, ensure_ascii=False)
+    transport = QueuedTransport(
+        responses=[_tool_reply(("batch_review", {"start_id": "1/0:0", "end_id": "1/0:1"})), _text_reply(review_line), _text_reply("查完了。")]
+    )
+    env = _env(tmp_path, transport)
+
+    session_id = env.send("全书检查", sources=[TASK_SOURCE])
+    state = env.call("poll", {"session_id": session_id})
+
+    tool = next(event for event in state["events"] if event["kind"] == "tool")
+    assert (tool["tool"], tool["summary"], tool["proposed"]) == ("batch_review", "1/2", 1)
+    review_request = transport.captured[1]["payload"]
+    assert "tools" not in review_request and "1/0:1" in review_request["messages"][-1]["content"]
+    assert [item["segment_id"] for item in env.proposals(session_id)] == ["1/0:1"]
+
+
+def test_saved_instructions_replace_the_default(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("好。")])
+    env = _env(tmp_path, transport)
+    env.settings.save_partial("assistant", {"instructions": "민지 是女性"})
+
+    env.send("看看")
+
+    assert transport.captured[0]["payload"]["messages"][0]["content"].endswith("工作要求：\n민지 是女性")
+    assert "只改确实有错的地方" in env.call("defaults")["instructions"]
+
+
+def test_rejections_are_remembered_and_reported_once(tmp_path: Path) -> None:
+    replace_call = ("replace_text", {"find": "笑", "replace": "哭", "issue": "other", "reason": "x"})
+    transport = QueuedTransport(
+        responses=[
+            _tool_reply(GENDER_EDIT, replace_call),
+            _text_reply("改了。"),
+            _tool_reply(GENDER_EDIT),
+            _text_reply("好。"),
+            _text_reply("三。"),
+        ]
+    )
+    env = _env(tmp_path, transport)
+    session_id = env.send("检查", sources=[TASK_SOURCE])
+    pending = env.proposals(session_id)
+    assert [(item["segment_id"], item.get("group", "")) for item in pending] == [("1/0:1", "笑 → 哭")]
+
+    env.call("resolve", {"session_id": session_id, "action": "reject", "ids": [pending[0]["id"]]})
+    env.send("再看看", session_id=session_id)
+
+    told = transport.captured[2]["payload"]["messages"][-1]["content"]
+    assert told == "[用户拒绝了你提交的这些修改]\n笑 → 哭 (1 处)\n\n再看看"
+    assert [(item["suggested_dst"], item["status"]) for item in env.proposals(session_id)] == [("她笑了。", "pending")]
+    env.send("三", session_id=session_id)
+    assert transport.captured[-1]["payload"]["messages"][-1]["content"] == "三"
+
+
+def test_rewinding_undoes_every_change_after_a_message(tmp_path: Path) -> None:
+    book = tmp_path / "book.txt"
+    book.write_text("他笑了。\n他哭了。\n", encoding="utf-8")
+    source = {"kind": "txt", "path": str(book), "label": "book.txt"}
+    first = ("propose_edits", {"edits": [{"segment_id": "1/0:0", "old": "他", "new": "她", "issue": "gender", "reason": "x"}]})
+    second = ("propose_edits", {"edits": [{"segment_id": "1/0:1", "old": "他", "new": "她", "issue": "gender", "reason": "x"}]})
+    transport = QueuedTransport(responses=[_tool_reply(first), _text_reply("一"), _tool_reply(second), _text_reply("二"), _text_reply("三")])
+    env = _env(tmp_path, transport)
+
+    session_id = env.send("一", sources=[source])
+    env.call("resolve", {"session_id": session_id, "action": "accept", "ids": [env.proposals(session_id)[0]["id"]]})
+    env.send("二", session_id=session_id)
+    second_seq = next(event["seq"] for event in env.call("poll", {"session_id": session_id})["events"] if event.get("text") == "二")
+    later = [item["id"] for item in env.proposals(session_id) if item["status"] == "pending"]
+    env.call("resolve", {"session_id": session_id, "action": "accept", "ids": later})
+    assert book.read_text("utf-8") == "她笑了。\n她哭了。\n"
+    assert not list(tmp_path.glob("book.backup*"))
+
+    rewound = env.call("undo", {"session_id": session_id, "after_seq": second_seq})
+
+    assert book.read_text("utf-8") == "她笑了。\n他哭了。\n"
+    assert [change.get("undone", False) for change in rewound["changes"]] == [False, True]
+    env.send("三", session_id=session_id)
+    assert transport.captured[-1]["payload"]["messages"][-1]["content"] == "[用户撤销了这些已应用的修改]\n0:1 她哭了。 => 他哭了。\n\n三"
+
+
+def test_table_edits_reach_xlsx_files_and_the_translation_glossary(tmp_path: Path) -> None:
+    workbook = Workbook()
+    workbook.active.append(["src", "dst", "info"])
+    workbook.active.append(["민지", "民智", "female"])
+    xlsx = tmp_path / "terms.xlsx"
+    workbook.save(xlsx)
+    transport = QueuedTransport(
+        responses=[
+            _tool_reply(
+                ("table_edit", {"table": "1", "reason": "外部建议", "edits": [{"action": "update", "row": 1, "values": {"dst": "敏智"}}]}),
+                ("table_edit", {"table": "2", "reason": "补充", "edits": [{"action": "add", "values": {"src": "치웅", "dst": "治雄"}}]}),
+            ),
+            _text_reply("改好了。"),
+        ]
+    )
+    env = _env(tmp_path, transport)
+    sources = env.call("resolve_sources", {"paths": [str(xlsx)], "glossary": True, "glossary_label": "术语表"})["sources"]
+    assert [item["kind"] for item in sources] == ["xlsx", "glossary"]
+
+    session_id = env.send("按建议改表：민지 应为 敏智", sources=sources)
+    ids = [item["id"] for item in env.proposals(session_id)]
+    result = env.call("resolve", {"session_id": session_id, "action": "accept", "ids": ids})
+
+    assert result["glossary_changed"] and result["skipped"] == []
+    assert [[cell.value for cell in row] for row in load_workbook(xlsx).active.iter_rows()][1] == ["민지", "敏智", "female"]
+    glossary = env.settings.load_all().translation.translation_glossary
+    assert [(item["src"], item["dst"]) for item in glossary] == [("치웅", "治雄")]
+
+    undone = env.call("undo", {"session_id": session_id, "change_ids": [change["id"] for change in env.call("changes", {"session_id": session_id})["changes"]]})
+    assert undone["glossary_changed"] and env.settings.load_all().translation.translation_glossary == ()
+    assert [[cell.value for cell in row] for row in load_workbook(xlsx).active.iter_rows()][1] == ["민지", "民智", "female"]
+
+
+def test_epub_operations_apply_and_undo_from_a_copy(tmp_path: Path) -> None:
+    (tmp_path / "books").mkdir()
+    book = write_epub(tmp_path / "books" / "book.epub", "<p>敏智進來了。</p>")
+    original = book.read_bytes()
+    transport = QueuedTransport(
+        responses=[
+            _tool_reply(("epub_fix", {"book": "1", "operation": "chinese_script", "conversion": "t2s", "reason": "繁转简"})),
+            _text_reply("提议了。"),
+        ]
+    )
+    env = _env(tmp_path, transport)
+    folder_sources = env.call("resolve_sources", {"paths": [str(tmp_path / "books")]})["sources"]
+    assert [(item["label"], item["folder"]) for item in folder_sources] == [("book.epub", str(tmp_path / "books"))]
+
+    session_id = env.send("统一成简体", sources=folder_sources)
+    [proposal] = env.proposals(session_id)
+    assert (proposal["kind"], proposal["operation"], proposal["files"]) == ("op", "chinese_script", ["OEBPS/one.xhtml"])
+    env.call("resolve", {"session_id": session_id, "action": "accept", "ids": [proposal["id"]]})
+    assert book.read_bytes() != original and "进来" in load_book(book).segments[0].dst
+
+    env.call("resolve", {"session_id": session_id, "action": "undo", "ids": [proposal["id"]]})
+    assert book.read_bytes() == original
+
+
+def test_manual_compaction_replaces_the_history_with_a_summary(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("查完了。", prompt_tokens=900), _text_reply("摘要：查完了名字"), _text_reply("好。")])
+    env = _env(tmp_path, transport)
+    session_id = env.send("查名字")
+
+    env.call("compact", {"session_id": session_id})
+    state = env.wait(session_id)
+
+    assert state["events"][-1]["kind"] == "compacted" and state["context_tokens"] == 0
+    context = env.call("context", {"session_id": session_id})
+    assert context["summary"] == "摘要：查完了名字" and context["messages"] == 2
+    env.send("继续", session_id=session_id)
+    contents = [message["content"] for message in transport.captured[-1]["payload"]["messages"][1:]]
+    assert contents == ["[之前对话的摘要]\n摘要：查完了名字", "已读取摘要，接着做。", "继续"]

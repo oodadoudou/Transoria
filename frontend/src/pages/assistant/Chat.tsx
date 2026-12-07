@@ -1,66 +1,112 @@
 import { useState } from "react";
-import type { AgentEvent, AgentPoll } from "@/bridge";
-import { ChevronDownIcon } from "@/components/Icon";
+import type { AssistantEvent, AssistantPoll, PlanStep } from "@/bridge";
+import { CheckIcon, ChevronDownIcon, UndoIcon } from "@/components/Icon";
 import { format, useMessages } from "@/locales";
 import { MiniMarkdown } from "./MiniMarkdown";
-import styles from "./AgentPage.module.css";
+import styles from "./AssistantPage.module.css";
 
-type StepEvent = Extract<AgentEvent, { kind: "thinking" | "tool" }>;
-type Block = { key: number; steps: StepEvent[] } | { key: number; event: Exclude<AgentEvent, StepEvent> };
+type StepEvent = Extract<AssistantEvent, { kind: "thinking" | "tool" }>;
+type ShownEvent = Exclude<AssistantEvent, StepEvent | { kind: "proposals" }>;
+type Block =
+  | { key: string; steps: StepEvent[] }
+  | { key: string; event: ShownEvent }
+  | { key: string; review: number };
 
-const SILENT_TOOLS = new Set(["ask_user", "propose_note"]);
+const SILENT_TOOLS = new Set(["ask_user", "propose_note", "update_plan"]);
 
-export function buildBlocks(events: AgentEvent[]): Block[] {
+export function buildBlocks(events: AssistantEvent[]): Block[] {
   const blocks: Block[] = [];
+  let proposed = 0;
+  let planAt = -1;
+  const closeTurn = (key: string) => {
+    if (proposed > 0) blocks.push({ key: `review-${key}`, review: proposed });
+    proposed = 0;
+    planAt = -1;
+  };
   for (const event of events) {
+    if (event.kind === "proposals") {
+      proposed += event.count;
+      continue;
+    }
     if (event.kind === "tool" && event.ok && SILENT_TOOLS.has(event.tool)) continue;
     if (event.kind === "thinking" || event.kind === "tool") {
       const last = blocks[blocks.length - 1];
       if (last && "steps" in last) last.steps.push(event);
-      else blocks.push({ key: event.seq, steps: [event] });
+      else blocks.push({ key: String(event.seq), steps: [event] });
       continue;
     }
-    blocks.push({ key: event.seq, event });
+    if (event.kind === "user") closeTurn(String(event.seq));
+    // Only the latest plan of a turn is shown; earlier ones are superseded.
+    if (event.kind === "plan" && planAt >= 0) blocks.splice(planAt, 1);
+    if (event.kind === "plan") planAt = blocks.length;
+    blocks.push({ key: String(event.seq), event });
   }
+  closeTurn("end");
   return blocks;
 }
 
-interface AgentChatProps {
-  events: AgentEvent[];
+interface ChatProps {
+  events: AssistantEvent[];
   running: boolean;
-  doing: AgentPoll["doing"];
+  doing: AssistantPoll["doing"];
   canAnswer: boolean;
   onAnswer: (text: string) => void;
   noteAdded: (text: string) => boolean;
   onAddNote: (text: string) => void;
+  onOpenProposals: () => void;
+  onRewind: (seq: number) => void;
 }
 
-export function AgentChat({ events, running, doing, canAnswer, onAnswer, noteAdded, onAddNote }: AgentChatProps) {
-  const m = useMessages().translation.agentPage;
+export function Chat({
+  events,
+  running,
+  doing,
+  canAnswer,
+  onAnswer,
+  noteAdded,
+  onAddNote,
+  onOpenProposals,
+  onRewind,
+}: ChatProps) {
+  const m = useMessages().assistant;
   const blocks = buildBlocks(events);
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
 
   return (
     <div className={styles.thread}>
-      {blocks.map((block, position) =>
-        "steps" in block ? (
-          <Steps key={block.key} steps={block.steps} />
-        ) : (
+      {blocks.map((block, position) => {
+        if ("steps" in block) return <Steps key={block.key} steps={block.steps} />;
+        if ("review" in block) {
+          return (
+            <button key={block.key} type="button" className={styles.reviewLink} onClick={onOpenProposals}>
+              {format(m.reviewProposals, { n: block.review })}
+            </button>
+          );
+        }
+        return (
           <EventBlock
             key={block.key}
             event={block.event}
             answerable={canAnswer && !running && position > lastUser}
+            canRewind={!running}
             onAnswer={onAnswer}
             noteAdded={noteAdded}
             onAddNote={onAddNote}
+            onRewind={onRewind}
           />
-        ),
-      )}
+        );
+      })}
       {running ? (
         <div className={styles.doing}>
           <span className={styles.pulse} aria-hidden="true" />
           <span className={styles.shimmer}>
-            {doing.what === "tool" && doing.tool ? m.tools[doing.tool] : m.thinking}
+            {doing.what === "tool" && doing.tool
+              ? m.tools[doing.tool]
+              : doing.what === "loading"
+                ? m.loading
+                : doing.what === "compacting"
+                  ? m.compacting
+                  : m.thinking}
           </span>
           {doing.total ? (
             <span className={styles.progress}>
@@ -76,20 +122,38 @@ export function AgentChat({ events, running, doing, canAnswer, onAnswer, noteAdd
 function EventBlock({
   event,
   answerable,
+  canRewind,
   onAnswer,
   noteAdded,
   onAddNote,
+  onRewind,
 }: {
-  event: Exclude<AgentEvent, StepEvent>;
+  event: ShownEvent;
   answerable: boolean;
+  canRewind: boolean;
   onAnswer: (text: string) => void;
   noteAdded: (text: string) => boolean;
   onAddNote: (text: string) => void;
+  onRewind: (seq: number) => void;
 }) {
-  const m = useMessages().translation.agentPage;
+  const m = useMessages().assistant;
   switch (event.kind) {
     case "user":
-      return <div className={styles.user}>{event.text}</div>;
+      return (
+        <div className={styles.userRow}>
+          <button
+            type="button"
+            className={styles.rewind}
+            aria-label={m.rewind}
+            title={m.rewind}
+            disabled={!canRewind}
+            onClick={() => onRewind(event.seq)}
+          >
+            <UndoIcon size={13} />
+          </button>
+          <div className={styles.user}>{event.text}</div>
+        </div>
+      );
     case "assistant":
       return <MiniMarkdown text={event.text} />;
     case "ask":
@@ -122,6 +186,18 @@ function EventBlock({
         </div>
       );
     }
+    case "plan":
+      return <Plan steps={event.steps} />;
+    case "warning":
+      return (
+        <div className={styles.warning}>
+          {event.messages.map((text) => (
+            <div key={text}>{text}</div>
+          ))}
+        </div>
+      );
+    case "compacted":
+      return <div className={styles.divider}>{m.compacted}</div>;
     case "error":
       return <div className={styles.eventError}>{event.message}</div>;
     case "stopped":
@@ -131,8 +207,33 @@ function EventBlock({
   }
 }
 
+function Plan({ steps }: { steps: PlanStep[] }) {
+  const m = useMessages().assistant;
+  const done = steps.filter((step) => step.status === "done").length;
+  return (
+    <div className={styles.plan}>
+      <div className={styles.planHead}>
+        <span>{m.plan}</span>
+        <span className={styles.count}>
+          {done}/{steps.length}
+        </span>
+      </div>
+      <ol className={styles.planList}>
+        {steps.map((step, index) => (
+          <li key={index} className={styles.planStep} data-status={step.status}>
+            <span className={styles.planMark} aria-hidden="true">
+              {step.status === "done" ? <CheckIcon size={11} /> : null}
+            </span>
+            <span>{step.text}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 function Steps({ steps }: { steps: StepEvent[] }) {
-  const m = useMessages().translation.agentPage;
+  const m = useMessages().assistant;
   const [open, setOpen] = useState(false);
   const tools = steps.filter((step) => step.kind === "tool");
   const thought = steps.some((step) => step.kind === "thinking");
@@ -150,7 +251,9 @@ function Steps({ steps }: { steps: StepEvent[] }) {
       {open ? (
         <ol className={styles.stepList}>
           {steps.map((step) => (
-            <li key={step.seq}>{step.kind === "thinking" ? <Thinking text={step.text} /> : <ToolStep step={step} />}</li>
+            <li key={step.seq}>
+              {step.kind === "thinking" ? <div className={styles.thinkingText}>{step.text}</div> : <ToolStep step={step} />}
+            </li>
           ))}
         </ol>
       ) : null}
@@ -158,22 +261,19 @@ function Steps({ steps }: { steps: StepEvent[] }) {
   );
 }
 
-function Thinking({ text }: { text: string }) {
-  return <div className={styles.thinkingText}>{text}</div>;
-}
+const EDIT_TOOLS = new Set(["propose_edits", "replace_text", "table_edit", "epub_fix"]);
 
-function ToolStep({ step }: { step: Extract<AgentEvent, { kind: "tool" }> }) {
+function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> }) {
   const messages = useMessages();
-  const m = messages.translation.agentPage;
+  const m = messages.assistant;
   const checks = messages.translation.proofreadingPage.aiReviewChecks;
   const [open, setOpen] = useState(false);
-  const isEdit =
-    step.tool === "propose_edits" || (step.tool === "replace_text" && step.proposed.length + step.rejected.length > 0);
+  const isEdit = EDIT_TOOLS.has(step.tool) && step.proposed + step.rejected.length > 0;
   const detail = !step.ok
     ? m.toolFailed
     : isEdit
       ? [
-          format(m.proposed, { n: step.proposed.length }),
+          format(m.proposed, { n: step.proposed }),
           step.rejected.length > 0 ? format(m.rejected, { n: step.rejected.length }) : "",
         ]
           .filter(Boolean)

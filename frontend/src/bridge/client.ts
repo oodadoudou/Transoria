@@ -241,6 +241,9 @@ export const dialogsBridge = {
   chooseTxtFile(initialPath?: string): Promise<DialogPathResult> {
     return nativeDialogs.chooseFile(initialPath, ["txt"]);
   },
+  chooseAssistantFile(initialPath?: string): Promise<DialogPathResult> {
+    return nativeDialogs.chooseFile(initialPath, ["epub", "txt", "xlsx"]);
+  },
   chooseCssFile(initialPath?: string): Promise<DialogPathResult> {
     return nativeDialogs.chooseFile(initialPath, ["css"]);
   },
@@ -319,7 +322,7 @@ export const modelProfilesBridge = {
     });
   },
   selectActive(
-    module: "translation" | "glossary" | "glossary_review" | "translation_review" | "translation_agent",
+    module: "translation" | "glossary" | "glossary_review" | "translation_review" | "assistant",
     profileId: string | null,
   ): Promise<{ app: AppSettings }> {
     return call("model_profiles.select_active", {
@@ -480,8 +483,6 @@ export interface ReviewSuggestion {
   issue: ReviewIssue;
   reason: string;
   status: "pending" | "accepted";
-  source?: "agent";
-  session_id?: string;
   group?: string;
 }
 
@@ -509,13 +510,13 @@ export interface ReviewBatchResult {
   usage: { input_tokens: number; output_tokens: number };
 }
 
-export interface AgentUsage {
+export interface AssistantUsage {
   input_tokens: number;
   output_tokens: number;
   cached_input_tokens: number;
 }
 
-export type AgentTool =
+export type AssistantTool =
   | "overview"
   | "search"
   | "read"
@@ -526,64 +527,202 @@ export type AgentTool =
   | "batch_review"
   | "propose_edits"
   | "replace_text"
+  | "table_read"
+  | "table_edit"
+  | "epub_check"
+  | "epub_fix"
+  | "update_plan"
   | "ask_user"
   | "propose_note";
 
-export type AgentEvent = { seq: number; at: string } & (
+export type PlanStep = { text: string; status: "pending" | "doing" | "done" };
+
+export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "user"; text: string }
   | { kind: "assistant"; text: string }
   | { kind: "thinking"; text: string }
   | {
       kind: "tool";
-      tool: AgentTool;
+      tool: AssistantTool;
       arguments: string;
       summary: string;
       ok: boolean;
-      proposed: string[];
+      proposed: number;
       rejected: ReviewBlocked[];
     }
   | { kind: "ask"; question: string; options: string[] }
   | { kind: "note"; text: string }
+  | { kind: "plan"; steps: PlanStep[] }
+  | { kind: "proposals"; count: number }
+  | { kind: "warning"; messages: string[] }
+  | { kind: "compacted"; summary: string; tokens: number }
   | { kind: "error"; code: string; message: string }
   | { kind: "stopped" }
   | { kind: "step_limit"; steps: number }
 );
 
-export interface AgentSessionSummary {
+export type AssistantSourceKind = "task" | "epub" | "txt" | "xlsx" | "glossary";
+
+export interface AssistantSource {
+  id?: string;
+  kind: AssistantSourceKind;
+  label: string;
+  path?: string;
+  task_id?: string;
+  folder?: string;
+}
+
+export interface AssistantSessionSummary {
   session_id: string;
   title: string;
   created_at: string;
   updated_at: string;
   running: boolean;
+  sources: number;
 }
 
-export interface AgentPoll extends AgentSessionSummary {
-  task_id: string;
-  events: AgentEvent[];
+export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> {
+  events: AssistantEvent[];
   cursor: number;
-  doing: { what?: "thinking" | "tool"; tool?: AgentTool; done?: number; total?: number };
-  usage: AgentUsage;
+  doing: { what?: "thinking" | "tool" | "loading" | "compacting"; tool?: AssistantTool; done?: number; total?: number };
+  usage: AssistantUsage;
+  context_tokens: number;
+  context_window: number;
+  sources: AssistantSource[];
+  backup: boolean | null;
 }
 
-export const proofreadingAgentBridge = {
-  send(taskId: string, message: string, sessionId?: string | null): Promise<AgentSessionSummary & { task_id: string }> {
-    return call("proofreading_agent.send", {
-      task_id: taskId,
-      message,
-      ...(sessionId ? { session_id: sessionId } : {}),
-    });
+export type AssistantStatus = "pending" | "accepted";
+
+interface ProposalBase {
+  id: string;
+  status: AssistantStatus;
+  at: string;
+  source: string;
+  source_label: string;
+  change?: string;
+}
+
+export interface TextProposal extends ProposalBase {
+  kind: "text";
+  segment_id: string;
+  src: string;
+  original_dst: string;
+  suggested_dst: string;
+  issue: ReviewIssue;
+  reason: string;
+  group?: string;
+}
+
+export interface RowProposal extends ProposalBase {
+  kind: "row";
+  headers: string[];
+  before: string[] | null;
+  after: string[] | null;
+  reason: string;
+  group: string;
+}
+
+export interface OpProposal extends ProposalBase {
+  kind: "op";
+  operation: string;
+  options: Record<string, unknown>;
+  count: number;
+  files: string[];
+  reason: string;
+}
+
+export type AssistantProposal = TextProposal | RowProposal | OpProposal;
+
+export interface AssistantChange {
+  id: string;
+  at: string;
+  seq: number;
+  source: string;
+  source_label: string;
+  kind: "text" | "row" | "op";
+  label: string;
+  items: Array<{ proposal: string; undone?: boolean; local_id?: string; before?: unknown; after?: unknown }>;
+  undone?: boolean;
+}
+
+export interface AssistantResolveResult {
+  proposals: AssistantProposal[];
+  skipped: string[];
+  warnings: string[];
+  glossary_changed: boolean;
+}
+
+export interface AssistantContext {
+  system_prompt: string;
+  summary: string;
+  messages: number;
+  context_tokens: number;
+  context_window: number;
+  sources: AssistantSource[];
+}
+
+export const assistantBridge = {
+  send(message: string, sessionId: string | null, sources: AssistantSource[] = []): Promise<AssistantSessionSummary> {
+    return call("assistant.send", sessionId ? { message, session_id: sessionId } : { message, sources });
   },
-  poll(taskId: string, sessionId: string, cursor: number): Promise<AgentPoll> {
-    return call("proofreading_agent.poll", { task_id: taskId, session_id: sessionId, cursor });
+  poll(sessionId: string, cursor: number): Promise<AssistantPoll> {
+    return call("assistant.poll", { session_id: sessionId, cursor });
   },
-  stop(taskId: string, sessionId: string): Promise<AgentSessionSummary> {
-    return call("proofreading_agent.stop", { task_id: taskId, session_id: sessionId });
+  stop(sessionId: string): Promise<AssistantSessionSummary> {
+    return call("assistant.stop", { session_id: sessionId });
   },
-  sessions(taskId: string): Promise<{ task_id: string; sessions: AgentSessionSummary[] }> {
-    return call("proofreading_agent.sessions", { task_id: taskId });
+  sessions(): Promise<{ sessions: AssistantSessionSummary[] }> {
+    return call("assistant.sessions", {});
   },
-  deleteSession(taskId: string, sessionId: string): Promise<{ deleted: boolean }> {
-    return call("proofreading_agent.delete_session", { task_id: taskId, session_id: sessionId });
+  rename(sessionId: string, title: string): Promise<AssistantSessionSummary> {
+    return call("assistant.rename", { session_id: sessionId, title });
+  },
+  remove(sessionIds: string[]): Promise<{ deleted: string[] }> {
+    return call("assistant.delete", { session_ids: sessionIds });
+  },
+  resolveSources(request: {
+    paths?: string[];
+    tasks?: { task_id: string; label: string }[];
+    glossary?: boolean;
+    glossary_label?: string;
+  }): Promise<{ sources: AssistantSource[]; errors: string[] }> {
+    return call("assistant.resolve_sources", request);
+  },
+  setSources(sessionId: string, sources: AssistantSource[]): Promise<{ sources: AssistantSource[] }> {
+    return call("assistant.set_sources", { session_id: sessionId, sources });
+  },
+  setBackup(sessionId: string, backup: boolean): Promise<{ backup: boolean }> {
+    return call("assistant.set_backup", { session_id: sessionId, backup });
+  },
+  proposals(sessionId: string): Promise<{ proposals: AssistantProposal[] }> {
+    return call("assistant.proposals", { session_id: sessionId });
+  },
+  changes(sessionId: string): Promise<{ changes: AssistantChange[] }> {
+    return call("assistant.changes", { session_id: sessionId });
+  },
+  resolve(
+    sessionId: string,
+    action: "accept" | "reject" | "undo",
+    ids: string[],
+    dst?: string,
+  ): Promise<AssistantResolveResult> {
+    return call("assistant.resolve", { session_id: sessionId, action, ids, ...(dst === undefined ? {} : { dst }) });
+  },
+  undo(
+    sessionId: string,
+    target: { change_ids: string[] } | { after_seq: number },
+  ): Promise<AssistantResolveResult & { changes: AssistantChange[] }> {
+    return call("assistant.undo", { session_id: sessionId, ...target });
+  },
+  compact(sessionId: string): Promise<AssistantSessionSummary> {
+    return call("assistant.compact", { session_id: sessionId });
+  },
+  context(sessionId: string): Promise<AssistantContext> {
+    return call("assistant.context", { session_id: sessionId });
+  },
+  defaults(): Promise<{ instructions: string }> {
+    return call("assistant.defaults", {});
   },
 };
 

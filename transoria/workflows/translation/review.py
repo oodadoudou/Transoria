@@ -54,6 +54,12 @@ Output format:
 - Output nothing for items whose translation is correct. Output nothing else."""
 
 
+_NO_SOURCE_NOTE = (
+    "[Note] Items with an empty src have no original text. Check only the translation itself: wrong or "
+    "missing characters, garbled words, grammar that breaks the meaning, names written inconsistently."
+)
+
+
 @dataclass(frozen=True)
 class ReviewItem:
     segment_id: str
@@ -143,6 +149,8 @@ def build_review_user_prompt(
     if context:
         sections.append("[Context] read-only\n" + "\n".join(_item_line(item) for item in context))
     sections.append("[Review]\n" + "\n".join(_item_line(item) for item in items))
+    if any(not item.src for item in items):
+        sections.append(_NO_SOURCE_NOTE)
     return "\n\n".join(sections)
 
 
@@ -223,10 +231,12 @@ def gate_proposal(
         return ReviewRejection(suggestion, ("fragment_not_found",))
     if suggested.strip() == item.dst.strip():
         return None
-    if suggested.count("\n") != item.src.count("\n"):
+    # A book without its original text is checked against the old translation instead.
+    reference = item.src or item.dst
+    if suggested.count("\n") != reference.count("\n"):
         return ReviewRejection(suggestion, ("line_count",))
     verdict = evaluate_segment_confidence(
-        item.src,
+        reference,
         suggested,
         min_length_ratio=0.25,
         max_length_ratio=4.0,

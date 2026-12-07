@@ -5,6 +5,7 @@ import {
   BridgeError,
   settingsBridge,
   type AppSettings,
+  type AssistantSettings,
   type GlossaryReviewSettings,
   type GlossarySettings,
   type ReplacementSettings,
@@ -22,6 +23,7 @@ type ModuleSettingsMap = {
   glossary: GlossarySettings;
   glossary_review: GlossaryReviewSettings;
   replacement: ReplacementSettings;
+  assistant: AssistantSettings;
 };
 
 interface RejectedField {
@@ -185,6 +187,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     glossary: { ...emptySlice } as ModuleSlice<"glossary">,
     glossary_review: { ...emptySlice } as ModuleSlice<"glossary_review">,
     replacement: { ...emptySlice } as ModuleSlice<"replacement">,
+    assistant: { ...emptySlice } as ModuleSlice<"assistant">,
     hydrated: false,
     hydrating: false,
     loadError: null,
@@ -222,6 +225,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
             draft: all.replacement,
             baseline: all.replacement,
           } as ModuleSlice<"replacement">,
+          assistant: {
+            ...state.assistant,
+            draft: all.assistant,
+            baseline: all.assistant,
+          } as ModuleSlice<"assistant">,
         }));
       } catch (error) {
         set({

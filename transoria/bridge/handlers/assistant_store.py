@@ -1,0 +1,225 @@
+"""On-disk state of assistant sessions: the chat, its proposals and the log of applied changes."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from transoria.bridge.errors import BridgeError
+from transoria.llm.tools import ChatMessage
+from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
+
+SESSION_FILE = "session.json"
+META_FILE = "meta.json"
+PROPOSALS_FILE = "proposals.json"
+CHANGES_FILE = "changes.json"
+BLOBS_DIRNAME = "blobs"
+MAX_REJECTED = 2000
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _write_json(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _read_json(path: Path) -> Mapping[str, object]:
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, Mapping) else {}
+
+
+@dataclass
+class Session:
+    id: str
+    directory: Path
+    title: str
+    created_at: str
+    updated_at: str
+    sources: list[dict[str, object]] = field(default_factory=list)
+    next_source: int = 1
+    events: list[dict[str, object]] = field(default_factory=list)
+    history: list[ChatMessage] = field(default_factory=list)
+    usage: TurnUsage = field(default_factory=TurnUsage)
+    context_tokens: int = 0
+    backup: bool | None = None
+    backed_up: list[str] = field(default_factory=list)
+    running: bool = False
+    doing: dict[str, object] = field(default_factory=dict)
+    stop: threading.Event = field(default_factory=threading.Event)
+    loop: asyncio.AbstractEventLoop | None = None
+    task: "asyncio.Task[None] | None" = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    # Proposals and changes are written by the agent thread and by the user's actions.
+    store_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def summary(self) -> dict[str, object]:
+        return {
+            "session_id": self.id,
+            "title": self.title,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "running": self.running,
+            "sources": len(self.sources),
+        }
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "sources": self.sources,
+            "next_source": self.next_source,
+            "usage": self.usage.to_dict(),
+            "context_tokens": self.context_tokens,
+            "backup": self.backup,
+            "backed_up": self.backed_up,
+            "events": self.events,
+            "history": [message_to_dict(message) for message in self.history],
+        }
+
+    @classmethod
+    def from_dict(cls, directory: Path, data: Mapping[str, object]) -> "Session":
+        usage = data.get("usage") if isinstance(data.get("usage"), Mapping) else {}
+        backup = data.get("backup")
+        return cls(
+            id=str(data.get("id", directory.name)),
+            directory=directory,
+            title=str(data.get("title", "")),
+            created_at=str(data.get("created_at", "")),
+            updated_at=str(data.get("updated_at", "")),
+            sources=[dict(item) for item in data.get("sources") or [] if isinstance(item, Mapping)],
+            next_source=int(data.get("next_source") or 1),
+            events=[dict(event) for event in data.get("events") or [] if isinstance(event, Mapping)],
+            history=[message_from_dict(item) for item in data.get("history") or [] if isinstance(item, Mapping)],
+            usage=TurnUsage(
+                input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0),
+                cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
+            ),
+            context_tokens=int(data.get("context_tokens") or 0),
+            backup=backup if isinstance(backup, bool) else None,
+            backed_up=[str(item) for item in data.get("backed_up") or []],
+        )
+
+    def add_sources(self, records: Sequence[Mapping[str, object]]) -> None:
+        """New records get an id; ones already present (same path or task) are skipped."""
+
+        known = {(item.get("kind"), item.get("path"), item.get("task_id")) for item in self.sources}
+        for record in records:
+            key = (record.get("kind"), record.get("path"), record.get("task_id"))
+            if key in known:
+                continue
+            known.add(key)
+            self.sources.append({**record, "id": str(self.next_source)})
+            self.next_source += 1
+
+    def source(self, source_id: str) -> dict[str, object]:
+        for item in self.sources:
+            if item.get("id") == source_id:
+                return item
+        raise BridgeError.not_found("source is no longer in the workspace.", details={"source": source_id})
+
+
+class SessionStore:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._live: dict[str, Session] = {}
+        self._lock = threading.Lock()
+
+    def directory(self, session_id: str) -> Path:
+        if not session_id or not session_id.isalnum():
+            raise BridgeError.invalid_argument("invalid session_id.", field="session_id")
+        return self.root / session_id
+
+    def create(self, session_id: str, title: str) -> Session:
+        stamp = now()
+        session = Session(id=session_id, directory=self.directory(session_id), title=title, created_at=stamp, updated_at=stamp)
+        with self._lock:
+            self._live[session_id] = session
+        return session
+
+    def load(self, session_id: str) -> Session:
+        with self._lock:
+            session = self._live.get(session_id)
+            if session is not None:
+                return session
+            directory = self.directory(session_id)
+            data = _read_json(directory / SESSION_FILE)
+            if not data:
+                raise BridgeError.not_found("session does not exist.", details={"session_id": session_id})
+            session = Session.from_dict(directory, data)
+            self._live[session_id] = session
+            return session
+
+    def persist(self, session: Session) -> None:
+        with session.lock:
+            data = session.to_dict()
+            meta = {**session.summary(), "running": False}
+        _write_json(session.directory / SESSION_FILE, data)
+        _write_json(session.directory / META_FILE, meta)
+
+    def summaries(self) -> list[dict[str, object]]:
+        """Listing reads the small meta files; live sessions report their own state."""
+
+        found: dict[str, dict[str, object]] = {}
+        if self.root.exists():
+            for path in self.root.iterdir():
+                meta = _read_json(path / META_FILE)
+                if meta:
+                    found[path.name] = dict(meta)
+        with self._lock:
+            live = list(self._live.values())
+        for session in live:
+            with session.lock:
+                found[session.id] = session.summary()
+        return sorted(found.values(), key=lambda item: str(item.get("updated_at", "")), reverse=True)
+
+    def delete(self, session_id: str) -> None:
+        with self._lock:
+            self._live.pop(session_id, None)
+        shutil.rmtree(self.directory(session_id), ignore_errors=True)
+
+    def read_proposals(self, session: Session) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        data = _read_json(session.directory / PROPOSALS_FILE)
+        items = [dict(item) for item in data.get("items") or [] if isinstance(item, Mapping)]
+        rejected = [dict(item) for item in data.get("rejected") or [] if isinstance(item, Mapping)]
+        return items, rejected
+
+    def write_proposals(
+        self, session: Session, items: Sequence[Mapping[str, object]], rejected: Sequence[Mapping[str, object]]
+    ) -> None:
+        _write_json(
+            session.directory / PROPOSALS_FILE,
+            {"items": list(items), "rejected": list(rejected)[-MAX_REJECTED:]},
+        )
+
+    def read_changes(self, session: Session) -> list[dict[str, object]]:
+        data = _read_json(session.directory / CHANGES_FILE)
+        return [dict(item) for item in data.get("changes") or [] if isinstance(item, Mapping)]
+
+    def write_changes(self, session: Session, changes: Sequence[Mapping[str, object]]) -> None:
+        _write_json(session.directory / CHANGES_FILE, {"changes": list(changes)})
+
+    def blob(self, session: Session, name: str) -> Path:
+        return session.directory / BLOBS_DIRNAME / name
+
+
+__all__ = ["Session", "SessionStore", "now"]

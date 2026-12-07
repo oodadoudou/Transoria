@@ -53,7 +53,6 @@ function buildTree(messages: ReturnType<typeof useMessages>): {
           { page: "run", label: t.run },
           { page: "glossary", label: t.glossary },
           { page: "proofreading", label: t.proofreading },
-          { page: "agent", label: t.agent },
           { page: "presets", label: t.presets },
           { page: "prompt", label: t.prompt },
           { page: "settings", label: t.settings },
@@ -79,6 +78,11 @@ function buildTree(messages: ReturnType<typeof useMessages>): {
           { page: "prompt", label: g.prompt },
           { page: "settings", label: g.settings },
         ],
+      },
+      {
+        id: "assistant",
+        label: messages.rail.assistant,
+        children: null,
       },
       {
         id: "general-tools",
@@ -129,6 +133,7 @@ function isModuleId(value: unknown): value is ModuleId {
     value === "model" ||
     value === "translation" ||
     value === "glossary" ||
+    value === "assistant" ||
     value === "general-tools" ||
     value === "app-settings"
   );

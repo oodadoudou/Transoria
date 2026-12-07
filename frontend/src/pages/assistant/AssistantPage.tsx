@@ -1,0 +1,335 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  assistantBridge,
+  settingsBridge,
+  type AssistantProposal,
+  type AssistantResolveResult,
+  type TextProposal,
+} from "@/bridge";
+import { ListIcon } from "@/components/Icon";
+import { QuickSwitchModal } from "@/components/QuickSwitchModal";
+import { format, useMessages } from "@/locales";
+import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfilesStore";
+import { useModuleSettings, useSettingsStore } from "@/store/useSettingsStore";
+import { useTaskStore } from "@/store/useTaskStore";
+import { Chat } from "./Chat";
+import { Composer } from "./Composer";
+import { BackupDialog, ChangesDialog, ContextDialog, compactNumber } from "./Dialogs";
+import { InstructionsModal } from "./InstructionsModal";
+import { localId } from "./ProposalCard";
+import { Proposals } from "./Proposals";
+import { Sessions } from "./Sessions";
+import { Sources } from "./Sources";
+import { errorText, useAssistantSession } from "./useAssistantSession";
+import styles from "./AssistantPage.module.css";
+
+type Dialog = "proposals" | "changes" | "context" | "instructions" | null;
+type Pending = { action: "accept"; ids: string[]; dst?: string };
+
+function saveAssistant<K extends "quick_prompts" | "instructions">(key: K, value: K extends "instructions" ? string : { text: string }[]) {
+  const store = useSettingsStore.getState();
+  store.updateField("assistant", key, value as never);
+  void store.saveNow("assistant");
+}
+
+async function reloadTranslationSettings() {
+  const all = await settingsBridge.loadAll();
+  useSettingsStore.getState().applyModuleFromBridge("translation", all.translation);
+}
+
+function ContextRing({ share }: { share: number }) {
+  const radius = 7;
+  const length = 2 * Math.PI * radius;
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" className={styles.ring}>
+      <circle cx="9" cy="9" r={radius} />
+      <circle cx="9" cy="9" r={radius} data-fill="true" strokeDasharray={`${length * share} ${length}`} />
+    </svg>
+  );
+}
+
+export function AssistantPage() {
+  const messages = useMessages();
+  const m = messages.assistant;
+  const navigate = useTaskStore((state) => state.navigate);
+  const openProofreadingTask = useTaskStore((state) => state.openProofreadingTask);
+  const profiles = useModelProfiles();
+  const app = useModuleSettings("app").draft;
+  const settings = useModuleSettings("assistant").draft;
+  const savedPrompts = settings?.quick_prompts ?? [];
+  const [fallback, setFallback] = useState("");
+  const instructions = settings?.instructions || fallback;
+  const [proposals, setProposals] = useState<AssistantProposal[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [picker, setPicker] = useState<"assistant" | "review" | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [version, setVersion] = useState(0);
+  const [drawer, setDrawer] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const sessionRef = useRef<string | null>(null);
+
+  const loadProposals = useCallback(async () => {
+    const id = sessionRef.current;
+    if (!id) return;
+    try {
+      const result = await assistantBridge.proposals(id);
+      if (sessionRef.current === id) setProposals(result.proposals);
+    } catch (err) {
+      setNotice(errorText(err));
+    }
+  }, []);
+
+  const session = useAssistantSession(loadProposals);
+  sessionRef.current = session.sessionId;
+
+  useEffect(() => {
+    assistantBridge
+      .defaults()
+      .then((result) => setFallback(result.instructions))
+      .catch((err) => setNotice(errorText(err)));
+  }, []);
+
+  useEffect(() => {
+    setProposals([]);
+    setNotice(null);
+    setDialog(null);
+    void loadProposals();
+  }, [session.sessionId, loadProposals]);
+
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [session.events.length, session.running]);
+
+  const settle = async (result: AssistantResolveResult) => {
+    setProposals(result.proposals);
+    setVersion((value) => value + 1);
+    const lines = [...result.warnings, ...(result.skipped.length > 0 ? [format(m.stale, { n: result.skipped.length })] : [])];
+    setNotice(lines.length > 0 ? lines.join("\n") : null);
+    if (result.glossary_changed) await reloadTranslationSettings();
+  };
+
+  const act = async (work: () => Promise<AssistantResolveResult>) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await settle(await work());
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const touchesFiles = (ids: string[]) => {
+    const kinds = new Map(session.sources.map((item) => [item.id, item.kind]));
+    return proposals.some((item) => ids.includes(item.id) && kinds.get(item.source) !== "glossary");
+  };
+
+  const resolve = (action: "accept" | "reject" | "undo", ids: string[], dst?: string) => {
+    const id = session.sessionId;
+    if (!id) return;
+    if (action === "accept" && session.backup === null && touchesFiles(ids)) {
+      setPending({ action, ids, dst });
+      return;
+    }
+    void act(() => assistantBridge.resolve(id, action, ids, dst));
+  };
+
+  const chooseBackup = async (backup: boolean) => {
+    const id = session.sessionId;
+    const next = pending;
+    setPending(null);
+    if (!id || !next) return;
+    try {
+      await assistantBridge.setBackup(id, backup);
+      session.setBackup(backup);
+    } catch (err) {
+      setNotice(errorText(err));
+      return;
+    }
+    void act(() => assistantBridge.resolve(id, next.action, next.ids, next.dst));
+  };
+
+  const undoChanges = (changeIds: string[]) => {
+    const id = session.sessionId;
+    if (id) void act(() => assistantBridge.undo(id, { change_ids: changeIds }));
+  };
+
+  const rewind = (seq: number) => {
+    const id = session.sessionId;
+    if (!id || !window.confirm(m.confirmRewind)) return;
+    void act(() => assistantBridge.undo(id, { after_seq: seq }));
+  };
+
+  const locate = (item: TextProposal) => {
+    const source = session.sources.find((entry) => entry.id === item.source);
+    if (source?.kind === "task" && source.task_id) openProofreadingTask(source.task_id, [], localId(item.segment_id));
+  };
+  const locatable = session.sources.some((item) => item.kind === "task");
+
+  const modelId = app?.active_assistant_model_id ?? null;
+  const model = modelId ? profiles.profiles.find((item) => item.id === modelId) : undefined;
+  const reviewId = app?.active_translation_review_model_id ?? null;
+  const reviewModel = reviewId ? profiles.profiles.find((item) => item.id === reviewId) : undefined;
+
+  const send = async (text: string) => {
+    if (!text.trim() || session.running || !model) return false;
+    return session.send(text.trim());
+  };
+
+  const hasNote = (text: string) => instructions.split("\n").some((line) => line.trim() === text.trim());
+  const pendingCount = proposals.filter((item) => item.status === "pending").length;
+  const share = session.context.window ? Math.min(1, session.context.tokens / session.context.window) : 0;
+  const title = session.sessions.find((item) => item.session_id === session.sessionId)?.title ?? m.newSession;
+  const error = session.error ?? notice;
+
+  return (
+    <div className={styles.page} data-drawer={drawer || undefined}>
+      <Sessions
+        sessions={session.sessions}
+        activeId={session.sessionId}
+        onSelect={(id) => {
+          session.selectSession(id);
+          setDrawer(false);
+        }}
+        onNew={() => {
+          session.newSession();
+          setDrawer(false);
+        }}
+        onRename={(id, value) => void session.rename(id, value)}
+        onDelete={(ids) => void session.remove(ids)}
+      />
+      {drawer ? <button type="button" className={styles.scrim} aria-label={m.close} onClick={() => setDrawer(false)} /> : null}
+      <section className={styles.chat}>
+        <header className={styles.header}>
+          <button type="button" className={`${styles.action} ${styles.drawerToggle}`} aria-label={m.sessions} title={m.sessions} onClick={() => setDrawer(true)}>
+            <ListIcon size={15} />
+          </button>
+          <h2 className={styles.title} title={title}>
+            {title}
+          </h2>
+          <span className={styles.headerActions}>
+            {session.sessionId ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.headerButton}
+                  title={`${m.context} ${compactNumber(session.context.tokens)} / ${compactNumber(session.context.window)}`}
+                  aria-label={m.context}
+                  onClick={() => setDialog("context")}
+                >
+                  <ContextRing share={share} />
+                  <span>{Math.round(share * 100)}%</span>
+                </button>
+                <button type="button" className={styles.headerButton} onClick={() => setDialog("changes")}>
+                  {m.changes}
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              className={`${styles.headerButton} ${pendingCount > 0 ? styles.headerButtonActive : ""}`.trim()}
+              disabled={!session.sessionId}
+              onClick={() => setDialog("proposals")}
+            >
+              {m.proposals}
+              {pendingCount > 0 ? <span className={styles.badge}>{pendingCount}</span> : null}
+            </button>
+          </span>
+        </header>
+        <Sources
+          sources={session.sources}
+          disabled={session.running}
+          onChange={(next) => void session.changeSources(next)}
+          onError={setNotice}
+        />
+        <div className={styles.scroll} ref={scrollRef}>
+          <Chat
+            events={session.events}
+            running={session.running}
+            doing={session.doing}
+            canAnswer={!!model}
+            onAnswer={(text) => void send(text)}
+            noteAdded={hasNote}
+            onAddNote={(text) => saveAssistant("instructions", `${instructions.trimEnd()}\n${text}`.trim())}
+            onOpenProposals={() => setDialog("proposals")}
+            onRewind={rewind}
+          />
+        </div>
+        <div className={styles.composerWrap}>
+          {error ? <p className={styles.error}>{error}</p> : null}
+          <Composer
+            draft={draft}
+            onDraft={setDraft}
+            onSubmit={() => void send(draft).then((sent) => sent && setDraft(""))}
+            onStop={() => void session.stop()}
+            running={session.running}
+            canSend={!!model}
+            modelName={model?.display_name ?? null}
+            reviewModelName={reviewModel?.display_name ?? null}
+            onPickModel={setPicker}
+            instructionsEdited={!!settings?.instructions}
+            onOpenInstructions={() => setDialog("instructions")}
+            savedPrompts={savedPrompts}
+            onSavePrompt={(text) => saveAssistant("quick_prompts", [...savedPrompts, { text }])}
+            onRemovePrompt={(index) => saveAssistant("quick_prompts", savedPrompts.filter((_, position) => position !== index))}
+          />
+        </div>
+      </section>
+      {dialog === "proposals" ? (
+        <Proposals
+          proposals={proposals}
+          busy={busy}
+          onResolve={resolve}
+          onLocate={locatable ? locate : undefined}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog === "changes" && session.sessionId ? (
+        <ChangesDialog sessionId={session.sessionId} version={version} busy={busy} onUndo={undoChanges} onClose={() => setDialog(null)} />
+      ) : null}
+      {dialog === "context" && session.sessionId ? (
+        <ContextDialog
+          sessionId={session.sessionId}
+          running={session.running}
+          onCompact={() => {
+            setDialog(null);
+            void session.compact();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog === "instructions" ? (
+        <InstructionsModal
+          initial={settings?.instructions ?? ""}
+          fallback={fallback}
+          onCancel={() => setDialog(null)}
+          onSave={(value) => {
+            saveAssistant("instructions", value);
+            setDialog(null);
+          }}
+        />
+      ) : null}
+      {pending ? <BackupDialog onChoose={(value) => void chooseBackup(value)} onClose={() => setPending(null)} /> : null}
+      {picker ? (
+        <QuickSwitchModal
+          title={picker === "assistant" ? m.model : m.reviewModel}
+          items={profiles.profiles
+            .filter((profile) => profile.api_key_status !== "missing")
+            .map((profile) => ({ id: profile.id, name: profile.display_name, description: profile.model_id }))}
+          activeId={picker === "assistant" ? modelId : reviewId}
+          emptyMessage={messages.quickSwitch.emptyModel}
+          onSelect={async (id) => {
+            await useModelProfilesStore.getState().selectActive(picker === "assistant" ? "assistant" : "translation_review", id);
+          }}
+          onClose={() => setPicker(null)}
+          onManage={() => navigate({ module: "model", page: "general" })}
+        />
+      ) : null}
+    </div>
+  );
+}

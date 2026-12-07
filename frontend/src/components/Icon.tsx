@@ -155,10 +155,13 @@ export function UndoIcon(props: IconProps) {
   );
 }
 
-export function BoltIcon(props: IconProps) {
+
+export function ListIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
-      <path d="M13 3L5 13.5h6L10 21l8-10.5h-6z" />
+      <path d="M4 6h16" />
+      <path d="M4 12h16" />
+      <path d="M4 18h16" />
     </svg>
   );
 }

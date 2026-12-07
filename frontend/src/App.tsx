@@ -10,6 +10,7 @@ import { CacheSizeReminder } from "./components/CacheSizeReminder";
 import { ModelModule } from "./pages/model";
 import { TranslationModule } from "./pages/translation";
 import { GlossaryModule } from "./pages/glossary";
+import { AssistantModule } from "./pages/assistant";
 import { GeneralToolsModule } from "./pages/general-tools";
 import { AppSettingsModule } from "./pages/app-settings";
 import { AllKeysFailedDialog } from "./components/AllKeysFailedDialog";
@@ -157,13 +158,14 @@ function isTablePage(route: Route): boolean {
         route.page === "textPreserve" ||
         route.page === "preReplacement" ||
         route.page === "postReplacement")) ||
-    (route.module === "glossary" && route.page === "review")
+    (route.module === "glossary" && route.page === "review") ||
+    route.module === "assistant"
   );
 }
 
 // Frame pages size themselves to the viewport and scroll only their list region.
 function isFramePage(route: Route): boolean {
-  return route.module === "translation" && (route.page === "proofreading" || route.page === "agent");
+  return (route.module === "translation" && route.page === "proofreading") || route.module === "assistant";
 }
 
 function PageBody({ route }: { route: Route }) {
@@ -174,6 +176,8 @@ function PageBody({ route }: { route: Route }) {
       return <TranslationModule page={route.page} />;
     case "glossary":
       return <GlossaryModule page={route.page} />;
+    case "assistant":
+      return <AssistantModule />;
     case "general-tools":
       return <GeneralToolsModule page={route.page} />;
     case "app-settings":

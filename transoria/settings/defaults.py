@@ -13,7 +13,7 @@ from typing import Literal, Mapping
 from transoria.domain import Language
 
 SettingsModule = Literal[
-    "app", "translation", "glossary", "glossary_review", "replacement"
+    "app", "translation", "glossary", "glossary_review", "replacement", "assistant"
 ]
 
 ChineseOutputForm = Literal["simplified", "traditional"]
@@ -33,7 +33,7 @@ class AppSettings:
     active_glossary_model_id: str | None = None
     active_glossary_review_model_id: str | None = None
     active_translation_review_model_id: str | None = None
-    active_translation_agent_model_id: str | None = None
+    active_assistant_model_id: str | None = None
     active_translation_prompt_id: str | None = None
     active_glossary_prompt_id: str | None = None
     active_glossary_review_prompt_id: str | None = None
@@ -90,9 +90,6 @@ class TranslationSettings:
     # Post-translation replacements: applied to the model's output
     # before writeback. Same shape as pre_replacements.
     post_replacements: tuple[dict[str, object], ...] = ()
-    # Whole-book proofreading agent: saved quick prompts ``{text}`` and notes added to its system prompt.
-    agent_quick_prompts: tuple[dict[str, object], ...] = ()
-    agent_notes: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,12 +141,20 @@ class ReplacementSettings:
 
 
 @dataclass(frozen=True)
+class AssistantSettings:
+    # Saved prompt templates ``{text}``; empty instructions mean the built-in default.
+    quick_prompts: tuple[dict[str, object], ...] = ()
+    instructions: str = ""
+
+
+@dataclass(frozen=True)
 class AllSettings:
     app: AppSettings = AppSettings()
     translation: TranslationSettings = TranslationSettings()
     glossary: GlossarySettings = GlossarySettings()
     glossary_review: GlossaryReviewSettings = GlossaryReviewSettings()
     replacement: ReplacementSettings = ReplacementSettings()
+    assistant: AssistantSettings = AssistantSettings()
 
     def to_dict(self) -> dict[str, dict[str, object]]:
         return {
@@ -158,6 +163,7 @@ class AllSettings:
             "glossary": asdict(self.glossary),
             "glossary_review": asdict(self.glossary_review),
             "replacement": asdict(self.replacement),
+            "assistant": asdict(self.assistant),
         }
 
     def with_module(
@@ -167,7 +173,8 @@ class AllSettings:
         | TranslationSettings
         | GlossarySettings
         | GlossaryReviewSettings
-        | ReplacementSettings,
+        | ReplacementSettings
+        | AssistantSettings,
     ) -> "AllSettings":
         if module == "app" and isinstance(value, AppSettings):
             return replace(self, app=value)
@@ -179,6 +186,8 @@ class AllSettings:
             return replace(self, glossary_review=value)
         if module == "replacement" and isinstance(value, ReplacementSettings):
             return replace(self, replacement=value)
+        if module == "assistant" and isinstance(value, AssistantSettings):
+            return replace(self, assistant=value)
         raise ValueError(
             f"Module {module!r} does not match value type {type(value).__name__}"
         )
@@ -196,6 +205,7 @@ _MODULE_TYPES: dict[SettingsModule, type] = {
     "glossary": GlossarySettings,
     "glossary_review": GlossaryReviewSettings,
     "replacement": ReplacementSettings,
+    "assistant": AssistantSettings,
 }
 
 # TranslationSettings fields that hold a tuple of mappings on disk
@@ -207,9 +217,10 @@ _TRANSLATION_LIST_OF_MAPPING_FIELDS: frozenset[str] = frozenset(
         "text_preserve_rules",
         "pre_replacements",
         "post_replacements",
-        "agent_quick_prompts",
     }
 )
+
+_ASSISTANT_LIST_OF_MAPPING_FIELDS: frozenset[str] = frozenset({"quick_prompts"})
 
 _GLOSSARY_REVIEW_TUPLE_STRING_FIELDS: frozenset[str] = frozenset(
     {"selected_reference_paths"}
@@ -224,6 +235,7 @@ def default_module_settings(
     | GlossarySettings
     | GlossaryReviewSettings
     | ReplacementSettings
+    | AssistantSettings
 ):
     """Return the default for one module."""
 
@@ -238,9 +250,10 @@ def merge_module(
     | TranslationSettings
     | GlossarySettings
     | GlossaryReviewSettings
-    | ReplacementSettings,
+    | ReplacementSettings
+    | AssistantSettings,
     patch: Mapping[str, object],
-) -> AppSettings | TranslationSettings | GlossarySettings | GlossaryReviewSettings | ReplacementSettings:
+) -> AppSettings | TranslationSettings | GlossarySettings | GlossaryReviewSettings | ReplacementSettings | AssistantSettings:
     """Apply a partial patch onto the current module value.
 
     Unknown keys raise ``ValueError`` so the bridge can return
@@ -262,14 +275,16 @@ def merge_module_lenient(
     | TranslationSettings
     | GlossarySettings
     | GlossaryReviewSettings
-    | ReplacementSettings,
+    | ReplacementSettings
+    | AssistantSettings,
     patch: Mapping[str, object],
 ) -> tuple[
     AppSettings
     | TranslationSettings
     | GlossarySettings
     | GlossaryReviewSettings
-    | ReplacementSettings,
+    | ReplacementSettings
+    | AssistantSettings,
     list[dict[str, str]],
 ]:
     """Apply each patch entry independently; return ``(merged, rejected)``.
@@ -320,7 +335,8 @@ def _coerce(
     | TranslationSettings
     | GlossarySettings
     | GlossaryReviewSettings
-    | ReplacementSettings,
+    | ReplacementSettings
+    | AssistantSettings,
     key: str,
     value: object,
 ) -> object:
@@ -340,7 +356,7 @@ def _coerce(
     if (
         key in _TRANSLATION_LIST_OF_MAPPING_FIELDS
         and isinstance(current, TranslationSettings)
-    ):
+    ) or (key in _ASSISTANT_LIST_OF_MAPPING_FIELDS and isinstance(current, AssistantSettings)):
         if not isinstance(value, (list, tuple)):
             raise ValueError(
                 f"Field {key!r} expects a list of objects, "
@@ -400,6 +416,7 @@ def _coerce(
 __all__ = [
     "AllSettings",
     "AppSettings",
+    "AssistantSettings",
     "ChineseOutputForm",
     "ColorTheme",
     "GlossarySettings",
@@ -408,6 +425,7 @@ __all__ = [
     "ReplacementSettings",
     "SettingsModule",
     "TranslationSettings",
+    "_ASSISTANT_LIST_OF_MAPPING_FIELDS",
     "_GLOSSARY_REVIEW_TUPLE_STRING_FIELDS",
     "_TRANSLATION_LIST_OF_MAPPING_FIELDS",
     "default_module_settings",

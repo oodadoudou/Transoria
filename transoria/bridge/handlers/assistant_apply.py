@@ -1,0 +1,296 @@
+"""Loading a session's workspace, and writing accepted proposals into tasks, files and tables (and back)."""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import uuid
+import zipfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from transoria.bridge.errors import BridgeError
+from transoria.bridge.handlers.assistant_store import Session, SessionStore, now
+from transoria.domain import Language
+from transoria.workflows.assistant import epub_ops
+from transoria.workflows.assistant.books import backup_copy, load_book, write_book_edits
+from transoria.workflows.assistant.tables import (
+    RowChange,
+    apply_glossary,
+    glossary_table,
+    load_xlsx,
+    write_xlsx,
+)
+from transoria.workflows.assistant.workspace import BookInfo, TableInfo, Workspace
+
+if TYPE_CHECKING:
+    from transoria.bridge.task_service import TaskService
+
+Handler = Callable[[Mapping[str, object]], dict[str, object]]
+BOOK_KINDS = frozenset({"task", "epub", "txt"})
+TABLE_KINDS = frozenset({"xlsx", "glossary"})
+
+
+def language(value: object) -> Language | None:
+    try:
+        return Language(str(value))
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class TaskAccess:
+    load_snapshot: Handler
+    update_segment: Handler
+    regenerate_outputs: Handler
+
+
+def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object]], tasks: TaskAccess) -> tuple[Workspace, list[str]]:
+    """Unreadable sources are reported, not fatal: the rest of the workspace still loads."""
+
+    settings = service.settings_store.load_all()
+    default_languages = (
+        language(settings.translation.source_language),
+        language(settings.translation.target_language),
+    )
+    books: list[tuple[BookInfo, list[Mapping[str, object]]]] = []
+    tables: list[TableInfo] = []
+    glossary: list[Mapping[str, object]] = []
+    errors: list[str] = []
+    for source in sources:
+        source_id, kind, label = str(source["id"]), str(source.get("kind")), str(source.get("label", ""))
+        path = Path(str(source["path"])) if source.get("path") else None
+        try:
+            if kind == "task":
+                task_id = str(source.get("task_id", ""))
+                snapshot = tasks.load_snapshot({"task_id": task_id})
+                metadata = service.cache.load_record(task_id).metadata
+                raw_glossary = metadata.get("glossary")
+                glossary.extend(item for item in raw_glossary or [] if isinstance(item, Mapping))
+                info = BookInfo(
+                    id=source_id,
+                    label=label,
+                    kind="task",
+                    source_language=language(metadata.get("source_language")),
+                    target_language=language(metadata.get("target_language")),
+                )
+                books.append((info, [item for item in snapshot["items"] if isinstance(item, Mapping)]))
+            elif kind in {"epub", "txt"} and path is not None:
+                book = load_book(path)
+                items = [{"segment_id": text.local_id, "src": text.src, "dst": text.dst} for text in book.segments]
+                books.append((BookInfo(source_id, label, kind, *default_languages, path=path), items))
+            elif kind == "xlsx" and path is not None:
+                data = load_xlsx(path)
+                tables.append(TableInfo(source_id, label, kind, data, path=path))
+                glossary.extend(data.glossary_records())
+            elif kind == "glossary":
+                records = [item for item in settings.translation.translation_glossary if isinstance(item, Mapping)]
+                tables.append(TableInfo(source_id, label, kind, glossary_table(records)))
+                glossary.extend(item for item in records if item.get("enabled", True) is not False)
+            else:
+                errors.append(f"{label}: unsupported source")
+        except (OSError, ValueError, KeyError, BridgeError, zipfile.BadZipFile) as exc:
+            errors.append(f"{label}: {exc}")
+    return Workspace.build(books, tables, glossary), errors
+
+
+@dataclass
+class ApplyResult:
+    changes: list[dict[str, object]] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    glossary_changed: bool = False
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _local(segment_id: str) -> str:
+    return segment_id.split("/", 1)[1] if "/" in segment_id else segment_id
+
+
+def _row(values: object) -> tuple[str, ...] | None:
+    return tuple(str(item) for item in values) if isinstance(values, list | tuple) else None
+
+
+class Applier:
+    """Applies and reverts changes for one session; the caller holds the session's store lock."""
+
+    def __init__(self, service: "TaskService", store: SessionStore, session: Session, tasks: TaskAccess) -> None:
+        self.service, self.store, self.session, self.tasks = service, store, session, tasks
+
+    def _backup(self, source: Mapping[str, object]) -> bool:
+        """Whether this write should back the source up first; true only once per source."""
+
+        source_id = str(source["id"])
+        if self.session.backup is not True or source_id in self.session.backed_up:
+            return False
+        self.session.backed_up.append(source_id)
+        return True
+
+    def _regenerate(self, task_id: str, backup: bool, result: ApplyResult) -> None:
+        metadata = self.service.cache.load_record(task_id).metadata
+        try:
+            outcome = self.tasks.regenerate_outputs(
+                {"task_id": task_id, "bilingual": bool(metadata.get("bilingual_enabled")), "backup": backup}
+            )
+        except BridgeError as exc:
+            result.warnings.append(f"output files not regenerated: {exc}")
+            return
+        failed = outcome.get("failed_files") or []
+        if failed:
+            result.warnings.append(f"output files not regenerated: {len(failed)} files failed")
+
+    def _write_texts(self, source: Mapping[str, object], edits: Mapping[str, tuple[str, str]], result: ApplyResult) -> set[str]:
+        """Writes ``local_id -> (before, after)``; returns the local ids that did not match."""
+
+        kind = source.get("kind")
+        backup = self._backup(source)
+        if kind == "task":
+            task_id = str(source.get("task_id"))
+            current = {
+                str(item["segment_id"]): str(item.get("dst", ""))
+                for item in self.tasks.load_snapshot({"task_id": task_id})["items"]
+                if isinstance(item, Mapping)
+            }
+            stale = {local for local, (before, _after) in edits.items() if current.get(local) != before}
+            for local, (_before, after) in edits.items():
+                if local not in stale:
+                    self.tasks.update_segment({"task_id": task_id, "segment_id": local, "dst": after})
+            if len(stale) < len(edits):
+                self._regenerate(task_id, backup, result)
+            return stale
+        path = Path(str(source.get("path")))
+        if backup:
+            backup_copy(path)
+        return set(write_book_edits(path, edits))
+
+    def _write_rows(self, source: Mapping[str, object], changes: Sequence[RowChange], result: ApplyResult) -> set[int]:
+        if source.get("kind") == "glossary":
+            settings = self.service.settings_store.load_all()
+            updated, stale = apply_glossary(settings.translation.translation_glossary, changes)
+            if len(stale) < len(changes):
+                self.service.settings_store.save_partial("translation", {"translation_glossary": updated})
+                result.glossary_changed = True
+            return set(stale)
+        path = Path(str(source.get("path")))
+        if self._backup(source):
+            backup_copy(path)
+        return set(write_xlsx(path, changes))
+
+    def accept(self, entries: Sequence[dict[str, object]], seq: int) -> ApplyResult:
+        result = ApplyResult()
+        by_source: dict[tuple[str, str], list[dict[str, object]]] = {}
+        for entry in entries:
+            by_source.setdefault((str(entry.get("source")), str(entry.get("kind"))), []).append(entry)
+        for (source_id, kind), group in by_source.items():
+            try:
+                source = self.session.source(source_id)
+                items = self._accept_group(source, kind, group, result)
+            except (OSError, ValueError, BridgeError, zipfile.BadZipFile) as exc:
+                result.warnings.append(f"{group[0].get('source_label') or source_id}: {exc}")
+                result.skipped.extend(str(entry["id"]) for entry in group)
+                continue
+            if items:
+                result.changes.append(
+                    {
+                        "id": uuid.uuid4().hex[:12],
+                        "at": now(),
+                        "seq": seq,
+                        "source": source_id,
+                        "source_label": source.get("label", ""),
+                        "kind": kind,
+                        "label": _change_label(kind, group),
+                        "items": items,
+                    }
+                )
+        return result
+
+    def _accept_group(
+        self, source: Mapping[str, object], kind: str, group: Sequence[dict[str, object]], result: ApplyResult
+    ) -> list[dict[str, object]]:
+        if kind == "text":
+            edits = {_local(str(entry["segment_id"])): (str(entry["original_dst"]), str(entry["suggested_dst"])) for entry in group}
+            stale = self._write_texts(source, edits, result)
+            applied = []
+            for entry in group:
+                local = _local(str(entry["segment_id"]))
+                if local in stale:
+                    result.skipped.append(str(entry["id"]))
+                else:
+                    applied.append({"proposal": entry["id"], "local_id": local, "before": entry["original_dst"], "after": entry["suggested_dst"]})
+            return applied
+        if kind == "row":
+            changes = [RowChange(before=_row(entry.get("before")), after=_row(entry.get("after"))) for entry in group]
+            stale = self._write_rows(source, changes, result)
+            applied = []
+            for position, entry in enumerate(group):
+                if position in stale:
+                    result.skipped.append(str(entry["id"]))
+                else:
+                    applied.append({"proposal": entry["id"], "before": entry.get("before"), "after": entry.get("after")})
+            return applied
+        applied = []
+        for entry in group:
+            path = Path(str(source.get("path")))
+            blob_name = f"{uuid.uuid4().hex[:12]}{path.suffix}"
+            blob = self.store.blob(self.session, blob_name)
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, blob)
+            if self._backup(source):
+                backup_copy(path)
+            options = entry.get("options") if isinstance(entry.get("options"), Mapping) else {}
+            epub_ops.apply(path, str(entry.get("operation")), options)
+            applied.append({"proposal": entry["id"], "blob": blob_name, "after_hash": _sha256(path)})
+        return applied
+
+    def undo(self, change: dict[str, object], proposal_ids: set[str] | None, result: ApplyResult) -> tuple[list[str], list[str]]:
+        """Reverts the change's items (all, or those of ``proposal_ids``); returns (reverted, conflicting) proposal ids."""
+
+        source = self.session.source(str(change.get("source")))
+        items = [
+            item
+            for item in change.get("items") or []
+            if isinstance(item, dict) and not item.get("undone") and (proposal_ids is None or item.get("proposal") in proposal_ids)
+        ]
+        if not items:
+            return [], []
+        kind = change.get("kind")
+        if kind == "text":
+            stale = self._write_texts(
+                source, {str(item["local_id"]): (str(item["after"]), str(item["before"])) for item in items}, result
+            )
+            conflicts = {str(item["proposal"]) for item in items if item["local_id"] in stale}
+        elif kind == "row":
+            reverse = [RowChange(before=_row(item.get("after")), after=_row(item.get("before"))) for item in reversed(items)]
+            stale = self._write_rows(source, reverse, result)
+            conflicts = {str(item["proposal"]) for position, item in enumerate(reversed(items)) if position in stale}
+        else:
+            path = Path(str(source.get("path")))
+            conflicts = set()
+            for item in reversed(items):
+                if _sha256(path) != item.get("after_hash"):
+                    conflicts.add(str(item["proposal"]))
+                    continue
+                shutil.copy2(self.store.blob(self.session, str(item["blob"])), path)
+        reverted = []
+        for item in items:
+            if str(item["proposal"]) not in conflicts:
+                item["undone"] = True
+                reverted.append(str(item["proposal"]))
+        if all(item.get("undone") for item in change.get("items") or [] if isinstance(item, dict)):
+            change["undone"] = True
+        return reverted, sorted(conflicts)
+
+
+def _change_label(kind: str, group: Sequence[Mapping[str, object]]) -> str:
+    named = next((str(entry.get("group")) for entry in group if entry.get("group")), "")
+    if kind == "op":
+        return str(group[0].get("operation", ""))
+    return named
+
+
+__all__ = ["Applier", "ApplyResult", "BOOK_KINDS", "TABLE_KINDS", "TaskAccess", "language", "load_workspace"]

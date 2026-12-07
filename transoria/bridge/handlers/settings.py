@@ -23,6 +23,7 @@ VALID_MODULES: tuple[SettingsModule, ...] = (
     "glossary",
     "glossary_review",
     "replacement",
+    "assistant",
 )
 
 

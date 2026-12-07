@@ -1,0 +1,239 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  BridgeError,
+  assistantBridge,
+  type AssistantEvent,
+  type AssistantPoll,
+  type AssistantSessionSummary,
+  type AssistantSource,
+  type AssistantUsage,
+} from "@/bridge";
+
+const POLL_MS = 700;
+const EMPTY_USAGE: AssistantUsage = { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0 };
+const LAST_SESSION_KEY = "transoria.assistant.session";
+
+export function errorText(error: unknown): string {
+  return BridgeError.isBridgeError(error) ? error.message : String(error);
+}
+
+function rememberSession(id: string | null) {
+  try {
+    if (id) window.localStorage.setItem(LAST_SESSION_KEY, id);
+    else window.localStorage.removeItem(LAST_SESSION_KEY);
+  } catch {
+    // Reopening the last session is a convenience only.
+  }
+}
+
+function lastSession(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function useAssistantSession(onProposed: () => void) {
+  const [sessions, setSessions] = useState<AssistantSessionSummary[]>([]);
+  const [sessionId, setSessionIdState] = useState<string | null>(null);
+  const [events, setEvents] = useState<AssistantEvent[]>([]);
+  const [running, setRunning] = useState(false);
+  const [doing, setDoing] = useState<AssistantPoll["doing"]>({});
+  const [usage, setUsage] = useState<AssistantUsage>(EMPTY_USAGE);
+  const [context, setContext] = useState({ tokens: 0, window: 0 });
+  const [sources, setSources] = useState<AssistantSource[]>([]);
+  const [backup, setBackup] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const cursorRef = useRef(0);
+  const doneRef = useRef(0);
+  const onProposedRef = useRef(onProposed);
+  onProposedRef.current = onProposed;
+
+  const setSessionId = useCallback((id: string | null) => {
+    rememberSession(id);
+    setSessionIdState(id);
+  }, []);
+
+  const refreshSessions = useCallback(async () => {
+    const result = await assistantBridge.sessions();
+    setSessions(result.sessions);
+    return result.sessions;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    refreshSessions()
+      .then((list) => {
+        if (cancelled) return;
+        const remembered = lastSession();
+        setSessionIdState(list.find((item) => item.session_id === remembered)?.session_id ?? list[0]?.session_id ?? null);
+      })
+      .catch((err) => !cancelled && setError(errorText(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshSessions]);
+
+  const applyPoll = useCallback((poll: AssistantPoll) => {
+    cursorRef.current = poll.cursor;
+    if (poll.events.length > 0) {
+      setEvents((current) => [...current, ...poll.events]);
+      if (poll.events.some((event) => event.kind === "proposals" && event.count > 0)) onProposedRef.current();
+    }
+    const done = poll.doing.done ?? 0;
+    if (done > 0 && done !== doneRef.current) onProposedRef.current();
+    doneRef.current = done;
+    setRunning(poll.running);
+    setDoing(poll.doing);
+    setUsage(poll.usage);
+    setContext({ tokens: poll.context_tokens, window: poll.context_window });
+    setSources(poll.sources);
+    setBackup(poll.backup);
+  }, []);
+
+  useEffect(() => {
+    cursorRef.current = 0;
+    setEvents([]);
+    setRunning(false);
+    setDoing({});
+    setUsage(EMPTY_USAGE);
+    setContext({ tokens: 0, window: 0 });
+    setBackup(null);
+    setError(null);
+    if (!sessionId) {
+      setSources([]);
+      return;
+    }
+    let cancelled = false;
+    assistantBridge
+      .poll(sessionId, 0)
+      .then((poll) => !cancelled && applyPoll(poll))
+      .catch((err) => !cancelled && setError(errorText(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, applyPoll]);
+
+  useEffect(() => {
+    if (!sessionId || !running) return;
+    let cancelled = false;
+    let timer = 0;
+    const tick = async () => {
+      try {
+        const poll = await assistantBridge.poll(sessionId, cursorRef.current);
+        if (cancelled) return;
+        applyPoll(poll);
+        if (!poll.running) {
+          void refreshSessions();
+          return;
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setError(errorText(err));
+      }
+      timer = window.setTimeout(tick, POLL_MS);
+    };
+    timer = window.setTimeout(tick, POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sessionId, running, applyPoll, refreshSessions]);
+
+  const catchUp = useCallback(async () => {
+    if (!sessionId) return;
+    applyPoll(await assistantBridge.poll(sessionId, cursorRef.current));
+  }, [sessionId, applyPoll]);
+
+  const send = useCallback(
+    async (text: string): Promise<boolean> => {
+      setError(null);
+      try {
+        const started = await assistantBridge.send(text, sessionId, sources);
+        if (started.session_id !== sessionId) {
+          setSessionId(started.session_id);
+          void refreshSessions();
+          return true;
+        }
+        await catchUp();
+        setRunning(true);
+        return true;
+      } catch (err) {
+        setError(errorText(err));
+        return false;
+      }
+    },
+    [sessionId, sources, catchUp, refreshSessions, setSessionId],
+  );
+
+  const run = useCallback(async <T,>(work: () => Promise<T>): Promise<T | null> => {
+    setError(null);
+    try {
+      return await work();
+    } catch (err) {
+      setError(errorText(err));
+      return null;
+    }
+  }, []);
+
+  const changeSources = useCallback(
+    async (next: AssistantSource[]) => {
+      if (!sessionId) {
+        setSources(next);
+        return;
+      }
+      const result = await run(() => assistantBridge.setSources(sessionId, next));
+      if (result) setSources(result.sources);
+    },
+    [sessionId, run],
+  );
+
+  const compact = useCallback(async () => {
+    if (!sessionId) return;
+    if (await run(() => assistantBridge.compact(sessionId))) {
+      await catchUp();
+      setRunning(true);
+    }
+  }, [sessionId, run, catchUp]);
+
+  const remove = useCallback(
+    async (ids: string[]) => {
+      const result = await run(() => assistantBridge.remove(ids));
+      if (!result) return;
+      const list = await refreshSessions();
+      if (sessionId && result.deleted.includes(sessionId)) setSessionId(list[0]?.session_id ?? null);
+    },
+    [sessionId, run, refreshSessions, setSessionId],
+  );
+
+  const rename = useCallback(
+    async (id: string, title: string) => {
+      if (await run(() => assistantBridge.rename(id, title))) await refreshSessions();
+    },
+    [run, refreshSessions],
+  );
+
+  return {
+    sessions,
+    sessionId,
+    selectSession: setSessionId,
+    newSession: () => setSessionId(null),
+    events,
+    running,
+    doing,
+    usage,
+    context,
+    sources,
+    backup,
+    setBackup,
+    error,
+    setError,
+    send,
+    stop: () => sessionId && run(() => assistantBridge.stop(sessionId)),
+    compact,
+    remove,
+    rename,
+    changeSources,
+  };
+}

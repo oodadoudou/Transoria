@@ -30,7 +30,6 @@ MAX_REVIEW_BATCH = 40
 
 Handler = Callable[[Mapping[str, object]], dict[str, object]]
 
-# AI review and the proofreading agent write the same store from different threads.
 STORE_LOCK = threading.Lock()
 
 
@@ -60,10 +59,6 @@ def read_rejected(service: "TaskService", task_id: str) -> list[dict[str, object
 
     rejected = _read_file(service, task_id).get("rejected")
     return [dict(item) for item in rejected if isinstance(item, Mapping)] if isinstance(rejected, list) else []
-
-
-def write_rejected(service: "TaskService", task_id: str, rejected: Sequence[Mapping[str, object]]) -> None:
-    _write_store(service, task_id, _read_store(service, task_id), rejected)
 
 
 def _write_store(
@@ -278,7 +273,6 @@ def _review_item(item: Mapping[str, object]) -> ReviewItem:
 
 __all__ = [
     "MAX_REVIEW_BATCH",
-    "STORE_LOCK",
     "SUGGESTIONS_FILENAME",
     "build_review_handlers",
     "store_pending_suggestions",

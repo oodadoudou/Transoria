@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import styles from "./AgentPage.module.css";
+import styles from "./AssistantPage.module.css";
 
 const INLINE = /(\*\*[^*]+\*\*|`[^`]+`)/g;
 const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+/;

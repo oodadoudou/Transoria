@@ -1,0 +1,694 @@
+"""Bridge surface for the assistant: chat sessions over a workspace of tasks, files and tables."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import uuid
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from transoria.bridge.errors import BridgeError
+from transoria.bridge.handlers._utils import expect_string
+from transoria.bridge.handlers.assistant_apply import (
+    Applier,
+    ApplyResult,
+    TaskAccess,
+    language,
+    load_workspace,
+)
+from transoria.bridge.handlers.assistant_store import Session, SessionStore, now
+from transoria.llm.client import LlmRequestError
+from transoria.llm.config import ModelConfig, effective_concurrency_limit
+from transoria.llm.tools import ChatMessage
+from transoria.prompts import PromptKind, PromptPreset
+from transoria.workflows.assistant.books import BOOK_SUFFIXES, find_books
+from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_system_prompt
+from transoria.workflows.assistant.session import (
+    CONTEXT_WINDOW,
+    SUMMARY_LEAD,
+    Reviewer,
+    TurnContext,
+    TurnUsage,
+    compact_messages,
+    run_turn,
+    summary_history,
+)
+from transoria.workflows.assistant.tools import OpProposal, Proposal, RowProposal
+from transoria.workflows.assistant.workspace import Workspace
+from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, build_review_system_prompt
+from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions
+
+if TYPE_CHECKING:
+    from transoria.bridge.task_service import TaskService
+
+ASSISTANT_DIRNAME = "assistant"
+MAX_MESSAGE_CHARS = 20_000
+TITLE_CHARS = 40
+MAX_REVIEW_CONCURRENCY = 4
+MAX_REPORTED = 30
+SHORT_CHARS = 80
+MAX_FOLDER_FILES = 300
+TABLE_SUFFIXES = (".xlsx",)
+
+Handler = Callable[[Mapping[str, object]], dict[str, object]]
+
+
+def _short(value: object) -> str:
+    text = str(value or "").replace("\n", " / ")
+    return text if len(text) <= SHORT_CHARS else text[: SHORT_CHARS - 1] + "…"
+
+
+def _file_source(path: Path, folder: str = "") -> dict[str, object]:
+    kind = path.suffix.lower().lstrip(".")
+    return {"kind": kind, "path": str(path), "label": path.name, **({"folder": folder} if folder else {})}
+
+
+def resolve_paths(paths: Sequence[str]) -> tuple[list[dict[str, object]], list[str]]:
+    """Files and folders the user picked, as source records; folders expand to the books and tables inside."""
+
+    records: list[dict[str, object]] = []
+    errors: list[str] = []
+    for raw in paths:
+        path = Path(raw).expanduser()
+        if path.is_dir():
+            found = [
+                item
+                for item in find_books(path, MAX_FOLDER_FILES)
+                + sorted(path.rglob("*.xlsx"))[:MAX_FOLDER_FILES]
+                if not item.name.startswith((".", "~$")) and ".backup" not in item.stem
+            ]
+            if not found:
+                errors.append(f"{path.name}: no EPUB, TXT or XLSX files")
+            records.extend(_file_source(item, str(path)) for item in found)
+        elif path.is_file() and path.suffix.lower() in (*BOOK_SUFFIXES, *TABLE_SUFFIXES):
+            records.append(_file_source(path))
+        else:
+            errors.append(f"{path.name or raw}: not an EPUB, TXT or XLSX file")
+    return records, errors
+
+
+def _proposal_entry(proposal: Proposal, workspace: Workspace) -> dict[str, object]:
+    base = {"id": uuid.uuid4().hex[:12], "status": "pending", "at": now()}
+    if isinstance(proposal, ReviewSuggestion):
+        segment = workspace.get(proposal.segment_id)
+        book = proposal.segment_id.split("/", 1)[0]
+        info = workspace.books.get(book)
+        return {
+            **base,
+            "kind": "text",
+            "source": book,
+            "source_label": info.label if info else "",
+            "src": segment.src if segment else "",
+            **proposal.to_dict(),
+        }
+    if isinstance(proposal, RowProposal):
+        table = workspace.tables.get(proposal.table)
+        return {
+            **base,
+            "kind": "row",
+            "source": proposal.table,
+            "source_label": table.label if table else "",
+            "headers": list(table.data.headers) if table else [],
+            "before": list(proposal.before) if proposal.before is not None else None,
+            "after": list(proposal.after) if proposal.after is not None else None,
+            "reason": proposal.reason,
+            "group": proposal.group,
+        }
+    assert isinstance(proposal, OpProposal)
+    info = workspace.books.get(proposal.book)
+    return {
+        **base,
+        "kind": "op",
+        "source": proposal.book,
+        "source_label": info.label if info else "",
+        "operation": proposal.operation,
+        "options": dict(proposal.options),
+        "count": proposal.count,
+        "files": list(proposal.files),
+        "reason": proposal.reason,
+    }
+
+
+def _same_change(entry: Mapping[str, object], other: Mapping[str, object]) -> bool:
+    """Whether two proposal entries make the same change, so a rejected one is not proposed again."""
+
+    if entry.get("kind") != other.get("kind") or entry.get("source") != other.get("source"):
+        return False
+    if entry.get("kind") == "text":
+        return (
+            entry.get("segment_id") == other.get("segment_id")
+            and entry.get("original_dst") == other.get("original_dst")
+            and (entry.get("suggested_dst") == other.get("suggested_dst") or entry.get("issue") == other.get("issue"))
+        )
+    if entry.get("kind") == "row":
+        return entry.get("before") == other.get("before") and entry.get("after") == other.get("after")
+    return entry.get("operation") == other.get("operation") and entry.get("options") == other.get("options")
+
+
+def _replaces(entry: Mapping[str, object], pending: Mapping[str, object]) -> bool:
+    """A newer pending proposal for the same target supersedes the older one."""
+
+    if entry.get("kind") != pending.get("kind") or entry.get("source") != pending.get("source"):
+        return False
+    if entry.get("kind") == "text":
+        return entry.get("segment_id") == pending.get("segment_id")
+    if entry.get("kind") == "row":
+        return entry.get("before") is not None and entry.get("before") == pending.get("before")
+    return entry.get("operation") == pending.get("operation")
+
+
+def build_assistant_handlers(
+    service: "TaskService",
+    *,
+    load_snapshot: Handler,
+    update_segment: Handler,
+    regenerate_outputs: Handler,
+) -> dict[str, Handler]:
+    store = SessionStore(service.prompts_cache_root / ASSISTANT_DIRNAME)
+    tasks = TaskAccess(load_snapshot=load_snapshot, update_segment=update_segment, regenerate_outputs=regenerate_outputs)
+
+    def session_of(payload: Mapping[str, object]) -> Session:
+        return store.load(expect_string(payload, "session_id"))
+
+    def emit(session: Session, kind: str, data: Mapping[str, object]) -> None:
+        with session.lock:
+            if kind == "doing":
+                session.doing = dict(data)
+                return
+            if kind == "usage":
+                session.usage = session.usage.plus(
+                    TurnUsage(
+                        input_tokens=int(data.get("input_tokens") or 0),
+                        output_tokens=int(data.get("output_tokens") or 0),
+                        cached_input_tokens=int(data.get("cached_input_tokens") or 0),
+                    )
+                )
+                if data.get("context_tokens"):
+                    session.context_tokens = int(data["context_tokens"])
+                return
+            if kind == "compacted":
+                session.context_tokens = 0
+            session.events.append({"seq": len(session.events) + 1, "kind": kind, "at": now(), **data})
+            session.updated_at = now()
+        store.persist(session)
+
+    def record(session: Session, message: ChatMessage) -> None:
+        with session.lock:
+            session.history.append(message)
+
+    def rewrite(session: Session, messages: Sequence[ChatMessage]) -> None:
+        with session.lock:
+            session.history = list(messages)
+
+    def models() -> tuple[ModelConfig, tuple[ModelConfig, PromptPreset] | None]:
+        settings = service.settings_store.load_all()
+        model = service._resolve_model_profile(settings.app.active_assistant_model_id, field="active_assistant_model_id")
+        try:
+            review = (
+                service._resolve_model_profile(
+                    settings.app.active_translation_review_model_id, field="active_translation_review_model_id"
+                ),
+                service._resolve_prompt_preset(
+                    settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
+                ),
+            )
+        except BridgeError:
+            review = None
+        return model, review
+
+    def save(session: Session, workspace: Workspace, proposals: Sequence[Proposal]) -> list[Proposal]:
+        with session.store_lock:
+            items, rejected = store.read_proposals(session)
+            skipped: list[Proposal] = []
+            for proposal in proposals:
+                entry = _proposal_entry(proposal, workspace)
+                if any(_same_change(entry, old) for old in rejected):
+                    skipped.append(proposal)
+                    continue
+                items = [item for item in items if not (item.get("status") == "pending" and _replaces(entry, item))]
+                items.append(entry)
+            store.write_proposals(session, items, rejected)
+        emit(session, "proposals", {"count": len(proposals) - len(skipped)})
+        return skipped
+
+    def reviewer(workspace: Workspace, review: tuple[ModelConfig, PromptPreset] | None, client) -> Reviewer | None:
+        if review is None or client is None:
+            return None
+        review_model, preset = review
+        settings = service.settings_store.load_all()
+        fallback = (language(settings.translation.source_language), language(settings.translation.target_language))
+        by_book: dict[str, list[int]] = {}
+        for position, segment in enumerate(workspace.segments):
+            by_book.setdefault(segment.book, []).append(position)
+        prompts: dict[tuple[object, object], str] = {}
+
+        async def review_group(positions: Sequence[int]) -> ReviewBatchOutcome:
+            first = workspace.segments[positions[0]]
+            source_language, target_language = workspace.languages(first)
+            source_language, target_language = source_language or fallback[0], target_language or fallback[1]
+            if source_language is None or target_language is None:
+                raise LlmRequestError("set the source and target languages in translation settings")
+            key = (source_language, target_language)
+            if key not in prompts:
+                prompts[key] = build_review_system_prompt(
+                    preset, source_language=source_language, target_language=target_language
+                )
+            members = by_book[first.book]
+            local = {position: index for index, position in enumerate(members)}
+            book = [
+                ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst)
+                for segment in (workspace.segments[position] for position in members)
+            ]
+            return await review_positions(
+                client=client,
+                model=review_model,
+                system_prompt=prompts[key],
+                book=book,
+                positions=[local[position] for position in positions],
+                glossary=workspace.glossary,
+                source_language=source_language,
+                target_language=target_language,
+                log_label="assistant review",
+            )
+
+        return Reviewer(review=review_group, concurrency=min(MAX_REVIEW_CONCURRENCY, effective_concurrency_limit(review_model)))
+
+    def feedback(session: Session) -> str:
+        """What the user rejected or undid since the model's last turn, told once."""
+
+        lines: list[str] = []
+        with session.store_lock:
+            items, rejected = store.read_proposals(session)
+            fresh = [item for item in rejected if not item.get("reported")]
+            if fresh:
+                store.write_proposals(session, items, [{**item, "reported": True} for item in rejected])
+            changes = store.read_changes(session)
+            undone = [
+                item
+                for change in changes
+                for item in change.get("items") or []
+                if isinstance(item, dict) and item.get("undone") and not item.get("reported")
+            ]
+            for item in undone:
+                item["reported"] = True
+            if undone:
+                store.write_changes(session, changes)
+        if fresh:
+            groups = Counter(str(item["group"]) for item in fresh if item.get("group"))
+            lines.append("[用户拒绝了你提交的这些修改]")
+            lines.extend(f"{group} ({count} 处)" for group, count in groups.items())
+            for item in [item for item in fresh if not item.get("group")][:MAX_REPORTED]:
+                if item.get("kind") == "text":
+                    lines.append(
+                        f"{item.get('segment_id')} [{item.get('issue')}]: {_short(item.get('original_dst'))} => "
+                        f"{_short(item.get('suggested_dst'))}"
+                    )
+                elif item.get("kind") == "row":
+                    lines.append(f"{item.get('source_label')}: {_short(item.get('before'))} => {_short(item.get('after'))}")
+                else:
+                    lines.append(f"{item.get('source_label')}: {item.get('operation')}")
+        if undone:
+            lines.append("[用户撤销了这些已应用的修改]")
+            lines.extend(
+                f"{item.get('local_id', '')} {_short(item.get('after'))} => {_short(item.get('before'))}".strip()
+                for item in undone[:MAX_REPORTED]
+            )
+        return "\n".join(lines)
+
+    def start(session: Session, target: Callable[[], None], before: Callable[[], None] | None = None) -> None:
+        with session.lock:
+            if session.running:
+                raise BridgeError.invalid_argument("this session is still working.", field="session_id")
+            session.running = True
+            session.stop = threading.Event()
+            session.doing = {"what": "thinking"}
+        if before is not None:
+            before()
+
+        def run() -> None:
+            try:
+                target()
+            except asyncio.CancelledError:
+                emit(session, "stopped", {})
+            except LlmRequestError as exc:
+                emit(session, "error", {"code": exc.code or "llm.error", "message": str(exc)[:1000]})
+            except BridgeError as exc:
+                emit(session, "error", {"code": exc.code, "message": str(exc)[:1000]})
+            except Exception as exc:  # noqa: BLE001
+                emit(session, "error", {"code": "assistant.error", "message": f"{type(exc).__name__}: {exc}"[:1000]})
+            finally:
+                with session.lock:
+                    session.running = False
+                    session.doing = {}
+                    session.loop = session.task = None
+                    session.updated_at = now()
+                store.persist(session)
+
+        threading.Thread(target=run, name=f"assistant-{session.id}", daemon=True).start()
+
+    def run_async(session: Session, main) -> None:
+        loop = asyncio.new_event_loop()
+        try:
+            task = loop.create_task(main())
+            with session.lock:
+                session.loop, session.task = loop, task
+            loop.run_until_complete(task)
+            if session.stop.is_set():
+                emit(session, "stopped", {})
+        finally:
+            loop.close()
+
+    def turn(session: Session, text: str) -> None:
+        model, review = models()
+        settings = service.settings_store.load_all()
+        with session.lock:
+            sources = [dict(item) for item in session.sources]
+        emit(session, "doing", {"what": "loading"})
+        workspace, errors = load_workspace(service, sources, tasks)
+        if errors:
+            emit(session, "warning", {"messages": errors})
+        notes = feedback(session)
+        user_text = "\n\n".join(part for part in (notes, f"[无法读取的来源]\n" + "\n".join(errors) if errors else "", text) if part)
+        client = service.llm_client_factory()
+        review_client = service.llm_client_factory() if review is not None else None
+
+        async def main() -> None:
+            try:
+                await run_turn(
+                    TurnContext(
+                        client=client,
+                        model=model,
+                        workspace=workspace,
+                        emit=lambda kind, data: emit(session, kind, data),
+                        save=lambda proposals: save(session, workspace, proposals),
+                        should_stop=session.stop.is_set,
+                        reviewer=reviewer(workspace, review, review_client),
+                        instructions=settings.assistant.instructions,
+                    ),
+                    history=tuple(session.history),
+                    user_text=user_text,
+                    record=lambda message: record(session, message),
+                    rewrite=lambda messages: rewrite(session, messages),
+                    context_tokens=session.context_tokens,
+                )
+            finally:
+                await client.aclose()
+                if review_client is not None:
+                    await review_client.aclose()
+
+        run_async(session, main)
+
+    def send(payload: Mapping[str, object]) -> dict[str, object]:
+        text = expect_string(payload, "message").strip()
+        if not text or len(text) > MAX_MESSAGE_CHARS:
+            raise BridgeError.invalid_argument(f"message must be 1 to {MAX_MESSAGE_CHARS} characters.", field="message")
+        models()
+        raw_session = payload.get("session_id")
+        if isinstance(raw_session, str) and raw_session:
+            session = store.load(raw_session)
+        else:
+            session = store.create(uuid.uuid4().hex[:12], text[:TITLE_CHARS].replace("\n", " "))
+            raw_sources = payload.get("sources")
+            session.add_sources([dict(item) for item in raw_sources if isinstance(item, Mapping)] if isinstance(raw_sources, list) else [])
+        start(session, lambda: turn(session, text), before=lambda: emit(session, "user", {"text": text}))
+        return session.summary()
+
+    def poll(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        cursor = payload.get("cursor")
+        after = cursor if isinstance(cursor, int) and cursor >= 0 else 0
+        with session.lock:
+            return {
+                **session.summary(),
+                "events": [event for event in session.events if int(event.get("seq", 0)) > after],
+                "cursor": len(session.events),
+                "doing": dict(session.doing),
+                "usage": session.usage.to_dict(),
+                "context_tokens": session.context_tokens,
+                "context_window": CONTEXT_WINDOW,
+                "sources": [dict(item) for item in session.sources],
+                "backup": session.backup,
+            }
+
+    def stop(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        with session.lock:
+            session.stop.set()
+            loop, task = session.loop, session.task
+        if loop is not None and task is not None:
+            loop.call_soon_threadsafe(task.cancel)
+        return session.summary()
+
+    def sessions(_payload: Mapping[str, object]) -> dict[str, object]:
+        return {"sessions": store.summaries()}
+
+    def rename(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        title = expect_string(payload, "title").strip()[:80]
+        if not title:
+            raise BridgeError.invalid_argument("title is empty.", field="title")
+        with session.lock:
+            session.title = title
+        store.persist(session)
+        return session.summary()
+
+    def delete(payload: Mapping[str, object]) -> dict[str, object]:
+        raw_ids = payload.get("session_ids")
+        if not isinstance(raw_ids, list) or not all(isinstance(item, str) for item in raw_ids):
+            raise BridgeError.invalid_argument("session_ids must be a list of ids.", field="session_ids")
+        deleted: list[str] = []
+        for session_id in raw_ids:
+            try:
+                session = store.load(session_id)
+            except BridgeError:
+                continue
+            with session.lock:
+                if session.running:
+                    continue
+            store.delete(session_id)
+            deleted.append(session_id)
+        return {"deleted": deleted}
+
+    def resolve_sources(payload: Mapping[str, object]) -> dict[str, object]:
+        raw_paths = payload.get("paths")
+        paths = [str(item) for item in raw_paths if isinstance(item, str) and item] if isinstance(raw_paths, list) else []
+        records, errors = resolve_paths(paths)
+        raw_tasks = payload.get("tasks")
+        for item in raw_tasks if isinstance(raw_tasks, list) else []:
+            if isinstance(item, Mapping) and item.get("task_id"):
+                records.append({"kind": "task", "task_id": str(item["task_id"]), "label": str(item.get("label") or item["task_id"])})
+        if payload.get("glossary") is True:
+            records.append({"kind": "glossary", "label": str(payload.get("glossary_label") or "glossary")})
+        return {"sources": records, "errors": errors}
+
+    def set_sources(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        raw = payload.get("sources")
+        if not isinstance(raw, list):
+            raise BridgeError.invalid_argument("sources must be a list.", field="sources")
+        with session.lock:
+            kept_ids = {str(item.get("id")) for item in raw if isinstance(item, Mapping) and item.get("id")}
+            session.sources = [item for item in session.sources if str(item.get("id")) in kept_ids]
+            session.add_sources([dict(item) for item in raw if isinstance(item, Mapping) and not item.get("id")])
+            sources = [dict(item) for item in session.sources]
+        store.persist(session)
+        return {"sources": sources}
+
+    def set_backup(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        value = payload.get("backup")
+        if not isinstance(value, bool):
+            raise BridgeError.invalid_argument("backup must be true or false.", field="backup")
+        with session.lock:
+            session.backup = value
+        store.persist(session)
+        return {"backup": value}
+
+    def proposals(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        with session.store_lock:
+            items, _rejected = store.read_proposals(session)
+        return {"proposals": items}
+
+    def changes(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        with session.store_lock:
+            return {"changes": store.read_changes(session)}
+
+    def resolve(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        action = payload.get("action")
+        if action not in {"accept", "reject", "undo"}:
+            raise BridgeError.invalid_argument("action must be accept, reject or undo.", field="action")
+        raw_ids = payload.get("ids")
+        if not isinstance(raw_ids, list) or not all(isinstance(item, str) for item in raw_ids):
+            raise BridgeError.invalid_argument("ids must be a list of proposal ids.", field="ids")
+        edited = payload.get("dst")
+        if edited is not None and (action != "accept" or len(raw_ids) != 1 or not isinstance(edited, str)):
+            raise BridgeError.invalid_argument("dst applies to accepting a single text proposal.", field="dst")
+        wanted = set(raw_ids)
+        result = ApplyResult()
+        with session.store_lock:
+            items, rejected = store.read_proposals(session)
+            ledger = store.read_changes(session)
+            applier = Applier(service, store, session, tasks)
+            if action == "reject":
+                kept = []
+                for item in items:
+                    if item.get("id") in wanted and item.get("status") == "pending":
+                        rejected.append({**item, "status": "rejected"})
+                    else:
+                        kept.append(item)
+                items = kept
+            elif action == "accept":
+                picked = [item for item in items if item.get("id") in wanted and item.get("status") == "pending"]
+                if isinstance(edited, str) and picked and picked[0].get("kind") == "text":
+                    picked[0]["suggested_dst"] = edited
+                with session.lock:
+                    seq = len(session.events)
+                result = applier.accept(picked, seq)
+                change_of = {
+                    str(item["proposal"]): str(change["id"]) for change in result.changes for item in change["items"]
+                }
+                for item in picked:
+                    if item["id"] in change_of:
+                        item["status"] = "accepted"
+                        item["change"] = change_of[item["id"]]
+                ledger.extend(result.changes)
+            else:
+                targets: dict[str, set[str]] = {}
+                for item in items:
+                    if item.get("id") in wanted and item.get("status") == "accepted" and item.get("change"):
+                        targets.setdefault(str(item["change"]), set()).add(str(item["id"]))
+                for change in ledger:
+                    if str(change.get("id")) in targets:
+                        reverted, conflicts = applier.undo(change, targets[str(change["id"])], result)
+                        result.skipped.extend(conflicts)
+                        for item in items:
+                            if item.get("id") in reverted:
+                                item["status"] = "pending"
+                                item.pop("change", None)
+            store.write_proposals(session, items, rejected)
+            store.write_changes(session, ledger)
+        store.persist(session)
+        return {
+            "proposals": items,
+            "skipped": result.skipped,
+            "warnings": result.warnings,
+            "glossary_changed": result.glossary_changed,
+        }
+
+    def undo(payload: Mapping[str, object]) -> dict[str, object]:
+        """Reverts whole changes: those named, or every change made after the given chat event."""
+
+        session = session_of(payload)
+        raw_ids = payload.get("change_ids")
+        after_seq = payload.get("after_seq")
+        result = ApplyResult()
+        with session.store_lock:
+            items, rejected = store.read_proposals(session)
+            ledger = store.read_changes(session)
+            applier = Applier(service, store, session, tasks)
+            if isinstance(raw_ids, list):
+                targets = [change for change in ledger if change.get("id") in set(raw_ids)]
+            elif isinstance(after_seq, int):
+                targets = [change for change in ledger if int(change.get("seq") or 0) >= after_seq]
+            else:
+                raise BridgeError.invalid_argument("give change_ids or after_seq.", field="change_ids")
+            reverted_all: list[str] = []
+            for change in reversed(targets):
+                if change.get("undone"):
+                    continue
+                reverted, conflicts = applier.undo(change, None, result)
+                reverted_all.extend(reverted)
+                result.skipped.extend(conflicts)
+            for item in items:
+                if item.get("id") in reverted_all:
+                    item["status"] = "pending"
+                    item.pop("change", None)
+            store.write_proposals(session, items, rejected)
+            store.write_changes(session, ledger)
+        store.persist(session)
+        return {
+            "changes": ledger,
+            "proposals": items,
+            "skipped": result.skipped,
+            "warnings": result.warnings,
+            "glossary_changed": result.glossary_changed,
+        }
+
+    def compact(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        model, _review = models()
+
+        def work() -> None:
+            client = service.llm_client_factory()
+
+            async def main() -> None:
+                try:
+                    emit(session, "doing", {"what": "compacting"})
+                    with session.lock:
+                        history = list(session.history)
+                        tokens = session.context_tokens
+                    if not history:
+                        return
+                    summary, usage = await compact_messages(client, model, history)
+                    emit(session, "usage", usage.to_dict())
+                    if summary:
+                        rewrite(session, summary_history(summary))
+                        emit(session, "compacted", {"summary": summary, "tokens": tokens})
+                finally:
+                    await client.aclose()
+
+            run_async(session, main)
+
+        start(session, work)
+        return session.summary()
+
+    def context(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        settings = service.settings_store.load_all()
+        with session.lock:
+            sources = [dict(item) for item in session.sources]
+            history = list(session.history)
+            tokens = session.context_tokens
+        books = sum(1 for item in sources if item.get("kind") in {"task", "epub", "txt"})
+        summary = history[0].content.removeprefix(SUMMARY_LEAD).strip() if history and history[0].content.startswith(SUMMARY_LEAD) else ""
+        return {
+            "system_prompt": build_system_prompt(
+                books=books, tables=len(sources) - books, instructions=settings.assistant.instructions
+            ),
+            "summary": summary,
+            "messages": len(history),
+            "context_tokens": tokens,
+            "context_window": CONTEXT_WINDOW,
+            "sources": sources,
+        }
+
+    def defaults(_payload: Mapping[str, object]) -> dict[str, object]:
+        return {"instructions": DEFAULT_INSTRUCTIONS}
+
+    return {
+        "assistant.send": send,
+        "assistant.poll": poll,
+        "assistant.stop": stop,
+        "assistant.sessions": sessions,
+        "assistant.rename": rename,
+        "assistant.delete": delete,
+        "assistant.resolve_sources": resolve_sources,
+        "assistant.set_sources": set_sources,
+        "assistant.set_backup": set_backup,
+        "assistant.proposals": proposals,
+        "assistant.changes": changes,
+        "assistant.resolve": resolve,
+        "assistant.undo": undo,
+        "assistant.compact": compact,
+        "assistant.context": context,
+        "assistant.defaults": defaults,
+    }
+
+
+__all__ = ["ASSISTANT_DIRNAME", "build_assistant_handlers", "resolve_paths"]

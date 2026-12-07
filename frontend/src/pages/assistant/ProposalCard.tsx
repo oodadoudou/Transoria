@@ -1,0 +1,272 @@
+import { useState, type MouseEvent, type ReactNode } from "react";
+import type { AssistantProposal, OpProposal, RowProposal, TextProposal } from "@/bridge";
+import { CheckIcon, ChevronDownIcon, CloseIcon, EditIcon, UndoIcon } from "@/components/Icon";
+import { format, useMessages } from "@/locales";
+import { splitDiff } from "../translation/AiReviewPanel";
+import styles from "./Panels.module.css";
+
+export type ResolveAction = "accept" | "reject" | "undo";
+export type Resolve = (action: ResolveAction, ids: string[], editedDst?: string) => void;
+
+const CONTEXT_CHARS = 40;
+const SHOWN_FILES = 3;
+
+interface SelectableProps {
+  selected: boolean;
+  onSelect: (event: MouseEvent) => void;
+  busy: boolean;
+  onResolve: Resolve;
+}
+
+function isControl(event: MouseEvent): boolean {
+  return (event.target as HTMLElement).closest("button, textarea, a") !== null;
+}
+
+function cardClass(selected: boolean, done: boolean): string {
+  return [styles.card, done ? styles.cardDone : "", selected ? styles.cardSelected : ""].filter(Boolean).join(" ");
+}
+
+export function localId(segmentId: string): string {
+  return segmentId.slice(segmentId.indexOf("/") + 1);
+}
+
+function InlineDiff({ before, after }: { before: string; after: string }) {
+  const parts = splitDiff(before, after);
+  const head = parts.before[0];
+  const tail = parts.before[2];
+  return (
+    <p className={styles.inlineDiff} title={after}>
+      {head.length > CONTEXT_CHARS ? `…${head.slice(-CONTEXT_CHARS)}` : head}
+      {parts.before[1] ? <del>{parts.before[1]}</del> : null}
+      {parts.after[1] ? <ins>{parts.after[1]}</ins> : null}
+      {tail.length > CONTEXT_CHARS ? `${tail.slice(0, CONTEXT_CHARS)}…` : tail}
+    </p>
+  );
+}
+
+function RowDiff({ item }: { item: RowProposal }) {
+  const m = useMessages().assistant;
+  const width = Math.max(item.headers.length, item.before?.length ?? 0, item.after?.length ?? 0);
+  const cells = Array.from({ length: width }, (_, index) => ({
+    header: item.headers[index] || format(m.column, { n: index + 1 }),
+    before: item.before?.[index] ?? "",
+    after: item.after?.[index] ?? "",
+  })).filter((cell) => cell.before || cell.after);
+  return (
+    <dl className={styles.rowDiff}>
+      {cells.map((cell) => (
+        <div key={cell.header} className={styles.rowCell}>
+          <dt>{cell.header}</dt>
+          <dd>
+            {item.before && item.after ? (
+              cell.before === cell.after ? (
+                cell.before
+              ) : (
+                <InlineDiff before={cell.before} after={cell.after} />
+              )
+            ) : item.after ? (
+              <ins>{cell.after}</ins>
+            ) : (
+              <del>{cell.before}</del>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function Action({
+  label,
+  onClick,
+  disabled,
+  primary,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  primary?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={primary ? styles.actionPrimary : styles.action}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+function headline(item: AssistantProposal, m: ReturnType<typeof useMessages>["assistant"]): string {
+  if (item.kind === "text") return localId(item.segment_id);
+  if (item.kind === "row") return item.before && item.after ? m.rowUpdate : item.after ? m.rowAdd : m.rowDelete;
+  return m.operations[item.operation as keyof typeof m.operations] ?? item.operation;
+}
+
+function Body({ item, draft, onDraft }: { item: AssistantProposal; draft: string | null; onDraft: (text: string) => void }) {
+  const m = useMessages().assistant;
+  if (item.kind === "row") return <RowDiff item={item} />;
+  if (item.kind === "op") return <OpBody item={item} />;
+  if (draft !== null) {
+    return (
+      <textarea
+        className={styles.editor}
+        value={draft}
+        rows={Math.min(8, Math.max(3, Math.ceil(draft.length / 22) + draft.split("\n").length - 1))}
+        aria-label={m.edit}
+        onChange={(event) => onDraft(event.target.value)}
+      />
+    );
+  }
+  return <InlineDiff before={item.original_dst} after={item.suggested_dst} />;
+}
+
+function OpBody({ item }: { item: OpProposal }) {
+  const m = useMessages().assistant;
+  const more = item.files.length - SHOWN_FILES;
+  return (
+    <p className={styles.opBody}>
+      {format(m.opCount, { n: item.count })}
+      {item.files.length > 0 ? ` · ${item.files.slice(0, SHOWN_FILES).join("、")}${more > 0 ? format(m.moreFiles, { n: more }) : ""}` : ""}
+    </p>
+  );
+}
+
+export function ProposalCard({
+  item,
+  unitKey,
+  selected,
+  onSelect,
+  busy,
+  onResolve,
+  onLocate,
+}: SelectableProps & {
+  item: AssistantProposal;
+  unitKey: string;
+  onLocate?: (item: TextProposal) => void;
+}) {
+  const m = useMessages().assistant;
+  const [draft, setDraft] = useState<string | null>(null);
+  const accepted = item.status === "accepted";
+  const ids = [item.id];
+  const title = headline(item, m);
+
+  return (
+    <article className={cardClass(selected, accepted)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
+      <div className={styles.cardHead}>
+        {item.kind === "text" && onLocate ? (
+          <button type="button" className={styles.segmentLink} title={m.locate} onClick={() => onLocate(item)}>
+            {title}
+          </button>
+        ) : (
+          <span className={item.kind === "text" ? styles.segmentId : styles.cardTitle}>{title}</span>
+        )}
+        {accepted ? <CheckIcon size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
+        <span className={styles.cardActions}>
+          {accepted ? (
+            <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", ids)}>
+              <UndoIcon size={14} />
+            </Action>
+          ) : draft !== null ? (
+            <>
+              <Action label={m.cancel} disabled={busy} onClick={() => setDraft(null)}>
+                <CloseIcon size={14} />
+              </Action>
+              <Action
+                label={m.accept}
+                primary
+                disabled={busy || !draft.trim()}
+                onClick={() => {
+                  onResolve("accept", ids, draft);
+                  setDraft(null);
+                }}
+              >
+                <CheckIcon size={14} />
+              </Action>
+            </>
+          ) : (
+            <>
+              <Action label={`${m.reject} (2)`} disabled={busy} onClick={() => onResolve("reject", ids)}>
+                <CloseIcon size={14} />
+              </Action>
+              {item.kind === "text" ? (
+                <Action label={m.edit} disabled={busy} onClick={() => setDraft(item.suggested_dst)}>
+                  <EditIcon size={14} />
+                </Action>
+              ) : null}
+              <Action label={`${m.accept} (1)`} primary disabled={busy} onClick={() => onResolve("accept", ids)}>
+                <CheckIcon size={14} />
+              </Action>
+            </>
+          )}
+        </span>
+      </div>
+      <Body item={item} draft={draft} onDraft={setDraft} />
+      {item.kind === "text" && item.src ? (
+        <p className={styles.source} title={item.src}>
+          {item.src}
+        </p>
+      ) : null}
+      {item.reason ? <p className={styles.reason}>{item.reason}</p> : null}
+    </article>
+  );
+}
+
+export function BatchCard({
+  name,
+  items,
+  unitKey,
+  expanded,
+  onToggle,
+  selected,
+  onSelect,
+  busy,
+  onResolve,
+}: SelectableProps & {
+  name: string;
+  items: AssistantProposal[];
+  unitKey: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const m = useMessages().assistant;
+  const pending = items.filter((item) => item.status === "pending").map((item) => item.id);
+  const done = items.length - pending.length;
+  const first = items[0];
+
+  return (
+    <article className={cardClass(selected, pending.length === 0)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
+      <div className={styles.cardHead}>
+        <button type="button" className={styles.batchName} aria-expanded={expanded} onClick={onToggle} title={m.expand}>
+          <ChevronDownIcon size={13} className={expanded ? styles.chevronOpen : styles.chevronRight} />
+          <span>{name}</span>
+          <span className={styles.count}>{done > 0 ? `${done}/${items.length}` : items.length}</span>
+        </button>
+        <span className={styles.cardActions}>
+          {pending.length > 0 ? (
+            <>
+              <Action label={`${m.rejectAll} (2)`} disabled={busy} onClick={() => onResolve("reject", pending)}>
+                <CloseIcon size={14} />
+              </Action>
+              <Action label={`${m.acceptAll} (1)`} primary disabled={busy} onClick={() => onResolve("accept", pending)}>
+                <CheckIcon size={14} />
+              </Action>
+            </>
+          ) : (
+            <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", items.map((item) => item.id))}>
+              <UndoIcon size={14} />
+            </Action>
+          )}
+        </span>
+      </div>
+      {!expanded && first ? <Body item={first} draft={null} onDraft={() => undefined} /> : null}
+      {first?.reason ? <p className={styles.reason}>{first.reason}</p> : null}
+    </article>
+  );
+}

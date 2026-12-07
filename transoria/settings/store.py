@@ -15,9 +15,11 @@ from typing import Mapping
 
 from transoria.settings.defaults import (
     _TRANSLATION_LIST_OF_MAPPING_FIELDS,
+    _ASSISTANT_LIST_OF_MAPPING_FIELDS,
     _GLOSSARY_REVIEW_TUPLE_STRING_FIELDS,
     AllSettings,
     AppSettings,
+    AssistantSettings,
     GlossarySettings,
     GlossaryReviewSettings,
     ReplacementSettings,
@@ -44,6 +46,7 @@ ModuleValue = (
     | GlossarySettings
     | GlossaryReviewSettings
     | ReplacementSettings
+    | AssistantSettings
 )
 
 
@@ -130,6 +133,8 @@ def _module_value(settings: AllSettings, module: SettingsModule) -> ModuleValue:
         return settings.glossary_review
     if module == "replacement":
         return settings.replacement
+    if module == "assistant":
+        return settings.assistant
     raise ValueError(f"Unknown settings module: {module!r}")
 
 
@@ -159,6 +164,9 @@ def _from_dict(payload: Mapping[str, object]) -> AllSettings:
         replacement=_hydrate(
             ReplacementSettings, payload.get("replacement"), defaults.replacement
         ),
+        assistant=_hydrate(
+            AssistantSettings, payload.get("assistant"), defaults.assistant
+        ),
     )
 
 
@@ -172,10 +180,9 @@ def _hydrate(
     for key, value in raw.items():
         if key in valid_keys:
             if (
-                cls is TranslationSettings
-                and key in _TRANSLATION_LIST_OF_MAPPING_FIELDS
-                and isinstance(value, list)
-            ):
+                (cls is TranslationSettings and key in _TRANSLATION_LIST_OF_MAPPING_FIELDS)
+                or (cls is AssistantSettings and key in _ASSISTANT_LIST_OF_MAPPING_FIELDS)
+            ) and isinstance(value, list):
                 init_kwargs[key] = tuple(
                     dict(item) if isinstance(item, Mapping) else item
                     for item in value

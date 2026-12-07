@@ -133,11 +133,22 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "proofreading.review_segments",
     "proofreading.review_suggestions",
     "proofreading.resolve_review_suggestions",
-    "proofreading_agent.send",
-    "proofreading_agent.poll",
-    "proofreading_agent.stop",
-    "proofreading_agent.sessions",
-    "proofreading_agent.delete_session",
+    "assistant.send",
+    "assistant.poll",
+    "assistant.stop",
+    "assistant.sessions",
+    "assistant.rename",
+    "assistant.delete",
+    "assistant.resolve_sources",
+    "assistant.set_sources",
+    "assistant.set_backup",
+    "assistant.proposals",
+    "assistant.changes",
+    "assistant.resolve",
+    "assistant.undo",
+    "assistant.compact",
+    "assistant.context",
+    "assistant.defaults",
     "proofreading.regenerate_outputs",
     "proofreading.retranslate_segment",
     "proofreading.retranslate_status",
@@ -304,9 +315,9 @@ def test_backend_registers_full_contract(router):
     # 2 added 2026-11-27 (proofreading.add_glossary_term, glossary.read_folder_background) +
     # 3 added 2026-12-06 (proofreading AI review: review_segments, review_suggestions,
     # resolve_review_suggestions) +
-    # 5 added 2026-12-07 (proofreading_agent send, poll, stop, sessions, delete_session).
+    # 16 added 2026-12-07 (assistant sessions, workspace sources, proposals, changes, compaction).
     # 11 removed before 1.1.0 release (file organizer pulled from scope).
-    assert len(actual) == 211
+    assert len(actual) == 222
 
 
 # Test 2 — frontend bridge wraps every backend method
@@ -481,11 +492,22 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
         "action": "reject",
         "segment_ids": [],
     },
-    "proofreading_agent.send": {"task_id": "missing", "message": "check names"},
-    "proofreading_agent.poll": {"task_id": "missing", "session_id": "nope"},
-    "proofreading_agent.stop": {"task_id": "missing", "session_id": "nope"},
-    "proofreading_agent.sessions": {"task_id": "missing"},
-    "proofreading_agent.delete_session": {"task_id": "missing", "session_id": "nope"},
+    "assistant.send": {"message": "check names"},
+    "assistant.poll": {"session_id": "nope"},
+    "assistant.stop": {"session_id": "nope"},
+    "assistant.sessions": {},
+    "assistant.rename": {"session_id": "nope", "title": "x"},
+    "assistant.delete": {"session_ids": []},
+    "assistant.resolve_sources": {"paths": []},
+    "assistant.set_sources": {"session_id": "nope", "sources": []},
+    "assistant.set_backup": {"session_id": "nope", "backup": True},
+    "assistant.proposals": {"session_id": "nope"},
+    "assistant.changes": {"session_id": "nope"},
+    "assistant.resolve": {"session_id": "nope", "action": "reject", "ids": []},
+    "assistant.undo": {"session_id": "nope", "change_ids": []},
+    "assistant.compact": {"session_id": "nope"},
+    "assistant.context": {"session_id": "nope"},
+    "assistant.defaults": {},
     "proofreading.regenerate_outputs": {"task_id": "translation-missing"},
     "proofreading.retranslate_segment": {
         "task_id": "translation-missing",

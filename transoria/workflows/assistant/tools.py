@@ -1,7 +1,7 @@
-"""What the proofreading agent can do with a book: look things up and propose edits.
+"""What the assistant can do with the workspace: look things up and propose edits.
 
-The book never enters the conversation; every tool returns a short, bounded
-answer, and edits go through the same gate as AI review.
+Books never enter the conversation; every tool returns a short, bounded
+answer. Edits are only proposed here; the user decides whether to apply them.
 """
 
 from __future__ import annotations
@@ -12,12 +12,12 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
-from transoria.domain import Language
 from transoria.llm.tools import ToolCall, ToolSpec
 from transoria.tools.replacement import ReplacementRule, apply_rules
+from transoria.workflows.assistant import epub_ops
+from transoria.workflows.assistant.workspace import Segment, Workspace
 from transoria.workflows.translation.review import (
     ISSUE_TYPES,
-    GlossaryTerm,
     ReviewItem,
     ReviewProposal,
     ReviewRejection,
@@ -25,7 +25,6 @@ from transoria.workflows.translation.review import (
     apply_fragment,
     gate_proposal,
 )
-from transoria.workflows.translation.rules import Glossary
 
 MAX_RESULT_CHARS = 8000
 SNIPPET_CHARS = 160
@@ -36,64 +35,32 @@ MAX_BATCH_REVIEW = 1000
 MAX_REPLACE = 2000
 MAX_SAMPLES = 10
 MAX_OPTIONS = 3
+MAX_ROW_EDITS = 200
+MAX_TABLE_ROWS = 100
 
 
 @dataclass(frozen=True)
-class Segment:
-    segment_id: str
-    src: str
-    dst: str
-    tags: tuple[str, ...] = ()
+class RowProposal:
+    """``before`` is None for a new row, ``after`` is None for a deleted one."""
+
+    table: str
+    before: tuple[str, ...] | None
+    after: tuple[str, ...] | None
+    reason: str
+    group: str = ""
 
 
 @dataclass(frozen=True)
-class BookIndex:
-    segments: tuple[Segment, ...]
-    glossary_records: tuple[Mapping[str, object], ...]
-    source_language: Language | None
-    target_language: Language | None
-    position: Mapping[str, int] = field(default_factory=dict, compare=False)
-    glossary: Glossary | None = field(default=None, compare=False)
+class OpProposal:
+    book: str
+    operation: str
+    options: Mapping[str, str]
+    count: int
+    files: tuple[str, ...]
+    reason: str
 
-    @classmethod
-    def from_snapshot(
-        cls,
-        items: Sequence[Mapping[str, object]],
-        glossary: object,
-        *,
-        source_language: Language | None,
-        target_language: Language | None,
-    ) -> "BookIndex":
-        segments = tuple(
-            Segment(
-                segment_id=str(item["segment_id"]),
-                src=str(item.get("src", "")),
-                dst=str(item.get("dst", "")),
-                tags=tuple(str(tag) for tag in item.get("tags") or ()),
-            )
-            for item in items
-            if isinstance(item, Mapping) and "segment_id" in item
-        )
-        records = tuple(
-            dict(entry) for entry in glossary or () if isinstance(entry, Mapping)
-        ) if isinstance(glossary, (list, tuple)) else ()
-        return cls(
-            segments=segments,
-            glossary_records=records,
-            source_language=source_language,
-            target_language=target_language,
-            position={segment.segment_id: index for index, segment in enumerate(segments)},
-            glossary=Glossary.from_records(list(records)),
-        )
 
-    def get(self, segment_id: str) -> Segment | None:
-        index = self.position.get(segment_id)
-        return None if index is None else self.segments[index]
-
-    def matched_terms(self, src: str) -> list[GlossaryTerm]:
-        if self.glossary is None:
-            return []
-        return [GlossaryTerm(src=entry.src, dst=entry.dst, info=entry.info) for entry in self.glossary.match(src)]
+Proposal = ReviewSuggestion | RowProposal | OpProposal
 
 
 @dataclass(frozen=True)
@@ -101,7 +68,7 @@ class ToolOutcome:
     text: str
     summary: str
     ok: bool = True
-    suggestions: tuple[ReviewSuggestion, ...] = ()
+    proposals: tuple[Proposal, ...] = ()
     rejections: tuple[ReviewRejection, ...] = ()
 
 
@@ -114,24 +81,27 @@ def _object(properties: Mapping[str, object], required: Sequence[str] = ()) -> d
 
 _INT = {"type": "integer"}
 _STR = {"type": "string"}
+_BOOK = {"type": "string", "description": "Book id from overview; omit for all books."}
+_ISSUE = {"type": "string", "enum": list(ISSUE_TYPES)}
 
 TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="overview",
-        description="Book size, files, flagged-segment counts by tag, and glossary size.",
+        description="The books (id, kind, size, whether the original text is present) and tables in the workspace, flagged-segment counts and glossary size.",
         parameters=_object({}),
     ),
     ToolSpec(
         name="search",
         description=(
-            "Find segments whose source and/or translation contain text. Returns matching ids with "
-            "short snippets and the total count. Use offset to page."
+            "Find segments whose original and/or translation contain text. Returns matching ids with short "
+            "snippets and the total count. Use offset to page."
         ),
         parameters=_object(
             {
                 "query": {**_STR, "description": "Text to find, or a regular expression when regex is true."},
                 "field": {"type": "string", "enum": ["src", "dst", "both"], "description": "Default both."},
                 "regex": {"type": "boolean"},
+                "book": _BOOK,
                 "offset": _INT,
                 "limit": {**_INT, "description": f"At most {MAX_LIST}."},
             },
@@ -141,7 +111,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="read",
         description=(
-            "Read full source and translation of segments, with neighbours from the same file. "
+            "Read full original and translation of segments, with neighbours from the same chapter. "
             "Give segment_id with before/after, or a list of segment_ids."
         ),
         parameters=_object(
@@ -155,42 +125,39 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         name="list_flags",
-        description="List segments the automatic checks flagged, optionally only one tag.",
-        parameters=_object({"tag": _STR, "offset": _INT, "limit": _INT}),
+        description="List segments the automatic checks of a translation task flagged, optionally only one tag.",
+        parameters=_object({"tag": _STR, "book": _BOOK, "offset": _INT, "limit": _INT}),
     ),
     ToolSpec(
         name="glossary",
-        description="Glossary entries (source, translation, note), optionally filtered by text.",
+        description="Glossary entries (original, translation, note) from translation tasks and glossary tables, optionally filtered by text.",
         parameters=_object({"query": _STR}),
     ),
     ToolSpec(
         name="term_usage",
         description=(
-            "How a source term is translated across the book: segments whose source contains it, how many "
-            "translations contain each variant (default: the glossary translation), and segments using none."
+            "How a source term is translated: segments whose original contains it, how many translations "
+            "contain each variant (default: the glossary translation), and segments using none."
         ),
-        parameters=_object(
-            {"src": _STR, "variants": {"type": "array", "items": _STR}},
-            ["src"],
-        ),
+        parameters=_object({"src": _STR, "variants": {"type": "array", "items": _STR}, "book": _BOOK}, ["src"]),
     ),
     ToolSpec(
         name="glossary_check",
         description=(
-            "Check every glossary term across the whole book: for each term, how many segments contain the "
-            "source term, and where the translation lacks the glossary translation, whether it uses a near "
-            "variant (likely a wrong rendering), keeps the source text, uses part of the name, or none of these "
-            "(often a pronoun or omission, not an error). Most suspicious terms first."
+            "Check every glossary term across books that have the original text: for each term, how many "
+            "segments contain it, and where the translation lacks the glossary translation, whether it uses a "
+            "near variant (likely a wrong rendering), keeps the source text, uses part of the name, or none of "
+            "these (often a pronoun or omission, not an error). Most suspicious terms first."
         ),
-        parameters=_object({"limit": {**_INT, "description": f"At most {MAX_LIST}. Default 30."}}),
+        parameters=_object({"book": _BOOK, "limit": {**_INT, "description": f"At most {MAX_LIST}. Default 30."}}),
     ),
     ToolSpec(
         name="batch_review",
         description=(
             "Have the review model check a range of segments in the background, with neighbouring context, "
             f"at most {MAX_BATCH_REVIEW} segments per call. Give start_id and end_id (inclusive, book order) "
-            "or segment_ids; only_flagged keeps only segments the automatic checks flagged. Passing edits "
-            "are shown to the user directly; the result summarises them by issue."
+            "or segment_ids; only_flagged keeps only flagged segments. Books without the original text get a "
+            "check of the translation alone. Passing edits are shown to the user; the result summarises them."
         ),
         parameters=_object(
             {
@@ -214,13 +181,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "edits": {
                     "type": "array",
                     "items": _object(
-                        {
-                            "segment_id": _STR,
-                            "old": _STR,
-                            "new": _STR,
-                            "issue": {"type": "string", "enum": list(ISSUE_TYPES)},
-                            "reason": _STR,
-                        },
+                        {"segment_id": _STR, "old": _STR, "new": _STR, "issue": _ISSUE, "reason": _STR},
                         ["segment_id", "old", "new", "issue", "reason"],
                     ),
                 }
@@ -231,23 +192,100 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="replace_text",
         description=(
-            "Fix the same wrong text in many segments at once, such as a misspelt name, with the replacement "
-            "engine. Changes the translations in scope where find matches; src_contains keeps only segments whose "
-            "source contains that text, segment_ids limits the scope. preview returns the match count and samples "
-            "without proposing. Otherwise every passing change is proposed and shown to the user as one group."
+            "Fix the same wrong text in many segments at once, such as a misspelt name. Changes translations "
+            "in scope where find matches; book, src_contains (original contains that text) and segment_ids "
+            "narrow the scope. preview returns the match count and samples without proposing. Otherwise every "
+            "passing change is proposed and shown to the user as one group."
         ),
         parameters=_object(
             {
                 "find": {**_STR, "description": "Text to find in translations, or a regular expression when regex is true."},
                 "replace": _STR,
                 "regex": {"type": "boolean"},
+                "book": _BOOK,
                 "src_contains": _STR,
                 "segment_ids": {"type": "array", "items": _STR},
-                "issue": {"type": "string", "enum": list(ISSUE_TYPES)},
+                "issue": _ISSUE,
                 "reason": _STR,
                 "preview": {"type": "boolean"},
             },
             ["find", "replace", "issue", "reason"],
+        ),
+    ),
+    ToolSpec(
+        name="table_read",
+        description=(
+            f"Rows of a table with their row numbers, at most {MAX_TABLE_ROWS} per call; query keeps rows where "
+            "any cell contains it."
+        ),
+        parameters=_object({"table": _STR, "query": _STR, "offset": _INT, "limit": _INT}, ["table"]),
+    ),
+    ToolSpec(
+        name="table_edit",
+        description=(
+            "Propose row changes to a table, shown to the user as one group. update and delete name the row "
+            "number from table_read; update and add give values by column name (update changes only the "
+            f"columns given). At most {MAX_ROW_EDITS} changes per call."
+        ),
+        parameters=_object(
+            {
+                "table": _STR,
+                "edits": {
+                    "type": "array",
+                    "items": _object(
+                        {
+                            "action": {"type": "string", "enum": ["update", "add", "delete"]},
+                            "row": _INT,
+                            "values": {"type": "object", "additionalProperties": _STR},
+                        },
+                        ["action"],
+                    ),
+                },
+                "reason": _STR,
+            },
+            ["table", "edits", "reason"],
+        ),
+    ),
+    ToolSpec(
+        name="epub_check",
+        description="Structure report of an EPUB file in the workspace: files, reading order, table of contents, broken links and XML errors.",
+        parameters=_object({"book": _STR}, ["book"]),
+    ),
+    ToolSpec(
+        name="epub_fix",
+        description=(
+            "Propose a whole-book clean-up of an EPUB file: "
+            + "; ".join(f"{name}: {about}" for name, about in epub_ops.OPERATIONS.items())
+            + ". preview returns the change count without proposing."
+        ),
+        parameters=_object(
+            {
+                "book": _STR,
+                "operation": {"type": "string", "enum": list(epub_ops.OPERATIONS)},
+                "conversion": _STR,
+                "reason": _STR,
+                "preview": {"type": "boolean"},
+            },
+            ["book", "operation", "reason"],
+        ),
+    ),
+    ToolSpec(
+        name="update_plan",
+        description=(
+            "Show the user a short checklist for a long job (for example one step per book), and update it as "
+            "steps finish. Send the whole list each time."
+        ),
+        parameters=_object(
+            {
+                "steps": {
+                    "type": "array",
+                    "items": _object(
+                        {"text": _STR, "status": {"type": "string", "enum": ["pending", "doing", "done"]}},
+                        ["text", "status"],
+                    ),
+                }
+            },
+            ["steps"],
         ),
     ),
     ToolSpec(
@@ -264,7 +302,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="propose_note",
         description=(
-            "Suggest a lasting rule for the user's proofreading notes, such as how a character addresses another, "
+            "Suggest a lasting rule for the user's instructions, such as how a character addresses another, "
             "or a kind of edit the user keeps rejecting. The user decides whether to add it."
         ),
         parameters=_object({"text": _STR}, ["text"]),
@@ -300,11 +338,17 @@ def _int(arguments: Mapping[str, object], key: str, default: int, *, low: int, h
     return max(low, min(high, number))
 
 
-def _file_of(segment_id: str) -> str:
-    return segment_id.split(":", 1)[0]
+def _chapter_of(segment_id: str) -> str:
+    return segment_id.rsplit(":", 1)[0]
 
 
-def run_tool(index: BookIndex, call: ToolCall) -> ToolOutcome:
+def _line(segment: Segment) -> str:
+    if segment.src:
+        return f"{segment.segment_id} | {_snippet(segment.src)} | {_snippet(segment.dst)}"
+    return f"{segment.segment_id} | {_snippet(segment.dst)}"
+
+
+def run_tool(workspace: Workspace, call: ToolCall) -> ToolOutcome:
     if call.invalid_arguments:
         return ToolOutcome(
             text=f"Error: arguments were not a JSON object: {call.invalid_arguments[:200]}",
@@ -315,26 +359,38 @@ def run_tool(index: BookIndex, call: ToolCall) -> ToolOutcome:
     if handler is None:
         return ToolOutcome(text=f"Error: unknown tool {call.name!r}.", summary="unknown tool", ok=False)
     try:
-        return handler(index, call.arguments)
+        return handler(workspace, call.arguments)
     except re.error as exc:
         return ToolOutcome(text=f"Error: invalid regular expression: {exc}", summary="invalid regex", ok=False)
-    except ValueError as exc:
-        return ToolOutcome(text=f"Error: {exc}", summary=str(exc), ok=False)
+    except (ValueError, OSError) as exc:
+        return ToolOutcome(text=f"Error: {exc}", summary=str(exc)[:80], ok=False)
 
 
-def _overview(index: BookIndex, _arguments: Mapping[str, object]) -> ToolOutcome:
-    files = Counter(_file_of(segment.segment_id) for segment in index.segments)
-    tags = Counter(tag for segment in index.segments for tag in segment.tags)
-    lines = [
-        f"segments: {len(index.segments)}",
-        f"files: {len(files)} ({', '.join(f'{key}: {count}' for key, count in sorted(files.items()))})",
-        f"glossary entries: {len(index.glossary_records)}",
-        "flags: " + (", ".join(f"{tag} {count}" for tag, count in tags.most_common()) or "none"),
-    ]
-    return ToolOutcome(text="\n".join(lines), summary=f"{len(index.segments)} segments")
+def _overview(workspace: Workspace, _arguments: Mapping[str, object]) -> ToolOutcome:
+    sizes = Counter(segment.book for segment in workspace.segments)
+    with_source = {segment.book for segment in workspace.segments if segment.src}
+    lines = ["books:" if workspace.books else "books: none"]
+    for info in workspace.books.values():
+        languages = "→".join(language.value for language in (info.source_language, info.target_language) if language)
+        lines.append(
+            f"  {info.id} [{info.kind}] {info.label}: {sizes[info.id]} segments, "
+            f"{'with original' if info.id in with_source else 'translation only'}"
+            + (f", {languages}" if languages else "")
+        )
+    lines.append("tables:" if workspace.tables else "tables: none")
+    for table in workspace.tables.values():
+        glossary = " (glossary)" if table.data.glossary_columns() else ""
+        lines.append(
+            f"  {table.id} [{table.kind}] {table.label}: {len(table.data.rows)} rows{glossary}; "
+            f"columns: {', '.join(table.data.headers)}"
+        )
+    tags = Counter(tag for segment in workspace.segments for tag in segment.tags)
+    lines.append(f"glossary entries: {len(workspace.glossary_records)}")
+    lines.append("flags: " + (", ".join(f"{tag} {count}" for tag, count in tags.most_common()) or "none"))
+    return ToolOutcome(text="\n".join(lines), summary=f"{len(workspace.books)} books, {len(workspace.tables)} tables")
 
 
-def _search(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+def _search(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     query = str(arguments.get("query", ""))
     if not query:
         raise ValueError("query is empty")
@@ -342,72 +398,77 @@ def _search(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
     if field_name not in {"src", "dst", "both"}:
         raise ValueError("field must be src, dst or both")
     if arguments.get("regex"):
-        pattern = re.compile(query)
-        matches = pattern.search
+        matches = re.compile(query).search
     else:
         def matches(text: str) -> bool:
             return query in text
     hits = [
         segment
-        for segment in index.segments
+        for segment in workspace.book_segments(str(arguments.get("book") or ""))
         if (field_name in {"src", "both"} and matches(segment.src))
         or (field_name in {"dst", "both"} and matches(segment.dst))
     ]
     offset = _int(arguments, "offset", 0, low=0, high=max(0, len(hits)))
     limit = _int(arguments, "limit", 20, low=1, high=MAX_LIST)
     page = hits[offset : offset + limit]
-    lines = [f"{segment.segment_id} | {_snippet(segment.src)} | {_snippet(segment.dst)}" for segment in page]
     tail = f"total {len(hits)}, showing {offset + 1 if page else 0}-{offset + len(page)}"
-    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(hits)}")
+    return ToolOutcome(text=_bounded([_line(segment) for segment in page], tail), summary=f"{len(hits)}")
 
 
-def _read(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+def _known_ids(workspace: Workspace, raw_ids: list[object]) -> list[int]:
+    missing = [str(item) for item in raw_ids if str(item) not in workspace.position]
+    if missing:
+        raise ValueError(f"unknown segment ids: {', '.join(missing[:10])}")
+    return sorted({workspace.position[str(item)] for item in raw_ids})
+
+
+def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     raw_ids = arguments.get("segment_ids")
-    picked: list[int] = []
     if isinstance(raw_ids, list) and raw_ids:
-        missing = [str(item) for item in raw_ids if str(item) not in index.position]
-        if missing:
-            raise ValueError(f"unknown segment ids: {', '.join(missing[:10])}")
-        picked = sorted({index.position[str(item)] for item in raw_ids[:MAX_LIST]})
+        picked = _known_ids(workspace, raw_ids[:MAX_LIST])
     else:
         segment_id = str(arguments.get("segment_id", ""))
-        center = index.position.get(segment_id)
+        center = workspace.position.get(segment_id)
         if center is None:
             raise ValueError(f"unknown segment id: {segment_id!r}")
         before = _int(arguments, "before", 3, low=0, high=MAX_READ_AROUND)
         after = _int(arguments, "after", 3, low=0, high=MAX_READ_AROUND)
-        file_key = _file_of(segment_id)
+        chapter = _chapter_of(segment_id)
         picked = [
             position
             for position in range(center - before, center + after + 1)
-            if 0 <= position < len(index.segments)
-            and _file_of(index.segments[position].segment_id) == file_key
+            if 0 <= position < len(workspace.segments)
+            and _chapter_of(workspace.segments[position].segment_id) == chapter
         ]
     lines = []
     for position in picked:
-        segment = index.segments[position]
-        lines.append(f"[{segment.segment_id}]\nsrc: {segment.src}\ndst: {segment.dst}")
+        segment = workspace.segments[position]
+        lines.append(
+            f"[{segment.segment_id}]\nsrc: {segment.src}\ndst: {segment.dst}"
+            if segment.src
+            else f"[{segment.segment_id}]\n{segment.dst}"
+        )
     return ToolOutcome(text=_bounded(lines), summary=f"{len(picked)}")
 
 
-def _list_flags(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+def _list_flags(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     tag = str(arguments.get("tag") or "")
-    hits = [segment for segment in index.segments if segment.tags and (not tag or tag in segment.tags)]
+    hits = [
+        segment
+        for segment in workspace.book_segments(str(arguments.get("book") or ""))
+        if segment.tags and (not tag or tag in segment.tags)
+    ]
     offset = _int(arguments, "offset", 0, low=0, high=max(0, len(hits)))
     limit = _int(arguments, "limit", 20, low=1, high=MAX_LIST)
-    page = hits[offset : offset + limit]
-    lines = [
-        f"{segment.segment_id} [{', '.join(segment.tags)}] | {_snippet(segment.src)} | {_snippet(segment.dst)}"
-        for segment in page
-    ]
+    lines = [f"{_line(segment)} [{', '.join(segment.tags)}]" for segment in hits[offset : offset + limit]]
     return ToolOutcome(text=_bounded(lines, f"total {len(hits)}"), summary=f"{len(hits)}")
 
 
-def _glossary(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+def _glossary(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     query = str(arguments.get("query") or "")
     rows = [
         record
-        for record in index.glossary_records
+        for record in workspace.glossary_records
         if record.get("enabled", True) is not False
         and (not query or any(query in str(record.get(key, "")) for key in ("src", "dst", "info")))
     ]
@@ -418,17 +479,17 @@ def _glossary(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
     return ToolOutcome(text=_bounded(lines, f"total {len(rows)}"), summary=f"{len(rows)}")
 
 
-def _term_usage(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+def _term_usage(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     term = str(arguments.get("src", "")).strip()
     if not term:
         raise ValueError("src is empty")
-    entries = [record for record in index.glossary_records if str(record.get("src", "")).strip() == term]
+    entries = [record for record in workspace.glossary_records if str(record.get("src", "")).strip() == term]
     raw_variants = arguments.get("variants")
     variants = [str(item) for item in raw_variants if str(item)] if isinstance(raw_variants, list) else []
     if not variants:
         variants = [str(record.get("dst", "")) for record in entries if record.get("dst")]
-    hits = [segment for segment in index.segments if term in segment.src]
-    lines = [f"segments whose source contains {term!r}: {len(hits)}"]
+    hits = [segment for segment in workspace.book_segments(str(arguments.get("book") or "")) if term in segment.src]
+    lines = [f"segments whose original contains {term!r}: {len(hits)}"]
     lines.extend(f"glossary note: {record['info']}" for record in entries if record.get("info"))
     for variant in variants:
         lines.append(f"translation contains {variant!r}: {sum(variant in segment.dst for segment in hits)}")
@@ -443,13 +504,14 @@ def _term_usage(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcom
         lines.append(f"using none of these: {len(none)}")
         if near:
             lines.append("near variants: " + ", ".join(f"{text} ×{count}" for text, count in near.most_common(10)))
-        lines.extend(
-            f"{segment.segment_id} | {_snippet(segment.src)} | {_snippet(segment.dst)}" for segment in none[:30]
-        )
+        lines.extend(_line(segment) for segment in none[:30])
     return ToolOutcome(text=_bounded(lines), summary=f"{len(hits)}")
 
 
-def _gated(index: BookIndex, segment: Segment, dst: str, issue: str, reason: str) -> ReviewSuggestion | ReviewRejection | None:
+def _gated(
+    workspace: Workspace, segment: Segment, dst: str, issue: str, reason: str
+) -> ReviewSuggestion | ReviewRejection | None:
+    source_language, target_language = workspace.languages(segment)
     return gate_proposal(
         ReviewProposal(
             segment_id=segment.segment_id,
@@ -458,9 +520,9 @@ def _gated(index: BookIndex, segment: Segment, dst: str, issue: str, reason: str
             reason=reason,
         ),
         ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst),
-        glossary=index.matched_terms(segment.src),
-        source_language=index.source_language,
-        target_language=index.target_language,
+        glossary=workspace.matched_terms(segment.src),
+        source_language=source_language,
+        target_language=target_language,
     )
 
 
@@ -469,7 +531,7 @@ def _rejection_text(rejection: ReviewRejection) -> str:
     return f"rejected by checks: {', '.join(rejection.failed)}{detail}"
 
 
-def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     raw_edits = arguments.get("edits")
     if not isinstance(raw_edits, list) or not raw_edits:
         raise ValueError("edits must be a non-empty list")
@@ -482,14 +544,13 @@ def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOut
             lines.append("skipped: edit is not an object")
             continue
         segment_id = str(raw.get("segment_id", ""))
-        segment = index.get(segment_id)
+        segment = workspace.get(segment_id)
         if segment is None:
             lines.append(f"{segment_id}: unknown segment id")
             continue
         text, issue, reasons = drafts.get(segment_id, (segment.dst, str(raw.get("issue") or "other"), []))
-        old = str(raw.get("old", ""))
         try:
-            text = apply_fragment(text, old, str(raw.get("new", "")))
+            text = apply_fragment(text, str(raw.get("old", "")), str(raw.get("new", "")))
         except ValueError as exc:
             problem = (
                 "old occurs more than once; add neighbouring characters"
@@ -502,9 +563,9 @@ def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOut
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
     for segment_id, (text, issue, reasons) in drafts.items():
-        segment = index.get(segment_id)
+        segment = workspace.get(segment_id)
         assert segment is not None
-        outcome = _gated(index, segment, text, issue, "；".join(reason for reason in reasons if reason))
+        outcome = _gated(workspace, segment, text, issue, "；".join(reason for reason in reasons if reason))
         if outcome is None:
             lines.append(f"{segment_id}: unchanged, dropped")
         elif isinstance(outcome, ReviewRejection):
@@ -516,7 +577,7 @@ def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOut
     return ToolOutcome(
         text="\n".join(lines),
         summary=f"{len(suggestions)}/{len(raw_edits)}",
-        suggestions=tuple(suggestions),
+        proposals=tuple(suggestions),
         rejections=tuple(rejections),
     )
 
@@ -529,12 +590,10 @@ def _change_snippet(before: str, after: str, margin: int = 12) -> str:
     while end < min(len(before), len(after)) - start and before[-1 - end] == after[-1 - end]:
         end += 1
     left = max(0, start - margin)
-    return (
-        f"{before[left:len(before) - end + margin]} => {after[left:len(after) - end + margin]}".replace("\n", " / ")
-    )
+    return f"{before[left:len(before) - end + margin]} => {after[left:len(after) - end + margin]}".replace("\n", " / ")
 
 
-def _replace_text(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     find = str(arguments.get("find", ""))
     substitute = str(arguments.get("replace", ""))
     if not find:
@@ -543,12 +602,9 @@ def _replace_text(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutc
         raise ValueError("find and replace are the same")
     raw_ids = arguments.get("segment_ids")
     if isinstance(raw_ids, list) and raw_ids:
-        missing = [str(item) for item in raw_ids if str(item) not in index.position]
-        if missing:
-            raise ValueError(f"unknown segment ids: {', '.join(missing[:10])}")
-        scope = [index.segments[position] for position in sorted({index.position[str(item)] for item in raw_ids})]
+        scope = [workspace.segments[position] for position in _known_ids(workspace, raw_ids)]
     else:
-        scope = list(index.segments)
+        scope = workspace.book_segments(str(arguments.get("book") or ""))
     src_contains = str(arguments.get("src_contains") or "")
     if src_contains:
         scope = [segment for segment in scope if src_contains in segment.src]
@@ -563,7 +619,7 @@ def _replace_text(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutc
     if not changes:
         return ToolOutcome(text=f"no translation in scope ({len(scope)} segments) matches", summary="0")
     if len(changes) > MAX_REPLACE:
-        raise ValueError(f"{len(changes)} segments match; at most {MAX_REPLACE}, narrow with src_contains or segment_ids")
+        raise ValueError(f"{len(changes)} segments match; at most {MAX_REPLACE}, narrow the scope")
     samples = [f"{segment.segment_id}: {_change_snippet(segment.dst, text)}" for segment, text in changes[:MAX_SAMPLES]]
     if arguments.get("preview"):
         lines = [f"{len(changes)} of {len(scope)} segments in scope would change; samples:", *samples]
@@ -574,7 +630,7 @@ def _replace_text(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutc
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
     for segment, text in changes:
-        outcome = _gated(index, segment, text, issue, reason)
+        outcome = _gated(workspace, segment, text, issue, reason)
         if isinstance(outcome, ReviewSuggestion):
             suggestions.append(replace(outcome, group=group))
         elif isinstance(outcome, ReviewRejection):
@@ -582,15 +638,21 @@ def _replace_text(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutc
     failed = Counter(check for rejection in rejections for check in rejection.failed)
     lines = [
         f"proposed {len(suggestions)} of {len(changes)} matching segments as one group",
-        *([f"rejected by checks: {', '.join(f'{check} {count}' for check, count in failed.most_common())} "
-           f"(e.g. {', '.join(rejection.segment_id for rejection in rejections[:5])})"] if rejections else []),
+        *(
+            [
+                f"rejected by checks: {', '.join(f'{check} {count}' for check, count in failed.most_common())} "
+                f"(e.g. {', '.join(rejection.segment_id for rejection in rejections[:5])})"
+            ]
+            if rejections
+            else []
+        ),
         "samples:",
         *samples,
     ]
     return ToolOutcome(
         text=_bounded(lines),
         summary=f"{len(suggestions)}/{len(changes)}",
-        suggestions=tuple(suggestions),
+        proposals=tuple(suggestions),
         rejections=tuple(rejections),
     )
 
@@ -662,14 +724,19 @@ def _describe_gaps(gaps: _TermGaps) -> str:
     return "; ".join(parts)
 
 
-def _glossary_check(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
-    if index.glossary is None or not index.glossary_records:
-        return ToolOutcome(text="the glossary is empty", summary="0")
+def _glossary_check(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    if workspace.glossary is None or not workspace.glossary_records:
+        return ToolOutcome(text="the glossary is empty; add a glossary table or a translation task", summary="0")
     segments_by_term: dict[tuple[str, str, str], list[Segment]] = {}
-    for segment in index.segments:
-        for entry in index.glossary.match(segment.src):
+    for segment in workspace.book_segments(str(arguments.get("book") or "")):
+        for entry in workspace.glossary.match(segment.src) if segment.src else ():
             if entry.dst:
                 segments_by_term.setdefault((entry.src, entry.dst, entry.info), []).append(segment)
+    if not segments_by_term:
+        return ToolOutcome(
+            text="no glossary term occurs in the original text; books without the original need search on the translation",
+            summary="0",
+        )
     report = [(key, _term_gaps(segments, key[0], key[1])) for key, segments in segments_by_term.items()]
     ranked = sorted(
         ((key, gaps) for key, gaps in report if gaps.missing),
@@ -682,31 +749,137 @@ def _glossary_check(index: BookIndex, arguments: Mapping[str, object]) -> ToolOu
         f"(e.g. {', '.join(gaps.missing[:3])})"
         for (src, dst, info), gaps in ranked[:limit]
     ]
-    tail = f"terms found in the book: {len(report)}, with gaps: {len(ranked)}"
+    tail = f"terms found in the books: {len(report)}, with gaps: {len(ranked)}"
     return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(report)}")
 
 
-def batch_positions(index: BookIndex, arguments: Mapping[str, object]) -> list[int]:
+def batch_positions(workspace: Workspace, arguments: Mapping[str, object]) -> list[int]:
     raw_ids = arguments.get("segment_ids")
     if isinstance(raw_ids, list) and raw_ids:
-        missing = [str(item) for item in raw_ids if str(item) not in index.position]
-        if missing:
-            raise ValueError(f"unknown segment ids: {', '.join(missing[:10])}")
-        positions = sorted({index.position[str(item)] for item in raw_ids})
+        positions = _known_ids(workspace, raw_ids)
     else:
         start_id = str(arguments.get("start_id") or "")
         end_id = str(arguments.get("end_id") or start_id)
-        if start_id not in index.position or end_id not in index.position:
+        if start_id not in workspace.position or end_id not in workspace.position:
             raise ValueError("give segment_ids, or start_id and end_id that exist")
-        start, end = sorted((index.position[start_id], index.position[end_id]))
+        start, end = sorted((workspace.position[start_id], workspace.position[end_id]))
         positions = list(range(start, end + 1))
     if arguments.get("only_flagged"):
-        positions = [position for position in positions if index.segments[position].tags]
+        positions = [position for position in positions if workspace.segments[position].tags]
     if not positions:
         raise ValueError("no segments to review")
     if len(positions) > MAX_BATCH_REVIEW:
         raise ValueError(f"{len(positions)} segments; at most {MAX_BATCH_REVIEW} per call, split the range")
     return positions
+
+
+def _table(workspace: Workspace, arguments: Mapping[str, object]):
+    table_id = str(arguments.get("table", ""))
+    table = workspace.tables.get(table_id)
+    if table is None:
+        raise ValueError(f"unknown table {table_id!r}; tables: {', '.join(workspace.tables) or 'none'}")
+    return table
+
+
+def _table_read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    table = _table(workspace, arguments)
+    query = str(arguments.get("query") or "")
+    numbered = [
+        (number, row)
+        for number, row in enumerate(table.data.rows, start=1)
+        if not query or any(query in cell for cell in row)
+    ]
+    offset = _int(arguments, "offset", 0, low=0, high=max(0, len(numbered)))
+    limit = _int(arguments, "limit", 50, low=1, high=MAX_TABLE_ROWS)
+    page = numbered[offset : offset + limit]
+    lines = [f"columns: {' | '.join(table.data.headers)}"]
+    lines.extend(f"row {number}: {' | '.join(cell.replace(chr(10), ' / ') for cell in row)}" for number, row in page)
+    tail = f"total {len(numbered)}, showing {offset + 1 if page else 0}-{offset + len(page)}"
+    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(numbered)}")
+
+
+def _table_edit(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    table = _table(workspace, arguments)
+    raw_edits = arguments.get("edits")
+    if not isinstance(raw_edits, list) or not raw_edits:
+        raise ValueError("edits must be a non-empty list")
+    if len(raw_edits) > MAX_ROW_EDITS:
+        raise ValueError(f"at most {MAX_ROW_EDITS} changes per call")
+    headers = table.data.headers
+    reason = str(arguments.get("reason", ""))
+    proposals: list[RowProposal] = []
+    lines: list[str] = []
+    for position, raw in enumerate(raw_edits, start=1):
+        if not isinstance(raw, Mapping):
+            lines.append(f"change {position}: not an object")
+            continue
+        action = str(raw.get("action", ""))
+        values = raw.get("values") if isinstance(raw.get("values"), Mapping) else {}
+        unknown = [str(key) for key in values if str(key) not in headers]
+        if unknown:
+            lines.append(f"change {position}: unknown columns {', '.join(unknown)}; columns: {', '.join(headers)}")
+            continue
+        if action == "add":
+            after = tuple(str(values.get(header, "")) for header in headers)
+            if not any(cell.strip() for cell in after):
+                lines.append(f"change {position}: add needs values")
+                continue
+            proposals.append(RowProposal(table=table.id, before=None, after=after, reason=reason))
+            continue
+        number = raw.get("row")
+        if not isinstance(number, int) or not 1 <= number <= len(table.data.rows):
+            lines.append(f"change {position}: row must be a row number from table_read")
+            continue
+        before = table.data.rows[number - 1]
+        if action == "delete":
+            proposals.append(RowProposal(table=table.id, before=before, after=None, reason=reason))
+        elif action == "update":
+            after = tuple(str(values[header]) if header in values else cell for header, cell in zip(headers, before))
+            if after == before:
+                lines.append(f"change {position}: row {number} unchanged")
+                continue
+            proposals.append(RowProposal(table=table.id, before=before, after=after, reason=reason))
+        else:
+            lines.append(f"change {position}: action must be update, add or delete")
+    group = f"{table.label} · {reason[:40]}" if len(proposals) > 1 else ""
+    proposals = [replace(item, group=group) for item in proposals]
+    lines.insert(0, f"proposed {len(proposals)} of {len(raw_edits)} changes" + (" as one group" if group else ""))
+    return ToolOutcome(text=_bounded(lines), summary=f"{len(proposals)}/{len(raw_edits)}", proposals=tuple(proposals))
+
+
+def _epub_book(workspace: Workspace, arguments: Mapping[str, object]):
+    book_id = str(arguments.get("book", ""))
+    info = workspace.books.get(book_id)
+    if info is None or info.kind != "epub" or info.path is None:
+        epubs = [item.id for item in workspace.books.values() if item.kind == "epub"]
+        raise ValueError(f"book must be an EPUB file in the workspace; EPUB books: {', '.join(epubs) or 'none'}")
+    return info
+
+
+def _epub_check(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    info = _epub_book(workspace, arguments)
+    return ToolOutcome(text=_bounded(epub_ops.check(info.path).splitlines()), summary=info.label[:40])
+
+
+def _epub_fix(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    info = _epub_book(workspace, arguments)
+    operation = str(arguments.get("operation", ""))
+    options = {"conversion": str(arguments.get("conversion", ""))} if operation == "chinese_script" else {}
+    count, files = epub_ops.preview(info.path, operation, options)
+    if not count:
+        return ToolOutcome(text=f"{operation} changes nothing in {info.label}", summary="0")
+    text = f"{operation} would make {count} changes in {len(files)} files: {', '.join(files[:10])}"
+    if arguments.get("preview"):
+        return ToolOutcome(text=text, summary=str(count))
+    proposal = OpProposal(
+        book=info.id,
+        operation=operation,
+        options=options,
+        count=count,
+        files=tuple(files),
+        reason=str(arguments.get("reason", "")),
+    )
+    return ToolOutcome(text=f"proposed: {text}", summary=str(count), proposals=(proposal,))
 
 
 _HANDLERS = {
@@ -719,25 +892,33 @@ _HANDLERS = {
     "glossary_check": _glossary_check,
     "propose_edits": _propose_edits,
     "replace_text": _replace_text,
+    "table_read": _table_read,
+    "table_edit": _table_edit,
+    "epub_check": _epub_check,
+    "epub_fix": _epub_fix,
 }
 
 
 def describe_arguments(call: ToolCall) -> str:
-    if call.name == "propose_edits":
+    if call.name in {"propose_edits", "table_edit"}:
         edits = call.arguments.get("edits")
         return str(len(edits)) if isinstance(edits, list) else ""
     if call.name == "replace_text":
         return f"{call.arguments.get('find', '')} → {call.arguments.get('replace', '')}"[:200]
+    if call.name == "update_plan":
+        return ""
     shown = {key: value for key, value in call.arguments.items() if value not in (None, "", [])}
     return json.dumps(shown, ensure_ascii=False)[:200] if shown else ""
 
 
 __all__ = [
-    "BookIndex",
     "MAX_BATCH_REVIEW",
+    "MAX_OPTIONS",
     "MAX_RESULT_CHARS",
-    "Segment",
     "TOOL_SPECS",
+    "OpProposal",
+    "Proposal",
+    "RowProposal",
     "ToolOutcome",
     "batch_positions",
     "describe_arguments",

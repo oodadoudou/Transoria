@@ -1,0 +1,301 @@
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import type { AssistantProposal, ReviewIssue, TextProposal } from "@/bridge";
+import { Button } from "@/components/Button";
+import { CheckIcon, CloseIcon } from "@/components/Icon";
+import { ModalOverlay } from "@/components/ModalOverlay";
+import { format, useMessages } from "@/locales";
+import { Action, BatchCard, ProposalCard, type Resolve } from "./ProposalCard";
+import styles from "./Panels.module.css";
+
+interface ProposalsProps {
+  proposals: AssistantProposal[];
+  busy: boolean;
+  onResolve: Resolve;
+  onLocate?: (item: TextProposal) => void;
+  onClose: () => void;
+}
+
+const ISSUE_ORDER: ReviewIssue[] = ["name", "gender", "pronoun", "omission", "mistranslation", "residue", "other"];
+
+type Entry = { kind: "single"; item: AssistantProposal } | { kind: "batch"; name: string; items: AssistantProposal[] };
+
+interface Section {
+  key: string;
+  title: string;
+  items: AssistantProposal[];
+  entries: Entry[];
+}
+
+interface Unit {
+  key: string;
+  ids: string[];
+}
+
+function sectionKey(item: AssistantProposal, multiBook: boolean): string {
+  if (item.kind !== "text") return `${item.kind}:${item.source}`;
+  const issue = ISSUE_ORDER.includes(item.issue) ? item.issue : "other";
+  return multiBook ? `text:${item.source}:${issue}` : `text:${issue}`;
+}
+
+function rank(key: string): number {
+  const issue = key.split(":").at(-1) as ReviewIssue;
+  return key.startsWith("text:") ? ISSUE_ORDER.indexOf(issue) : key.startsWith("row:") ? 100 : 200;
+}
+
+export function buildSections(
+  proposals: AssistantProposal[],
+  titleOf: (item: AssistantProposal, multiBook: boolean) => string,
+): Section[] {
+  const multiBook = new Set(proposals.filter((item) => item.kind === "text").map((item) => item.source)).size > 1;
+  const sections = new Map<string, Section>();
+  const batches = new Map<string, AssistantProposal[]>();
+  for (const item of proposals) {
+    const key = sectionKey(item, multiBook);
+    let section = sections.get(key);
+    if (!section) {
+      section = { key, title: titleOf(item, multiBook), items: [], entries: [] };
+      sections.set(key, section);
+    }
+    section.items.push(item);
+    const group = item.kind === "op" ? "" : item.group ?? "";
+    if (!group) {
+      section.entries.push({ kind: "single", item });
+      continue;
+    }
+    const batchId = `${key}|${group}`;
+    const members = batches.get(batchId);
+    if (members) {
+      members.push(item);
+    } else {
+      const created = [item];
+      batches.set(batchId, created);
+      section.entries.push({ kind: "batch", name: group, items: created });
+    }
+  }
+  return [...sections.values()].sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key));
+}
+
+function batchKey(name: string, items: AssistantProposal[]): string {
+  return `group:${items[0]?.id ?? ""}:${name}`;
+}
+
+function isTyping(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  return !!element && (element.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(element.tagName));
+}
+
+export function Proposals({ proposals, busy, onResolve, onLocate, onClose }: ProposalsProps) {
+  const messages = useMessages();
+  const m = messages.assistant;
+  const issues = messages.translation.proofreadingPage.aiReviewIssues;
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const sections = useMemo(
+    () =>
+      buildSections(proposals, (item, multiBook) => {
+        if (item.kind === "row") return item.source_label || m.table;
+        if (item.kind === "op") return `${m.epubOps} · ${item.source_label}`;
+        const issue = issues[ISSUE_ORDER.includes(item.issue) ? item.issue : "other"];
+        return multiBook ? `${item.source_label} · ${issue}` : issue;
+      }),
+    [proposals, issues, m.table, m.epubOps],
+  );
+  const status = useMemo(() => new Map(proposals.map((item) => [item.id, item.status])), [proposals]);
+  const pendingCount = proposals.filter((item) => item.status === "pending").length;
+
+  const units = useMemo(() => {
+    const list: Unit[] = [];
+    for (const section of sections) {
+      for (const entry of section.entries) {
+        if (entry.kind === "single") {
+          list.push({ key: entry.item.id, ids: [entry.item.id] });
+          continue;
+        }
+        const key = batchKey(entry.name, entry.items);
+        list.push({ key, ids: entry.items.map((item) => item.id) });
+        if (expanded.has(key)) {
+          for (const item of entry.items) list.push({ key: item.id, ids: [item.id] });
+        }
+      }
+    }
+    return list;
+  }, [sections, expanded]);
+
+  const pendingIn = (keys: Iterable<string>) => {
+    const ids = new Set<string>();
+    for (const key of keys) {
+      for (const id of units.find((unit) => unit.key === key)?.ids ?? []) {
+        if (status.get(id) === "pending") ids.add(id);
+      }
+    }
+    return [...ids];
+  };
+
+  const select = (key: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+    const keys = units.map((unit) => unit.key);
+    if (event.shiftKey && anchor && keys.includes(anchor)) {
+      const [from, to] = [keys.indexOf(anchor), keys.indexOf(key)].sort((a, b) => a - b);
+      setSelected(new Set(keys.slice(from, to + 1)));
+      return;
+    }
+    if (event.metaKey || event.ctrlKey) {
+      setSelected((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    } else {
+      setSelected(new Set([key]));
+    }
+    setAnchor(key);
+  };
+
+  const resolveSelected = (action: "accept" | "reject") => {
+    const ids = pendingIn(selected);
+    if (ids.length === 0 || busy) return;
+    const keys = units.map((unit) => unit.key);
+    const last = Math.max(...[...selected].map((key) => keys.indexOf(key)));
+    const next = units.slice(last + 1).find((unit) => unit.ids.some((id) => status.get(id) === "pending" && !ids.includes(id)));
+    onResolve(action, ids);
+    setSelected(next ? new Set([next.key]) : new Set());
+    setAnchor(next?.key ?? null);
+  };
+
+  const latest = useRef({ units, selected, anchor, resolveSelected, select, onClose });
+  latest.current = { units, selected, anchor, resolveSelected, select, onClose };
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (isTyping(event.target) || event.altKey) return;
+      const { units: list, selected: chosen, anchor: from, resolveSelected: resolveNow, select: pick, onClose: close } = latest.current;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (chosen.size > 0) setSelected(new Set());
+        else close();
+        return;
+      }
+      if (event.key === "1" || event.key === "2") {
+        if (chosen.size === 0) return;
+        event.preventDefault();
+        resolveNow(event.key === "1" ? "accept" : "reject");
+        return;
+      }
+      const step = event.key === "ArrowDown" || event.key === "j" ? 1 : event.key === "ArrowUp" || event.key === "k" ? -1 : 0;
+      if (step === 0 || list.length === 0 || event.metaKey || event.ctrlKey) return;
+      event.preventDefault();
+      const keys = list.map((unit) => unit.key);
+      const cursor = from && keys.includes(from) ? keys.indexOf(from) : step > 0 ? -1 : keys.length;
+      const target = keys[Math.min(keys.length - 1, Math.max(0, cursor + step))];
+      if (event.shiftKey) {
+        const anchorKey = from && keys.includes(from) ? from : target;
+        const [start, end] = [keys.indexOf(anchorKey), keys.indexOf(target)].sort((a, b) => a - b);
+        setSelected(new Set([...chosen, ...keys.slice(start, end + 1)]));
+        setAnchor(target);
+      } else {
+        pick(target, { shiftKey: false, metaKey: false, ctrlKey: false });
+      }
+      listRef.current?.querySelector(`[data-unit="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const pendingSelected = pendingIn(selected).length;
+  const toggle = (key: string) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const onSelectOf = (key: string) => (event: MouseEvent) => select(key, event);
+  const card = (item: AssistantProposal) => (
+    <ProposalCard
+      key={item.id}
+      unitKey={item.id}
+      item={item}
+      selected={selected.has(item.id)}
+      onSelect={onSelectOf(item.id)}
+      busy={busy}
+      onResolve={onResolve}
+      onLocate={onLocate}
+    />
+  );
+
+  return (
+    <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-label={m.proposals} onClick={onClose}>
+      <div className={`${styles.dialog} ${styles.dialogResizable}`} onClick={(event) => event.stopPropagation()}>
+        <div className={styles.dialogHead}>
+          {selected.size > 1 ? (
+            <>
+              <span>{format(m.selected, { n: pendingSelected })}</span>
+              <span className={styles.groupActions}>
+                <Button size="sm" variant="quiet" title={`${m.reject} (2)`} disabled={busy || !pendingSelected} onClick={() => resolveSelected("reject")}>
+                  {m.reject}
+                </Button>
+                <Button size="sm" title={`${m.accept} (1)`} disabled={busy || !pendingSelected} onClick={() => resolveSelected("accept")}>
+                  {m.accept}
+                </Button>
+              </span>
+            </>
+          ) : (
+            <span>
+              {m.proposals} <span className={styles.count}>{pendingCount || ""}</span>
+            </span>
+          )}
+          <button type="button" className={styles.dialogClose} aria-label={m.close} title={m.close} onClick={onClose}>
+            <CloseIcon size={14} />
+          </button>
+        </div>
+        <div className={styles.proposalsList} ref={listRef}>
+          {sections.length === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
+          {sections.map((section) => {
+            const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);
+            return (
+              <section key={section.key} className={styles.group}>
+                <div className={styles.groupHead}>
+                  <span className={styles.groupTitle}>
+                    {section.title} <span className={styles.count}>{section.items.length}</span>
+                  </span>
+                  {pending.length > 1 ? (
+                    <span className={styles.groupActions}>
+                      <Action label={m.rejectAll} disabled={busy} onClick={() => onResolve("reject", pending)}>
+                        <CloseIcon size={14} />
+                      </Action>
+                      <Action label={m.acceptAll} disabled={busy} onClick={() => onResolve("accept", pending)}>
+                        <CheckIcon size={14} />
+                      </Action>
+                    </span>
+                  ) : null}
+                </div>
+                {section.entries.map((entry) => {
+                  if (entry.kind === "single") return card(entry.item);
+                  const key = batchKey(entry.name, entry.items);
+                  return (
+                    <div key={key} className={styles.batch}>
+                      <BatchCard
+                        name={entry.name}
+                        items={entry.items}
+                        unitKey={key}
+                        expanded={expanded.has(key)}
+                        onToggle={() => toggle(key)}
+                        selected={selected.has(key)}
+                        onSelect={onSelectOf(key)}
+                        busy={busy}
+                        onResolve={onResolve}
+                      />
+                      {expanded.has(key) ? entry.items.map(card) : null}
+                    </div>
+                  );
+                })}
+              </section>
+            );
+          })}
+        </div>
+      </div>
+    </ModalOverlay>
+  );
+}

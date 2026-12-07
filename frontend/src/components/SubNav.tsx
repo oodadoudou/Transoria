@@ -192,6 +192,11 @@ export function crumbFor(
         module: messages.glossary.crumb,
         page: messages.pages.glossary[route.page],
       };
+    case "assistant":
+      return {
+        module: messages.rail.assistant,
+        page: messages.pages.assistant[route.page],
+      };
     case "general-tools":
       return {
         module: messages.generalTools.crumb,
