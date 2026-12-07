@@ -17,11 +17,13 @@ from transoria.workflows.assistant.session import (
     TurnResult,
     run_turn,
 )
+from transoria.workflows.assistant.tools import UncertaintyProposal
 from transoria.workflows.assistant.workspace import Workspace
 
 MAX_UNIT_SEGMENTS = 400
 MAX_UNIT_RETRIES = 3
 MAX_RELAYS_PER_UNIT = 4
+MAX_NO_PROGRESS_ROUNDS = 2
 DEFAULT_BACKOFF_SECONDS = 1.5
 MAX_BACKOFF_SECONDS = 15.0
 
@@ -101,6 +103,18 @@ class CoverageLedger:
                 if book_id:
                     bucket.setdefault(book_id, set()).add(seg_id)
 
+    def clear_book(self, book_id: str) -> None:
+        self.scanned_books.discard(book_id)
+        self.read_by_book.pop(book_id, None)
+        for books in self.reviewed_by_check.values():
+            books.pop(book_id, None)
+
+    def reviewed_for(self, check: str, book_id: str) -> set[str]:
+        return set(self.reviewed_by_check.get(check or "proofread", {}).get(book_id, ()))
+
+    def read_for(self, book_id: str) -> set[str]:
+        return set(self.read_by_book.get(book_id, ()))
+
     def to_dict(self) -> dict[str, object]:
         return {
             "scanned_books": sorted(self.scanned_books),
@@ -164,6 +178,7 @@ class WorkUnit:
     error: str = ""
     proposals: int = 0
     uncertainties: int = 0
+    uncovered_ranges: list[dict[str, object]] = field(default_factory=list)
 
     def label(self) -> str:
         prefix = f"{self.work} · " if self.work else ""
@@ -186,6 +201,7 @@ class WorkUnit:
             "error": self.error,
             "proposals": self.proposals,
             "uncertainties": self.uncertainties,
+            "uncovered_ranges": [dict(r) for r in self.uncovered_ranges],
         }
 
     @classmethod
@@ -206,6 +222,7 @@ class WorkUnit:
             error=str(data.get("error", "")),
             proposals=int(data.get("proposals") or 0),
             uncertainties=int(data.get("uncertainties") or 0),
+            uncovered_ranges=[dict(r) for r in data.get("uncovered_ranges") or [] if isinstance(r, Mapping)],
         )
 
 
@@ -220,6 +237,8 @@ class JobState:
     rounds: int = 0
     max_steps_per_round: int = MAX_STEPS_PER_TURN
     pinned_hashes: dict[str, str] = field(default_factory=dict)
+    changed_sources: list[str] = field(default_factory=list)
+    alignment_recorded_books: list[str] = field(default_factory=list)
     units: list[WorkUnit] = field(default_factory=list)
     coverage: CoverageLedger = field(default_factory=CoverageLedger)
     budget_tokens: int = 0
@@ -241,9 +260,26 @@ class JobState:
         steps: list[dict[str, str]] = []
         for unit in self.units[:30]:
             mapped = "done" if unit.status in {"done", "uncertain"} else ("doing" if unit.status == "running" else "pending")
-            suffix = "（失败）" if unit.status == "failed" else ""
+            suffix = "（未审完）" if unit.status == "failed" else ""
             steps.append({"text": f"{unit.label()}{suffix}", "status": mapped})
         return steps
+
+    def invalidate_book(self, book_id: str, new_hash: str) -> None:
+        """Resets only the affected book's units and coverage when its file version changes."""
+
+        self.coverage.clear_book(book_id)
+        if new_hash:
+            self.pinned_hashes[book_id] = new_hash
+        self.alignment_recorded_books = [bid for bid in self.alignment_recorded_books if bid != book_id]
+        for unit in self.units:
+            if unit.book_id == book_id:
+                unit.status = "pending"
+                unit.attempts = 0
+                unit.relays = 0
+                unit.error = ""
+                unit.uncovered_ranges = []
+        self.changed_sources = [sid for sid in self.changed_sources if sid != book_id]
+        self.updated_at = _now()
 
     def recover_after_restart(self) -> bool:
         """Converts an interrupted in-flight job into a cleanly resumable paused checkpoint."""
@@ -273,6 +309,7 @@ class JobState:
             "recovery_hint": self.recovery_hint,
             "rounds": self.rounds,
             "counts": counts,
+            "changed_sources": list(self.changed_sources),
             "current_unit": active.to_dict() if active else None,
             "units": [unit.to_dict() for unit in self.units],
             "coverage": self.coverage.summary(workspace),
@@ -293,6 +330,8 @@ class JobState:
             "rounds": self.rounds,
             "max_steps_per_round": self.max_steps_per_round,
             "pinned_hashes": dict(self.pinned_hashes),
+            "changed_sources": list(self.changed_sources),
+            "alignment_recorded_books": list(self.alignment_recorded_books),
             "units": [unit.to_dict() for unit in self.units],
             "coverage": self.coverage.to_dict(),
             "budget_tokens": self.budget_tokens,
@@ -314,6 +353,8 @@ class JobState:
             rounds=int(data.get("rounds") or 0),
             max_steps_per_round=int(data.get("max_steps_per_round") or MAX_STEPS_PER_TURN),
             pinned_hashes={str(k): str(v) for k, v in raw_hashes.items()},
+            changed_sources=[str(item) for item in data.get("changed_sources") or []],
+            alignment_recorded_books=[str(item) for item in data.get("alignment_recorded_books") or []],
             units=[WorkUnit.from_dict(item) for item in data.get("units") or [] if isinstance(item, Mapping)],
             coverage=CoverageLedger.from_dict(data.get("coverage") if isinstance(data.get("coverage"), Mapping) else None),
             budget_tokens=int(data.get("budget_tokens") or 0),
@@ -393,11 +434,108 @@ def _is_transient_error(exc: LlmRequestError) -> bool:
     return bool(_TRANSIENT_ERROR_RE.search(haystack))
 
 
+def _unit_segment_ids(unit: WorkUnit, workspace: Workspace) -> list[str]:
+    start_pos = workspace.position.get(unit.start_id)
+    end_pos = workspace.position.get(unit.end_id)
+    if start_pos is None or end_pos is None:
+        return []
+    lo, hi = sorted((start_pos, end_pos))
+    return [workspace.segments[pos].segment_id for pos in range(lo, hi + 1)]
+
+
+def _contiguous_ranges(segment_ids: Sequence[str], workspace: Workspace) -> list[dict[str, object]]:
+    """Groups ordered segment ids into compact contiguous ranges for relay prompts and gap reporting."""
+
+    positions = sorted(workspace.position[sid] for sid in segment_ids if sid in workspace.position)
+    if not positions:
+        return []
+    ranges: list[dict[str, object]] = []
+    run_start = run_prev = positions[0]
+    for pos in positions[1:]:
+        if pos == run_prev + 1 and workspace.segments[pos].chapter == workspace.segments[run_start].chapter:
+            run_prev = pos
+        else:
+            ranges.append(
+                {
+                    "start_id": workspace.segments[run_start].segment_id,
+                    "end_id": workspace.segments[run_prev].segment_id,
+                    "count": run_prev - run_start + 1,
+                }
+            )
+            run_start = run_prev = pos
+    ranges.append(
+        {
+            "start_id": workspace.segments[run_start].segment_id,
+            "end_id": workspace.segments[run_prev].segment_id,
+            "count": run_prev - run_start + 1,
+        }
+    )
+    return ranges
+
+
+def _format_ranges(ranges: Sequence[Mapping[str, object]]) -> str:
+    parts = []
+    for item in ranges[:8]:
+        start_id = str(item.get("start_id", ""))
+        end_id = str(item.get("end_id", ""))
+        count = int(item.get("count") or 0)
+        parts.append(f"{start_id}..{end_id}（{count}段）" if start_id != end_id else f"{start_id}（1段）")
+    if len(ranges) > 8:
+        parts.append(f"等共 {len(ranges)} 段区间")
+    return "、".join(parts)
+
+
+def _applicable_term_decisions(
+    term_decisions: Sequence[Mapping[str, object]], work: str
+) -> list[Mapping[str, object]]:
+    """Only injects global decisions or decisions bound to the current work."""
+
+    work_key = work.strip().casefold()
+    out: list[Mapping[str, object]] = []
+    for item in term_decisions:
+        scope = str(item.get("scope") or "work")
+        if scope == "global":
+            out.append(item)
+            continue
+        item_work = str(item.get("work") or "").strip().casefold()
+        if item_work and work_key and item_work == work_key:
+            out.append(item)
+    return out
+
+
+def _unreliable_alignment_proposals(workspace: Workspace, book_id: str) -> list[UncertaintyProposal]:
+    """Builds complete, untruncated alignment-gap uncertainties for ``book_id`` (grouping contiguous runs)."""
+
+    bad = [seg for seg in workspace.book_segments(book_id) if not seg.alignment_reliable]
+    if not bad:
+        return []
+    spans = _contiguous_ranges([seg.segment_id for seg in bad], workspace)
+    out: list[UncertaintyProposal] = []
+    for span in spans:
+        start_id = str(span["start_id"])
+        end_id = str(span["end_id"])
+        count = int(span["count"])
+        if count == 1:
+            question = "双语对照段落无法可靠匹配，需要人工确认原文对应关系"
+        else:
+            question = f"双语对照区间 {start_id} 到 {end_id}（共 {count} 段）无法可靠匹配，需要人工确认对应关系"
+        out.append(
+            UncertaintyProposal(
+                segment_id=start_id,
+                question=question,
+                reason="目标版与双语对照版存在章节切分或拆合段差异，自动对齐置信度不足",
+                missing_evidence=f"未对齐范围：{start_id}..{end_id}（{count} 段）",
+            )
+        )
+    return out
+
+
 def _unit_prompt(
     job: JobState,
     unit: WorkUnit,
     workspace: Workspace,
     term_decisions: Sequence[Mapping[str, object]],
+    remaining_ranges: Sequence[Mapping[str, object]],
     *,
     relay_note: str = "",
 ) -> str:
@@ -405,30 +543,56 @@ def _unit_prompt(
     pair_line = ""
     if info and info.pair_with and info.pair_with in workspace.books:
         ref = workspace.books[info.pair_with]
-        pair_line = f"参考对照：book {ref.id}（{ref.label}，只读对照，修改一律提交到目标 book {unit.book_id}）"
+        pair_line = f"参考对照：book {ref.id}（{ref.label}，只读对照，严禁对其提交修改；所有修改一律提交到目标 book {unit.book_id}）"
     counts = job.counts()
+    remaining_count = sum(int(item.get("count") or 0) for item in remaining_ranges)
+    remaining_text = _format_ranges(remaining_ranges) or f"{unit.start_id}..{unit.end_id}（{unit.segment_count}段）"
     lines = [
         f"[整书任务检查点 · 第 {job.rounds + 1} 轮 | 单元 {unit.id}（已完成 {counts['done']}/{counts['total']}）]",
         f"用户要求：{job.goal}",
         f"本次专项：{job.focus}",
-        f"当前修改目标：book {unit.book_id}（{unit.target_label}），范围 {unit.start_id} 到 {unit.end_id}（第 {unit.chapter} 章，共 {unit.segment_count} 段）。",
+        f"当前修改目标：book {unit.book_id}（{unit.target_label}），第 {unit.chapter} 章。",
+        f"待审剩余区间（共 {remaining_count} 段）：{remaining_text}",
     ]
     if pair_line:
         lines.append(pair_line)
-    if term_decisions:
+    scoped_decisions = _applicable_term_decisions(term_decisions, unit.work)
+    if scoped_decisions:
         terms = "；".join(
             f"{d.get('src', '')}→{d.get('dst', '')}" + (f"({d.get('note')})" if d.get("note") else "")
-            for d in term_decisions[:20]
+            for d in scoped_decisions[:30]
         )
-        lines.append(f"已确认本书术语决议：{terms}")
+        lines.append(f"已确认适用术语决议：{terms}")
     if relay_note:
         lines.append(relay_note)
     lines.append(
-        "请只处理当前范围内的段落：先读取或批审该范围，确认错误后用 propose_edits/replace_text 提交到目标书；"
+        "请只处理上述待审剩余区间：使用 batch_review 或 read 实际检查未覆盖段落，确认错误后用 propose_edits/replace_text 提交到目标书；"
         "遇到双语对齐不可靠或证据不足的条目，调用 record_uncertainty 记录存疑后继续，不要因为单个疑点停住整个任务；"
-        "处理完当前范围后用简短一句话汇报本单元结果即可。"
+        "必须通过工具实际审校完上述剩余段落，未实际检查的段落不会计为完成。"
     )
     return "\n".join(lines)
+
+
+def _sync_single_model_coverage(job: JobState, unit: WorkUnit, unit_ids: Sequence[str], has_reviewer: bool) -> None:
+    """When no dedicated review model exists, only segments actually read inside this unit count as reviewed."""
+
+    if has_reviewer:
+        return
+    read_set = job.coverage.read_for(unit.book_id)
+    verified = [sid for sid in unit_ids if sid in read_set]
+    if verified:
+        job.coverage.record("review", verified, unit.check)
+
+
+def _uncovered_ids(job: JobState, unit: WorkUnit, unit_ids: Sequence[str]) -> list[str]:
+    reviewed = job.coverage.reviewed_for(unit.check, unit.book_id)
+    return [sid for sid in unit_ids if sid not in reviewed]
+
+
+def _check_budget(job: JobState, get_tokens_used: Callable[[], int] | None) -> bool:
+    if get_tokens_used is not None:
+        job.tokens_used = get_tokens_used()
+    return job.budget_tokens > 0 and job.tokens_used >= job.budget_tokens
 
 
 async def run_job(
@@ -441,31 +605,42 @@ async def run_job(
     pending_counts: Callable[[], tuple[int, int]] | None = None,
     backoff_base: float = DEFAULT_BACKOFF_SECONDS,
 ) -> JobState:
-    """Executes pending work units with auto-relay across step limits, bounded retry, and checkpointing."""
+    """Executes pending work units with strict coverage verification, bounded auto-relay, retry, and checkpointing."""
+
+    # Verify pinned target file versions before resuming/starting.
+    changed_books: list[str] = []
+    for book_id, pinned_hash in job.pinned_hashes.items():
+        info = context.workspace.books.get(book_id)
+        if info and info.content_hash and pinned_hash and info.content_hash != pinned_hash:
+            changed_books.append(book_id)
+    if changed_books:
+        job.status = "paused"
+        job.pause_reason = "target_changed"
+        job.changed_sources = changed_books
+        job.recovery_hint = "目标文件内容已发生变化，请确认版本变更后重新核验受影响的章节与建议。"
+        job.updated_at = _now()
+        persist_job(job)
+        return job
 
     job.status = "running"
     job.pause_reason = ""
     job.recovery_hint = ""
+    job.changed_sources = []
     persist_job(job)
     context.emit("plan", {"steps": job.plan_steps()})
 
-    # Flag any unreliable bilingual alignments upfront as structured uncertainties (only once on round 0).
-    if job.rounds == 0 and context.save_uncertainties is not None:
-        from transoria.workflows.assistant.tools import UncertaintyProposal
+    # Record ALL unreliable bilingual alignment spans for every target book not yet checked (no 50-item truncation).
+    if context.save_uncertainties is not None:
+        for info in context.workspace.target_books():
+            if info.id in job.alignment_recorded_books:
+                continue
+            unreliable = _unreliable_alignment_proposals(context.workspace, info.id)
+            if unreliable:
+                context.save_uncertainties(unreliable)
+            job.alignment_recorded_books.append(info.id)
+        persist_job(job)
 
-        unreliable = [
-            UncertaintyProposal(
-                segment_id=seg.segment_id,
-                question="双语对照段落无法可靠匹配，需要人工确认原文对应关系",
-                reason="目标版与双语对照版存在章节切分或拆合段差异，自动对齐置信度不足",
-                missing_evidence="未能定位可靠的双语对照原文段落",
-            )
-            for info in workspace_targets(context.workspace)
-            for seg in context.workspace.book_segments(info.id)
-            if not seg.alignment_reliable
-        ]
-        if unreliable:
-            context.save_uncertainties(unreliable[:50])
+    has_reviewer = context.reviewer is not None
 
     while True:
         if context.should_stop():
@@ -480,9 +655,7 @@ async def run_job(
             context.emit("plan", {"steps": job.plan_steps()})
             return job
 
-        if get_tokens_used is not None:
-            job.tokens_used = get_tokens_used()
-        if job.budget_tokens > 0 and job.tokens_used >= job.budget_tokens:
+        if _check_budget(job, get_tokens_used):
             job.status = "paused"
             job.pause_reason = "budget_exceeded"
             job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可从未完成区间继续。"
@@ -494,8 +667,10 @@ async def run_job(
         if unit is None:
             break
 
+        unit_ids = _unit_segment_ids(unit, context.workspace)
         unit.status = "running"
         unit.error = ""
+        unit.uncovered_ranges = []
         job.updated_at = _now()
         persist_job(job)
         counts = job.counts()
@@ -511,7 +686,6 @@ async def run_job(
             },
         )
 
-        # Wrap callbacks so coverage and unit counters update deterministically.
         def on_coverage(kind: str, ids: Sequence[str], check: str) -> None:
             job.coverage.record(kind, ids, check)
             if context.on_coverage is not None:
@@ -546,6 +720,8 @@ async def run_job(
 
         relay_note = ""
         unit_finished = False
+        consecutive_no_progress = 0
+
         while not unit_finished:
             if context.should_stop():
                 unit.status = "pending"
@@ -556,8 +732,41 @@ async def run_job(
                 persist_job(job)
                 return job
 
+            if _check_budget(job, get_tokens_used):
+                unit.status = "pending"
+                job.status = "paused"
+                job.pause_reason = "budget_exceeded"
+                job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可从未完成区间继续。"
+                job.updated_at = _now()
+                persist_job(job)
+                return job
+
+            _sync_single_model_coverage(job, unit, unit_ids, has_reviewer)
+            missing_before = _uncovered_ids(job, unit, unit_ids)
+            if not missing_before:
+                unit.uncovered_ranges = []
+                unit.status = "uncertain" if (unit.uncertainties > 0 and unit.proposals == 0) else "done"
+                job.updated_at = _now()
+                persist_job(job)
+                context.emit("plan", {"steps": job.plan_steps()})
+                unit_finished = True
+                break
+
+            remaining_ranges = _contiguous_ranges(missing_before, context.workspace)
+            reviewed_before = len(unit_ids) - len(missing_before)
+            read_before = len(job.coverage.read_for(unit.book_id) & set(unit_ids))
+            props_before = unit.proposals
+            uncs_before = unit.uncertainties
+
             round_messages: list[ChatMessage] = []
-            prompt = _unit_prompt(job, unit, context.workspace, term_decisions, relay_note=relay_note)
+            prompt = _unit_prompt(
+                job,
+                unit,
+                context.workspace,
+                term_decisions,
+                remaining_ranges,
+                relay_note=relay_note,
+            )
             try:
                 result: TurnResult = await run_turn(
                     unit_context,
@@ -583,6 +792,7 @@ async def run_job(
                     delay = min(backoff_base * (2 ** (unit.attempts - 1)), MAX_BACKOFF_SECONDS)
                     await _interruptible_sleep(delay, context.should_stop)
                     continue
+                unit.uncovered_ranges = remaining_ranges
                 unit.status = "failed"
                 unit.error = str(exc)[:300]
                 job.updated_at = _now()
@@ -600,33 +810,50 @@ async def run_job(
                 persist_job(job)
                 return job
 
-            if result.hit_step_limit:
-                unit.relays += 1
+            _sync_single_model_coverage(job, unit, unit_ids, has_reviewer)
+            missing_after = _uncovered_ids(job, unit, unit_ids)
+            reviewed_after = len(unit_ids) - len(missing_after)
+            read_after = len(job.coverage.read_for(unit.book_id) & set(unit_ids))
+            net_delta = (
+                (reviewed_after - reviewed_before)
+                + (read_after - read_before)
+                + (unit.proposals - props_before)
+                + (unit.uncertainties - uncs_before)
+            )
+            if net_delta <= 0:
+                consecutive_no_progress += 1
+            else:
+                consecutive_no_progress = 0
+
+            if not missing_after:
+                unit.uncovered_ranges = []
+                unit.status = "uncertain" if (unit.uncertainties > 0 and unit.proposals == 0) else "done"
                 job.updated_at = _now()
                 persist_job(job)
-                if unit.relays >= MAX_RELAYS_PER_UNIT and result.progress == 0:
-                    unit.status = "failed"
-                    unit.error = "达到自动接棒上限且无新增进展"
-                    persist_job(job)
-                    unit_finished = True
-                else:
-                    relay_note = f"上一轮达到步数上限，后端已自动接棒（本单元第 {unit.relays + 1} 轮），请继续完成剩余未查部分并结束本单元。"
-                continue
-
-            if result.stalled:
-                unit.status = "failed"
-                unit.error = "检测到连续重复或无进展，已跳过本单元继续后续章节"
-                persist_job(job)
+                context.emit("plan", {"steps": job.plan_steps()})
                 unit_finished = True
                 continue
 
-            # Unit completed cleanly; record semantic review coverage for its segment range when tools touched it.
-            _record_unit_coverage(job, unit, context.workspace)
-            unit.status = "uncertain" if (unit.uncertainties > 0 and unit.proposals == 0) else "done"
+            # Segments remain uncovered: auto-relay with exact missing ranges, bounded by no-progress and relay caps.
+            unit.relays += 1
+            next_ranges = _contiguous_ranges(missing_after, context.workspace)
+            unit.uncovered_ranges = next_ranges
             job.updated_at = _now()
             persist_job(job)
-            context.emit("plan", {"steps": job.plan_steps()})
-            unit_finished = True
+
+            if result.stalled or consecutive_no_progress >= MAX_NO_PROGRESS_ROUNDS or unit.relays >= MAX_RELAYS_PER_UNIT:
+                unit.status = "failed"
+                unit.error = f"仍有 {len(missing_after)} 段未完成审校（{_format_ranges(next_ranges)}）"
+                job.updated_at = _now()
+                persist_job(job)
+                context.emit("plan", {"steps": job.plan_steps()})
+                unit_finished = True
+                continue
+
+            if result.hit_step_limit:
+                relay_note = f"上一轮达到步数上限，后端已自动接棒（第 {unit.relays + 1} 轮），请继续处理上方列出的待审剩余区间。"
+            else:
+                relay_note = f"本单元尚有 {len(missing_after)} 段未通过工具实际审校，请针对上方待审剩余区间调用工具完成核查。"
 
     counts = job.counts()
     job.status = "partial" if counts["failed"] > 0 else "completed"
@@ -635,7 +862,14 @@ async def run_job(
     context.emit("plan", {"steps": job.plan_steps()})
     pending_prop, open_unc = pending_counts() if pending_counts is not None else (0, 0)
     failed_ranges = [
-        {"unit_id": u.id, "label": u.label(), "start_id": u.start_id, "end_id": u.end_id, "error": u.error}
+        {
+            "unit_id": u.id,
+            "label": u.label(),
+            "start_id": u.start_id,
+            "end_id": u.end_id,
+            "error": u.error,
+            "uncovered_ranges": [dict(r) for r in u.uncovered_ranges],
+        }
         for u in job.units
         if u.status == "failed"
     ]
@@ -657,20 +891,6 @@ async def run_job(
     return job
 
 
-def workspace_targets(workspace: Workspace):
-    return workspace.target_books()
-
-
-def _record_unit_coverage(job: JobState, unit: WorkUnit, workspace: Workspace) -> None:
-    start_pos = workspace.position.get(unit.start_id)
-    end_pos = workspace.position.get(unit.end_id)
-    if start_pos is None or end_pos is None:
-        return
-    lo, hi = sorted((start_pos, end_pos))
-    ids = [workspace.segments[pos].segment_id for pos in range(lo, hi + 1)]
-    job.coverage.record("review", ids, unit.check)
-
-
 async def _interruptible_sleep(seconds: float, should_stop: Callable[[], bool]) -> None:
     remaining = max(0.0, seconds)
     while remaining > 0 and not should_stop():
@@ -682,6 +902,7 @@ async def _interruptible_sleep(seconds: float, should_stop: Callable[[], bool]) 
 __all__ = [
     "CoverageLedger",
     "JobState",
+    "MAX_NO_PROGRESS_ROUNDS",
     "MAX_RELAYS_PER_UNIT",
     "MAX_UNIT_RETRIES",
     "MAX_UNIT_SEGMENTS",

@@ -19,7 +19,7 @@ import { BackupDialog, ChangesDialog, ContextDialog, compactNumber } from "./Dia
 import { localId } from "./ProposalCard";
 import { Proposals } from "./Proposals";
 import { Sessions } from "./Sessions";
-import { Sources } from "./Sources";
+import { Sources, parsePathsInput } from "./Sources";
 import { TextModal } from "./TextModal";
 import { errorText, useAssistantSession } from "./useAssistantSession";
 import styles from "./AssistantPage.module.css";
@@ -200,7 +200,7 @@ export function AssistantPage() {
   const resolveUncertainty = async (
     uid: string,
     action: "keep" | "edit" | "decide_term",
-    extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string },
+    extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global" },
   ) => {
     const id = session.sessionId;
     if (!id) return;
@@ -223,24 +223,54 @@ export function AssistantPage() {
     setDialog("proposals");
   };
 
+  const addDroppedPaths = useCallback(
+    async (paths: string[]) => {
+      if (session.running || paths.length === 0) return;
+      try {
+        const result = await assistantBridge.resolveSources({ paths, existing: session.sources });
+        if (result.errors.length > 0) setNotice(result.errors.join("\n"));
+        if (result.sources.length > 0) {
+          await session.changeSources(result.sources);
+          if (!session.sessionId && result.ambiguous_works) {
+            session.setAmbiguousWorks(result.ambiguous_works);
+          }
+        }
+      } catch (err) {
+        setNotice(errorText(err));
+      }
+    },
+    [session],
+  );
+
+  useEffect(() => {
+    const onNativeDrop = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (Array.isArray(detail)) {
+        const paths = detail.filter((item): item is string => typeof item === "string" && item.length > 0);
+        if (paths.length > 0) void addDroppedPaths(paths);
+      }
+    };
+    window.addEventListener("transoria-files-dropped", onNativeDrop);
+    return () => window.removeEventListener("transoria-files-dropped", onNativeDrop);
+  }, [addDroppedPaths]);
+
   const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragging(false);
     if (session.running) return;
     const files = [...event.dataTransfer.files];
-    const paths = files
-      .map((file) => (file as File & { path?: string }).path)
-      .filter((path): path is string => typeof path === "string" && path.length > 0);
-    if (paths.length === 0) return;
-    try {
-      const result = await assistantBridge.resolveSources({ paths });
-      if (result.errors.length > 0) setNotice(result.errors.join("\n"));
-      if (result.sources.length > 0) {
-        await session.changeSources([...session.sources, ...result.sources]);
-      }
-    } catch (err) {
-      setNotice(errorText(err));
-    }
+    const fromFiles = files
+      .map((file) => {
+        const extended = file as File & { path?: string; pywebviewFullPath?: string };
+        return extended.pywebviewFullPath || extended.path || "";
+      })
+      .filter((path) => path.length > 0);
+    const fromText =
+      fromFiles.length > 0
+        ? []
+        : parsePathsInput(event.dataTransfer.getData("text/uri-list") || event.dataTransfer.getData("text/plain") || "");
+    const paths = fromFiles.length > 0 ? fromFiles : fromText;
+    if (paths.length > 0) await addDroppedPaths(paths);
   };
 
   const hasNote = (text: string) => instructions.split("\n").some((line) => line.trim() === text.trim());
@@ -343,8 +373,13 @@ export function AssistantPage() {
           sources={session.sources}
           ambiguousWorks={session.ambiguousWorks}
           disabled={session.running}
-          onChange={(next) => void session.changeSources(next)}
-          onRelocate={(sourceId, path) => void session.relocateSource(sourceId, path)}
+          onChange={(next, ambiguous) => {
+            void session.changeSources(next);
+            if (!session.sessionId && ambiguous) session.setAmbiguousWorks(ambiguous);
+          }}
+          onRelocate={(sourceId, path, confirmVersionChange) =>
+            session.relocateSource(sourceId, path, confirmVersionChange)
+          }
           onError={setNotice}
         />
         {job ? (
@@ -371,7 +406,15 @@ export function AssistantPage() {
                   {m.jobPause}
                 </button>
               ) : null}
-              {!session.running && job.status === "paused" && job.counts.pending > 0 ? (
+              {!session.running && job.status === "paused" && job.pause_reason === "target_changed" ? (
+                <button
+                  type="button"
+                  className={styles.jobBtnPrimary}
+                  onClick={() => void session.runJobAction("confirm_version_change")}
+                >
+                  {m.confirmVersionChange}
+                </button>
+              ) : !session.running && job.status === "paused" && job.counts.pending > 0 ? (
                 <button type="button" className={styles.jobBtnPrimary} onClick={() => void session.runJobAction("resume")}>
                   {m.jobResume}
                 </button>

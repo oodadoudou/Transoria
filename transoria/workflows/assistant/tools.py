@@ -440,15 +440,8 @@ def _unknown_id(workspace: Workspace, segment_id: str) -> str:
     return f"unknown segment id {segment_id!r}; ids are <book id>/<chapter>:<index>, book ids: {', '.join(workspace.books) or 'none'}"
 
 
-def _paired_target(workspace: Workspace, book_id: str) -> str:
-    """Returns the target book id when ``book_id`` is a read-only reference paired with a target book."""
-
-    info = workspace.books.get(book_id)
-    if info is None or info.role not in {"bilingual_ref", "source_ref"}:
-        return ""
-    if info.pair_with and info.pair_with in workspace.books and workspace.books[info.pair_with].role == "target":
-        return info.pair_with
-    return next((other.id for other in workspace.books.values() if other.role == "target" and other.pair_with == book_id), "")
+def _readonly_error(workspace: Workspace, book_id: str) -> str:
+    return workspace.readonly_book_reason(book_id)
 
 
 def _overview(workspace: Workspace, _arguments: Mapping[str, object]) -> ToolOutcome:
@@ -665,9 +658,9 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         if segment is None:
             lines.append(f"{segment_id}: unknown segment id")
             continue
-        target_book = _paired_target(workspace, segment.book)
-        if target_book:
-            lines.append(f"{segment_id}: book {segment.book} is reference-only; propose edits on target book {target_book} instead")
+        ro_err = _readonly_error(workspace, segment.book)
+        if ro_err:
+            lines.append(f"{segment_id}: {ro_err}")
             continue
         text, issue, reasons = drafts.get(segment_id, (segment.dst, str(raw.get("issue") or "other"), []))
         try:
@@ -722,18 +715,30 @@ def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> Tool
     if find == substitute and not arguments.get("regex"):
         raise ValueError("find and replace are the same")
     raw_ids = arguments.get("segment_ids")
+    readonly_skipped: list[str] = []
     if isinstance(raw_ids, list) and raw_ids:
-        scope = [workspace.segments[position] for position in _known_ids(workspace, raw_ids)]
+        all_picked = [workspace.segments[position] for position in _known_ids(workspace, raw_ids)]
+        scope = []
+        for segment in all_picked:
+            ro_err = _readonly_error(workspace, segment.book)
+            if ro_err:
+                readonly_skipped.append(f"{segment.segment_id} ({ro_err})")
+            else:
+                scope.append(segment)
+        if not scope and readonly_skipped:
+            raise ValueError(readonly_skipped[0])
     else:
         book_arg = str(arguments.get("book") or "")
         if book_arg:
-            target_book = _paired_target(workspace, book_arg)
-            if target_book:
-                raise ValueError(f"book {book_arg} is reference-only; target book is {target_book}")
+            ro_err = _readonly_error(workspace, book_arg)
+            if ro_err:
+                raise ValueError(ro_err)
             scope = workspace.book_segments(book_arg)
         else:
-            editable = {info.id for info in workspace.target_books()}
+            editable = {info.id for info in workspace.books.values() if info.role == "target"}
             scope = [seg for seg in workspace.segments if seg.book in editable]
+            if not scope and workspace.books:
+                raise ValueError("no editable target book in workspace")
     src_contains = str(arguments.get("src_contains") or "")
     if src_contains:
         scope = [segment for segment in scope if src_contains in segment.src]
@@ -767,6 +772,11 @@ def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> Tool
     failed = Counter(check for rejection in rejections for check in rejection.failed)
     lines = [
         f"proposed {len(suggestions)} of {len(changes)} matching segments as one group",
+        *(
+            [f"skipped read-only reference segments: {len(readonly_skipped)} (e.g. {readonly_skipped[0]})"]
+            if readonly_skipped
+            else []
+        ),
         *(
             [
                 f"rejected by checks: {', '.join(f'{check} {count}' for check, count in failed.most_common())} "
@@ -905,6 +915,10 @@ def batch_positions(workspace: Workspace, arguments: Mapping[str, object]) -> li
         raise ValueError("no segments to review")
     if len(positions) > MAX_BATCH_REVIEW:
         raise ValueError(f"{len(positions)} segments; at most {MAX_BATCH_REVIEW} per call, split the range")
+    for pos in positions:
+        ro_err = _readonly_error(workspace, workspace.segments[pos].book)
+        if ro_err:
+            raise ValueError(ro_err)
     return positions
 
 
@@ -998,6 +1012,9 @@ def _epub_check(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
 
 def _epub_fix(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     info = _epub_book(workspace, arguments)
+    ro_err = _readonly_error(workspace, info.id)
+    if ro_err:
+        raise ValueError(ro_err)
     operation = str(arguments.get("operation", ""))
     options = {"conversion": str(arguments.get("conversion", ""))} if operation == "chinese_script" else {}
     count, files = epub_ops.preview(info.path, operation, options)

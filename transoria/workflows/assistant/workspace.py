@@ -168,5 +168,24 @@ class Workspace:
         explicit = [info for info in self.books.values() if info.role == "target"]
         return explicit if explicit else list(self.books.values())
 
+    def is_editable_book(self, book_id: str) -> bool:
+        info = self.books.get(book_id)
+        return info is not None and info.role == "target"
+
+    def readonly_book_reason(self, book_id: str) -> str:
+        info = self.books.get(book_id)
+        if info is None or info.role == "target":
+            return ""
+        paired = ""
+        if info.pair_with and info.pair_with in self.books and self.books[info.pair_with].role == "target":
+            paired = info.pair_with
+        else:
+            paired = next(
+                (other.id for other in self.books.values() if other.role == "target" and other.pair_with == book_id),
+                "",
+            )
+        hint = f"; propose edits on target book {paired} instead" if paired else ""
+        return f"book {book_id} ({info.label}) has role {info.role!r} and is read-only{hint}"
+
 
 __all__ = ["BookInfo", "ChapterSpan", "Segment", "TableInfo", "Workspace"]

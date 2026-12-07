@@ -313,8 +313,9 @@ class _PywebviewDialogProvider:
     def choose_directories(self, *, initial_path: str | None = None) -> list[str]:
         import webview  # noqa: PLC0415
 
+        dialog_type = getattr(getattr(webview, "FileDialog", None), "FOLDER", webview.FOLDER_DIALOG)
         result = self._w.create_file_dialog(
-            webview.FOLDER_DIALOG,
+            dialog_type,
             directory=initial_path or "",
             allow_multiple=True,
         )
@@ -349,8 +350,9 @@ class _PywebviewDialogProvider:
             file_types = (f"Files ({pattern})", "All files (*.*)")
         else:
             file_types = ()
+        dialog_type = getattr(getattr(webview, "FileDialog", None), "OPEN", webview.OPEN_DIALOG)
         result = self._w.create_file_dialog(
-            webview.OPEN_DIALOG,
+            dialog_type,
             directory=initial_path or "",
             allow_multiple=True,
             file_types=file_types,

@@ -218,25 +218,34 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   );
 
   const relocateSource = useCallback(
-    async (sourceId: string, path: string) => {
+    async (sourceId: string, path: string, confirmVersionChange = false) => {
       if (!sessionId) return null;
-      const result = await run(() => assistantBridge.relocateSource(sessionId, sourceId, path));
-      if (result) {
+      const result = await run(() => assistantBridge.relocateSource(sessionId, sourceId, path, confirmVersionChange));
+      if (result?.relocated) {
         setSources((current) => current.map((item) => (item.id === sourceId ? result.source : item)));
+        await catchUp();
       }
       return result;
     },
-    [sessionId, run],
+    [sessionId, run, catchUp],
   );
 
   const runJobAction = useCallback(
-    async (action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets", extra?: { target_ids?: string[] }) => {
+    async (
+      action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets" | "confirm_version_change",
+      extra?: { target_ids?: string[] },
+    ) => {
       if (!sessionId) return;
       const result = await run(() => assistantBridge.jobAction(sessionId, action, extra));
       if (!result) return;
       if (result.sources) setSources(result.sources);
       if (result.job !== undefined) setJob(result.job);
-      if (action === "resume" || action === "retry_failed" || action === "confirm_targets") {
+      if (
+        action === "resume" ||
+        action === "retry_failed" ||
+        action === "confirm_targets" ||
+        action === "confirm_version_change"
+      ) {
         await catchUp();
         setRunning(true);
       } else {
@@ -298,6 +307,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     setBackup,
     job,
     ambiguousWorks,
+    setAmbiguousWorks,
     uncertaintyCount,
     termDecisions,
     error,

@@ -569,6 +569,7 @@ export interface AssistantJobUnit {
   error: string;
   proposals: number;
   uncertainties: number;
+  uncovered_ranges?: Array<{ start_id: string; end_id: string; count: number }>;
 }
 
 export interface AssistantJobCoverage {
@@ -620,6 +621,8 @@ export interface AssistantTermDecision {
   src: string;
   dst: string;
   note: string;
+  work?: string;
+  scope?: "work" | "global";
   decided_at: string;
 }
 
@@ -814,6 +817,7 @@ export const assistantBridge = {
   },
   resolveSources(request: {
     paths?: string[];
+    existing?: AssistantSource[];
     tasks?: { task_id: string; label: string }[];
     glossary?: boolean;
     glossary_label?: string;
@@ -830,8 +834,21 @@ export const assistantBridge = {
     sessionId: string,
     sourceId: string,
     path: string,
-  ): Promise<{ source: AssistantSource; hash_changed: boolean }> {
-    return call("assistant.relocate_source", { session_id: sessionId, source_id: sourceId, path });
+    confirmVersionChange = false,
+  ): Promise<{
+    source: AssistantSource;
+    relocated: boolean;
+    hash_changed: boolean;
+    needs_confirm: boolean;
+    candidate_path?: string;
+    stale_proposals?: number;
+  }> {
+    return call("assistant.relocate_source", {
+      session_id: sessionId,
+      source_id: sourceId,
+      path,
+      ...(confirmVersionChange ? { confirm_version_change: true } : {}),
+    });
   },
   setBackup(sessionId: string, backup: boolean): Promise<{ backup: boolean }> {
     return call("assistant.set_backup", { session_id: sessionId, backup });
@@ -851,7 +868,7 @@ export const assistantBridge = {
     sessionId: string,
     id: string,
     action: "keep" | "edit" | "decide_term",
-    extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string },
+    extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global" },
   ): Promise<{
     uncertainties: AssistantUncertainty[];
     term_decisions: AssistantTermDecision[];
@@ -862,7 +879,7 @@ export const assistantBridge = {
   },
   jobAction(
     sessionId: string,
-    action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets",
+    action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets" | "confirm_version_change",
     extra?: { target_ids?: string[] },
   ): Promise<{ job: AssistantJobSnapshot | null; sources?: AssistantSource[] }> {
     return call("assistant.job_action", { session_id: sessionId, action, ...(extra ?? {}) });

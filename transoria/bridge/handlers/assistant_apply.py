@@ -298,6 +298,12 @@ class Applier:
     def _accept_group(
         self, source: Mapping[str, object], kind: str, group: Sequence[dict[str, object]], result: ApplyResult
     ) -> list[dict[str, object]]:
+        if kind in {"text", "op"} and source.get("kind") in BOOK_KINDS:
+            role = str(source.get("role") or "target")
+            if role != "target":
+                result.warnings.append(f"{source.get('label') or source.get('id')}: 只读参考文件（{role}），不能写入修改")
+                result.skipped.extend(str(entry["id"]) for entry in group)
+                return []
         if kind == "text":
             edits = {_local(str(entry["segment_id"])): (str(entry["original_dst"]), str(entry["suggested_dst"])) for entry in group}
             stale = self._write_texts(source, edits, result)

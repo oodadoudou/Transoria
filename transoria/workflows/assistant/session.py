@@ -129,6 +129,8 @@ async def run_turn(
         identity=context.identity,
     )
     seen_calls: Counter[tuple[str, str]] = Counter()
+    seen_read_ids: set[str] = set()
+    seen_scanned_books: set[str] = set()
     total_progress = 0
     no_progress_streak = 0
     steps_run = 0
@@ -171,7 +173,7 @@ async def run_turn(
         if not response.tool_calls:
             add(response.assistant_message())
             return TurnResult(progress=total_progress, steps=steps_run)
-        results, step_progress = await _run_calls(context, response.tool_calls, seen_calls)
+        results, step_progress = await _run_calls(context, response.tool_calls, seen_calls, seen_read_ids, seen_scanned_books)
         add(response.assistant_message())
         for result in results:
             add(result)
@@ -299,7 +301,11 @@ def compact_tool_results(messages: Sequence[ChatMessage]) -> tuple[ChatMessage, 
 
 
 async def _run_calls(
-    context: TurnContext, calls: Sequence[ToolCall], seen_calls: Counter[tuple[str, str]]
+    context: TurnContext,
+    calls: Sequence[ToolCall],
+    seen_calls: Counter[tuple[str, str]],
+    seen_read_ids: set[str],
+    seen_scanned_books: set[str],
 ) -> tuple[list[ChatMessage], int]:
     results: list[ChatMessage] = []
     progress = 0
@@ -340,12 +346,16 @@ async def _run_calls(
                 outcome = _without_rejected(outcome, context.save(outcome.proposals))
             if outcome.uncertainties and context.save_uncertainties is not None:
                 context.save_uncertainties(outcome.uncertainties)
+        new_reads = [sid for sid in outcome.read_ids if sid not in seen_read_ids]
+        seen_read_ids.update(new_reads)
+        new_scans = [bid for bid in outcome.scanned_books if bid not in seen_scanned_books]
+        seen_scanned_books.update(new_scans)
         if context.on_coverage is not None:
             if outcome.scanned_books:
                 context.on_coverage("scan", outcome.scanned_books, context.check_name)
             if outcome.read_ids:
                 context.on_coverage("read", outcome.read_ids, context.check_name)
-        if outcome.ok and (outcome.proposals or outcome.uncertainties or outcome.read_ids or outcome.scanned_books or call.name == "batch_review"):
+        if outcome.ok and (outcome.proposals or outcome.uncertainties or new_reads or new_scans or call.name == "batch_review"):
             progress += 1
         context.emit(
             "tool",

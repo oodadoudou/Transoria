@@ -206,6 +206,16 @@ def suggest_workspace_roles(sources: Sequence[Mapping[str, object]]) -> tuple[li
 
     ambiguous: list[dict[str, object]] = []
     for (_work_key, _vol_key), group in by_work_vol.items():
+        # If an unconfirmed bilingual book was previously promoted to target when alone, demote it back once a Chinese target arrives.
+        has_non_bilingual_target = any(
+            item.get("role") == "target" and not item.get("bilingual") and item.get("kind") in {"epub", "txt"}
+            for item in group
+        )
+        if has_non_bilingual_target:
+            for item in group:
+                if item.get("bilingual") and not item.get("role_confirmed") and item.get("role") == "target":
+                    item["role"] = "bilingual_ref"
+
         targets = [item for item in group if item.get("role") == "target"]
         bilinguals = [item for item in group if item.get("role") == "bilingual_ref"]
         sources_ref = [item for item in group if item.get("role") == "source_ref"]

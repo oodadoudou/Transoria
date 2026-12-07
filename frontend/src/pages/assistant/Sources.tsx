@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BridgeError,
   assistantBridge,
   dialogsBridge,
   proofreadingBridge,
@@ -11,6 +12,7 @@ import {
 import { ChevronDownIcon, CloseIcon, PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { useMessages } from "@/locales";
+import { TextModal } from "./TextModal";
 import { errorText } from "./useAssistantSession";
 import styles from "./AssistantPage.module.css";
 
@@ -18,16 +20,33 @@ interface SourcesProps {
   sources: AssistantSource[];
   ambiguousWorks: AmbiguousWork[];
   disabled: boolean;
-  onChange: (sources: AssistantSource[]) => void;
-  onRelocate?: (sourceId: string, path: string) => void;
+  onChange: (sources: AssistantSource[], ambiguous?: AmbiguousWork[]) => void;
+  onRelocate?: (sourceId: string, path: string, confirmVersionChange?: boolean) => Promise<{ needs_confirm?: boolean; relocated?: boolean } | null>;
   onError: (message: string) => void;
 }
 
 const BOOK_ROLES: AssistantSourceRole[] = ["target", "bilingual_ref", "source_ref", "reference"];
 
-function sameSource(a: AssistantSource, b: AssistantSource): boolean {
-  if (a.content_hash && b.content_hash && a.kind === b.kind && a.content_hash === b.content_hash) return true;
-  return a.kind === b.kind && a.path === b.path && a.task_id === b.task_id;
+export function parsePathsInput(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"))
+    .map((line) => {
+      let cleaned = line;
+      if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
+        cleaned = cleaned.slice(1, -1);
+      }
+      if (cleaned.startsWith("file://")) {
+        try {
+          cleaned = decodeURIComponent(cleaned.replace(/^file:\/\//, ""));
+        } catch {
+          cleaned = cleaned.replace(/^file:\/\//, "");
+        }
+      }
+      return cleaned.trim();
+    })
+    .filter(Boolean);
 }
 
 interface WorkGroup {
@@ -60,6 +79,7 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
   const [menu, setMenu] = useState(false);
   const [openWork, setOpenWork] = useState<string | null>(null);
   const [tasks, setTasks] = useState<TaskHeader[] | null>(null);
+  const [pathModal, setPathModal] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const workBarRef = useRef<HTMLDivElement>(null);
 
@@ -88,14 +108,16 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
 
   const add = async (request: Parameters<typeof assistantBridge.resolveSources>[0]) => {
     try {
-      const result = await assistantBridge.resolveSources(request);
+      const result = await assistantBridge.resolveSources({ ...request, existing: sources });
       if (result.errors.length > 0) onError(result.errors.join("\n"));
-      const fresh = result.sources.filter((item) => !sources.some((known) => sameSource(known, item)));
-      if (fresh.length > 0) onChange([...sources, ...fresh]);
+      if (result.sources.length > 0) onChange(result.sources, result.ambiguous_works);
     } catch (err) {
       onError(errorText(err));
     }
   };
+
+  const isNativeUnavailable = (err: unknown) =>
+    BridgeError.isBridgeError(err) && err.code === "bridge.io_error" && err.message.includes("Native desktop API");
 
   const pickFiles = async () => {
     setMenu(false);
@@ -103,7 +125,8 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
       const result = await dialogsBridge.chooseAssistantFiles();
       if (result.paths.length > 0) await add({ paths: result.paths });
     } catch (err) {
-      onError(errorText(err));
+      if (isNativeUnavailable(err)) setPathModal(true);
+      else onError(errorText(err));
     }
   };
 
@@ -113,7 +136,8 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
       const result = await dialogsBridge.chooseAssistantFolders();
       if (result.paths.length > 0) await add({ paths: result.paths });
     } catch (err) {
-      onError(errorText(err));
+      if (isNativeUnavailable(err)) setPathModal(true);
+      else onError(errorText(err));
     }
   };
 
@@ -134,7 +158,11 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
     if (!item.id || !onRelocate) return;
     try {
       const result = await dialogsBridge.chooseAssistantFile();
-      if (result.path) onRelocate(item.id, result.path);
+      if (!result.path) return;
+      const first = await onRelocate(item.id, result.path, false);
+      if (first?.needs_confirm && window.confirm(m.relocateVersionConfirm)) {
+        await onRelocate(item.id, result.path, true);
+      }
     } catch (err) {
       onError(errorText(err));
     }
@@ -275,6 +303,17 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
             <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void pickFolders()}>
               <span className={styles.menuLabel}>{m.addFolder}</span>
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.menuItem}
+              onClick={() => {
+                setMenu(false);
+                setPathModal(true);
+              }}
+            >
+              <span className={styles.menuLabel}>{m.addPaths}</span>
+            </button>
             <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void openTasks()}>
               <span className={styles.menuLabel}>{m.addTask}</span>
             </button>
@@ -306,6 +345,18 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
             else void add({ tasks: [{ task_id: id, label: id }] });
           }}
           onClose={() => setTasks(null)}
+        />
+      ) : null}
+      {pathModal ? (
+        <TextModal
+          title={m.addPaths}
+          initial=""
+          onCancel={() => setPathModal(false)}
+          onSave={(value) => {
+            setPathModal(false);
+            const parsed = parsePathsInput(value);
+            if (parsed.length > 0) void add({ paths: parsed });
+          }}
         />
       ) : null}
     </div>

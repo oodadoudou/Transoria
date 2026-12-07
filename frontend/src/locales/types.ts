@@ -1170,6 +1170,10 @@ export interface Messages {
     confirmTarget: string;
     confirmTargetTitle: string;
     relocate: string;
+    relocateVersionConfirm: string;
+    addPaths: string;
+    confirmVersionChange: string;
+    termGlobal: string;
     dropHint: string;
     jobRunning: string;
     jobPaused: string;

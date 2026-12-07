@@ -753,6 +753,8 @@ def build_assistant_handlers(
         return {"deleted": deleted}
 
     def resolve_sources(payload: Mapping[str, object]) -> dict[str, object]:
+        raw_existing = payload.get("existing")
+        existing = [dict(item) for item in raw_existing if isinstance(item, Mapping)] if isinstance(raw_existing, list) else []
         raw_paths = payload.get("paths")
         paths = [str(item) for item in raw_paths if isinstance(item, str) and item] if isinstance(raw_paths, list) else []
         records, errors = resolve_paths(paths)
@@ -769,6 +771,25 @@ def build_assistant_handlers(
                 )
         if payload.get("glossary") is True:
             records.append({"kind": "glossary", "label": str(payload.get("glossary_label") or "glossary"), "role": "glossary"})
+        if existing:
+            known_keys = {(item.get("kind"), item.get("path"), item.get("task_id")) for item in existing}
+            known_hashes = {
+                str(item.get("content_hash"))
+                for item in existing
+                if item.get("content_hash") and item.get("kind") in {"epub", "txt", "xlsx"}
+            }
+            merged = [*existing]
+            for rec in records:
+                key = (rec.get("kind"), rec.get("path"), rec.get("task_id"))
+                digest = str(rec.get("content_hash") or "")
+                if key in known_keys or (digest and rec.get("kind") in {"epub", "txt", "xlsx"} and digest in known_hashes):
+                    continue
+                known_keys.add(key)
+                if digest and rec.get("kind") in {"epub", "txt", "xlsx"}:
+                    known_hashes.add(digest)
+                merged.append(rec)
+            merged, ambiguous = suggest_workspace_roles(merged)
+            return {"sources": merged, "errors": errors, "ambiguous_works": ambiguous}
         records, ambiguous = suggest_workspace_roles(records)
         return {"sources": records, "errors": errors, "ambiguous_works": ambiguous}
 
@@ -784,10 +805,40 @@ def build_assistant_handlers(
         store.persist(session)
         return {"sources": sources, "skipped_duplicates": skipped, "ambiguous_works": ambiguous}
 
+    def _reverify_book_after_change(session: Session, source_id: str, new_hash: str) -> int:
+        """Resets job units/coverage for ``source_id`` and flags pending proposals whose text changed."""
+
+        stale_count = 0
+        with session.lock:
+            sources = [dict(item) for item in session.sources]
+        workspace, _ = load_workspace(service, sources, tasks)
+        with session.store_lock:
+            job = store.read_job(session)
+            if job is not None:
+                job.invalidate_book(source_id, new_hash)
+                store.write_job(session, job)
+            items, rejected = store.read_proposals(session)
+            changed = False
+            for item in items:
+                if item.get("status") != "pending" or item.get("source") != source_id or item.get("kind") != "text":
+                    continue
+                seg = workspace.get(str(item.get("segment_id", "")))
+                if seg is None or seg.dst != str(item.get("original_dst", "")):
+                    item["stale"] = True
+                    stale_count += 1
+                    changed = True
+                elif item.get("stale"):
+                    item.pop("stale", None)
+                    changed = True
+            if changed:
+                store.write_proposals(session, items, rejected)
+        return stale_count
+
     def relocate_source(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         source_id = expect_string(payload, "source_id")
         new_path_str = expect_string(payload, "path")
+        confirm_change = payload.get("confirm_version_change") is True
         new_path = Path(new_path_str).expanduser()
         if not new_path.is_file():
             raise BridgeError.not_found(f"file does not exist: {new_path_str}", details={"path": new_path_str})
@@ -795,12 +846,29 @@ def build_assistant_handlers(
         with session.lock:
             src = session.source(source_id)
             old_hash = str(src.get("content_hash") or "")
+            hash_changed = bool(old_hash and old_hash != new_hash)
+            if hash_changed and not confirm_change:
+                return {
+                    "source": dict(src),
+                    "relocated": False,
+                    "hash_changed": True,
+                    "needs_confirm": True,
+                    "candidate_path": str(new_path),
+                    "candidate_hash": new_hash,
+                }
             src["path"] = str(new_path)
             src["label"] = new_path.name
             src["content_hash"] = new_hash
             updated = dict(src)
         store.persist(session)
-        return {"source": updated, "hash_changed": bool(old_hash and old_hash != new_hash)}
+        stale_proposals = _reverify_book_after_change(session, source_id, new_hash) if hash_changed else 0
+        return {
+            "source": updated,
+            "relocated": True,
+            "hash_changed": hash_changed,
+            "needs_confirm": False,
+            "stale_proposals": stale_proposals,
+        }
 
     def uncertainties(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -824,13 +892,20 @@ def build_assistant_handlers(
                 target_item["status"] = "kept"
                 target_item["resolution"] = "kept"
             elif action == "edit":
+                source_id = str(target_item.get("source") or "")
+                with session.lock:
+                    src_record = session.source(source_id)
+                if src_record.get("kind") in {"epub", "txt", "task"} and str(src_record.get("role") or "target") != "target":
+                    raise BridgeError.invalid_argument(
+                        "cannot edit a read-only reference source.", field="source"
+                    )
                 new_dst = payload.get("dst")
                 if not isinstance(new_dst, str) or not new_dst.strip():
                     raise BridgeError.invalid_argument("dst is required for edit.", field="dst")
                 entry = {
                     "id": f"unc-{uid}",
                     "kind": "text",
-                    "source": target_item.get("source"),
+                    "source": source_id,
                     "source_label": target_item.get("source_label"),
                     "segment_id": target_item.get("segment_id"),
                     "original_dst": target_item.get("dst", ""),
@@ -855,8 +930,27 @@ def build_assistant_handlers(
                 if not term_dst:
                     raise BridgeError.invalid_argument("term_dst is required for decide_term.", field="term_dst")
                 note = str(payload.get("note") or "").strip()
-                decisions = [d for d in decisions if not (d.get("src") == term_src and d.get("dst") == term_dst)]
-                decisions.append({"src": term_src, "dst": term_dst, "note": note, "decided_at": now()})
+                scope = "global" if (payload.get("scope") == "global" or payload.get("global") is True) else "work"
+                work = "" if scope == "global" else str(payload.get("work") or target_item.get("work") or "").strip()
+                decisions = [
+                    d
+                    for d in decisions
+                    if not (
+                        str(d.get("scope") or "work") == scope
+                        and str(d.get("work") or "").casefold() == work.casefold()
+                        and str(d.get("src") or "") == term_src
+                    )
+                ]
+                decisions.append(
+                    {
+                        "src": term_src,
+                        "dst": term_dst,
+                        "note": note,
+                        "work": work,
+                        "scope": scope,
+                        "decided_at": now(),
+                    }
+                )
                 target_item["status"] = "term_decided"
                 target_item["resolution"] = f"{term_src} → {term_dst}" if term_src else term_dst
             store.write_uncertainties(session, items, decisions)
@@ -871,9 +965,10 @@ def build_assistant_handlers(
     def job_action(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         action = str(payload.get("action") or "")
-        if action not in {"resume", "pause", "cancel", "retry_failed", "confirm_targets"}:
+        if action not in {"resume", "pause", "cancel", "retry_failed", "confirm_targets", "confirm_version_change"}:
             raise BridgeError.invalid_argument(
-                "action must be resume, pause, cancel, retry_failed or confirm_targets.", field="action"
+                "action must be resume, pause, cancel, retry_failed, confirm_targets or confirm_version_change.",
+                field="action",
             )
         raw_backoff = payload.get("backoff_base")
         backoff_base = float(raw_backoff) if isinstance(raw_backoff, (int, float)) and raw_backoff >= 0 else 1.5
@@ -891,6 +986,34 @@ def build_assistant_handlers(
                     job.pause_reason = "user_cancelled"
                     store.write_job(session, job)
             return {"job": job.snapshot() if job else None}
+        if action == "confirm_version_change":
+            with session.store_lock:
+                job = store.read_job(session)
+            if job is None:
+                raise BridgeError.not_found("no job exists for this session.", details={"session_id": session.id})
+            with session.lock:
+                sources = [dict(item) for item in session.sources]
+            workspace, _ = load_workspace(service, sources, tasks)
+            changed = list(job.changed_sources)
+            for book_id, pinned_hash in list(job.pinned_hashes.items()):
+                info = workspace.books.get(book_id)
+                if info and info.content_hash and info.content_hash != pinned_hash and book_id not in changed:
+                    changed.append(book_id)
+            for book_id in changed:
+                info = workspace.books.get(book_id)
+                new_hash = info.content_hash if info else ""
+                _reverify_book_after_change(session, book_id, new_hash)
+                with session.lock:
+                    for src in session.sources:
+                        if src.get("id") == book_id and new_hash:
+                            src["content_hash"] = new_hash
+            store.persist(session)
+            with session.store_lock:
+                job = store.read_job(session)
+            assert job is not None
+            models()
+            start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base))
+            return {"job": job.snapshot(workspace)}
         if action == "confirm_targets":
             chosen_ids = payload.get("target_ids")
             if not isinstance(chosen_ids, list) or not all(isinstance(item, str) for item in chosen_ids):

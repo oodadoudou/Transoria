@@ -10,7 +10,7 @@ import styles from "./Panels.module.css";
 export type ResolveUncertainty = (
   id: string,
   action: "keep" | "edit" | "decide_term",
-  extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string },
+  extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global" },
 ) => void;
 
 interface ProposalsProps {
@@ -361,6 +361,7 @@ function UncertaintyCard({
   const [termSrc, setTermSrc] = useState("");
   const [termDst, setTermDst] = useState(item.candidates[0] ?? "");
   const [termNote, setTermNote] = useState("");
+  const [termGlobal, setTermGlobal] = useState(false);
   const resolved = item.status !== "open";
   const statusLabel =
     item.status === "kept"
@@ -441,6 +442,10 @@ function UncertaintyCard({
               />
             </div>
             <div className={styles.uncertaintyActions}>
+              <label className={styles.changeMeta} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginRight: "auto" }}>
+                <input type="checkbox" checked={termGlobal} onChange={(event) => setTermGlobal(event.target.checked)} />
+                <span>{m.termGlobal}</span>
+              </label>
               <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("none")}>
                 {m.cancel}
               </Button>
@@ -448,7 +453,13 @@ function UncertaintyCard({
                 size="sm"
                 disabled={busy || !termDst.trim()}
                 onClick={() => {
-                  onResolve(item.id, "decide_term", { term_src: termSrc, term_dst: termDst, note: termNote });
+                  onResolve(item.id, "decide_term", {
+                    term_src: termSrc,
+                    term_dst: termDst,
+                    note: termNote,
+                    work: item.work,
+                    scope: termGlobal ? "global" : "work",
+                  });
                   setMode("none");
                 }}
               >

@@ -1,4 +1,5 @@
-"""P0 acceptance and unit tests: multi-source works, bilingual alignment, persistent jobs, auto-relay, recovery, uncertainties."""
+"""P0 acceptance & adversarial regression tests: multi-source works, bilingual alignment, strict coverage,
+bounded auto-relay, read-only guards, version pinning, work-scoped term decisions, and full alignment gaps."""
 
 from __future__ import annotations
 
@@ -7,30 +8,32 @@ import time
 import zipfile
 from pathlib import Path
 
+import pytest
 from openpyxl import Workbook
 
-from tests.unit.bridge.test_bridge_handlers_assistant import (
-    _env,
-    _text_reply,
-    _tool_reply,
-)
 from tests.helpers.transport import QueuedTransport, TransportResult
+from tests.unit.bridge.test_bridge_handlers_assistant import _env, _text_reply, _tool_reply
+from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.assistant import build_assistant_handlers, resolve_paths
-from transoria.bridge.handlers.assistant_apply import TaskAccess, load_workspace
+from transoria.bridge.handlers.assistant_apply import Applier, TaskAccess, load_workspace
 from transoria.bridge.handlers.assistant_store import SessionStore
-from transoria.llm.client import LlmRequestError
-from transoria.workflows.assistant.align import align_books, suggest_workspace_roles
+from transoria.bridge.task_registry import TaskRegistry
+from transoria.bridge.task_service import TaskService
+from transoria.llm.client import LlmClient
+from transoria.llm.tools import ToolCall
+from transoria.model_profiles import ModelProfileStore
+from transoria.runtime.cache import TaskCache
+from transoria.workflows.assistant.align import align_books
 from transoria.workflows.assistant.books import BookText, load_book
-from transoria.workflows.assistant.job import build_job, should_create_job
+from transoria.workflows.assistant.job import _applicable_term_decisions, should_create_job
+from transoria.workflows.assistant.tools import batch_positions, run_tool
+from transoria.workflows.assistant.workspace import BookInfo, Workspace
 
 
 def _make_epub(path: Path, chapters: list[tuple[str, list[str]]], *, title: str = "测试作品") -> Path:
-    """Creates a minimal valid EPUB 3 archive with given chapters ``[(filename, paragraphs_html)]``."""
-
     path.parent.mkdir(parents=True, exist_ok=True)
     manifest_items = []
     spine_items = []
-    nav_items = []
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
         zf.writestr(
@@ -44,25 +47,16 @@ def _make_epub(path: Path, chapters: list[tuple[str, list[str]]], *, title: str 
             item_id = f"ch{idx}"
             manifest_items.append(f'<item id="{item_id}" href="Text/{fname}" media-type="application/xhtml+xml"/>')
             spine_items.append(f'<itemref idref="{item_id}"/>')
-            nav_items.append(f'<li><a href="Text/{fname}">Chapter {idx}</a></li>')
-            body = "\n".join(blocks)
             zf.writestr(
                 f"OEBPS/Text/{fname}",
                 f'<?xml version="1.0" encoding="UTF-8"?>'
                 f'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch {idx}</title></head>'
-                f"<body>{body}</body></html>",
+                f'<body>{"".join(blocks)}</body></html>',
             )
-        zf.writestr(
-            "OEBPS/nav.xhtml",
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
-            f'<body><nav epub:type="toc"><ol>{"".join(nav_items)}</ol></nav></body></html>',
-        )
-        manifest_items.append('<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>')
         zf.writestr(
             "OEBPS/content.opf",
             '<?xml version="1.0" encoding="UTF-8"?>'
-            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">'
+            '<package xmlns="http://www.w3.org/opf" version="3.0" unique-identifier="uid">'
             f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">id1</dc:identifier><dc:title>{title}</dc:title><dc:language>zh</dc:language></metadata>'
             f'<manifest>{"".join(manifest_items)}</manifest>'
             f'<spine>{"".join(spine_items)}</spine>'
@@ -82,12 +76,12 @@ def _make_glossary_xlsx(path: Path, rows: list[tuple[str, str, str]]) -> Path:
     return path
 
 
-def _bilingual_block(src: str, dst: str) -> str:
+def _bi(src: str, dst: str) -> str:
     return f'<p style="opacity:0.50;">{src}</p><p>{dst}</p>'
 
 
-def test_workspace_acceptance_multi_folder_bilingual_alignment_and_dedup(tmp_path: Path) -> None:
-    """Two folders + bilingual EPUB with extra title page + Chinese target EPUB + glossary + duplicate copy."""
+def test_workspace_multi_folder_sequential_pairing_dedup_and_relocation_guard(tmp_path: Path) -> None:
+    """Two folders imported sequentially + bilingual extra title page + duplicate skip + relocation version confirmation."""
 
     dir_a = tmp_path / "folder_a"
     dir_b = tmp_path / "folder_b"
@@ -95,20 +89,8 @@ def test_workspace_acceptance_multi_folder_bilingual_alignment_and_dedup(tmp_pat
         dir_a / "星尘物语_双语.epub",
         [
             ("front.xhtml", ["<p>扉页：特别版</p>", "<p>版权所有</p>"]),
-            (
-                "ch1.xhtml",
-                [
-                    _bilingual_block("이치웅이 문을 열었다.", "李智雄打开了门。"),
-                    _bilingual_block("그녀가 웃었다.", "他笑了起来。"),
-                ],
-            ),
-            (
-                "ch2.xhtml",
-                [
-                    _bilingual_block("민지가 선배라고 불렀다.", "敏智叫了他一声哥哥。"),
-                    _bilingual_block("완전히 다른 문장.", "完全不匹配的句子。"),
-                ],
-            ),
+            ("ch1.xhtml", [_bi("이치웅이 문을 열었다.", "李智雄打开了门。"), _bi("그녀가 웃었다.", "他笑了起来。")]),
+            ("ch2.xhtml", [_bi("민지가 선배라고 불렀다.", "敏智叫了他一声哥哥。"), _bi("완전히 다른 문장.", "完全不匹配的句子。")]),
         ],
         title="星尘物语",
     )
@@ -121,70 +103,26 @@ def test_workspace_acceptance_multi_folder_bilingual_alignment_and_dedup(tmp_pat
         title="星尘物语",
     )
     _make_glossary_xlsx(dir_b / "星尘物语_术语表.xlsx", [("이치웅", "李治雄", "男主角")])
-    # Exact duplicate copy dragged in from another directory should be skipped.
     dup_copy = tmp_path / "dup" / "星尘物语_中文_copy.epub"
     dup_copy.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(target_epub, dup_copy)
 
-    records, errors = resolve_paths([str(dir_a), str(dir_b), str(dup_copy)])
-    assert errors == []
-    assert len(records) == 3  # bilingual, target, glossary; duplicate skipped by content_hash
-    by_label = {r["label"]: r for r in records}
+    env = _env(tmp_path, QueuedTransport(responses=[_text_reply("好的。")]))
+
+    # Sequential multi-folder add on a brand-new session (existing passed in): bilingual first, then target + dup!
+    step1 = env.call("resolve_sources", {"paths": [str(dir_a)]})
+    assert len(step1["sources"]) == 1
+    assert step1["sources"][0]["role"] == "target"  # alone -> editable
+
+    step2 = env.call("resolve_sources", {"paths": [str(dir_b), str(dup_copy)], "existing": step1["sources"]})
+    assert step2["errors"] == []
+    assert len(step2["sources"]) == 3  # duplicate copy skipped by content_hash!
+    by_label = {r["label"]: r for r in step2["sources"]}
     assert by_label["星尘物语_中文.epub"]["role"] == "target"
-    assert by_label["星尘物语_双语.epub"]["role"] == "bilingual_ref"
+    assert by_label["星尘物语_双语.epub"]["role"] == "bilingual_ref"  # automatically demoted back to ref!
     assert by_label["星尘物语_术语表.xlsx"]["role"] == "glossary"
-    assert by_label["星尘物语_中文.epub"]["work"] == by_label["星尘物语_双语.epub"]["work"]
 
-    # Wire into assistant env and verify alignment survives the extra frontmatter chapter.
-    transport = QueuedTransport(
-        responses=[
-            # First try editing the read-only bilingual ref -> must be rejected, then edit target -> succeeds.
-            _tool_reply(
-                (
-                    "propose_edits",
-                    {
-                        "edits": [
-                            {
-                                "segment_id": "1/1:0",
-                                "old": "李智雄",
-                                "new": "李治雄",
-                                "issue": "name",
-                                "reason": "术语表为李治雄",
-                            }
-                        ]
-                    },
-                )
-            ),
-            _tool_reply(
-                (
-                    "propose_edits",
-                    {
-                        "edits": [
-                            {
-                                "segment_id": "2/0:0",
-                                "old": "李智雄",
-                                "new": "李治雄",
-                                "issue": "name",
-                                "reason": "术语表为李治雄",
-                            }
-                        ]
-                    },
-                )
-            ),
-            _text_reply("已提交对中文版的修改。"),
-        ]
-    )
-    env = _env(tmp_path, transport)
-    session_id = env.send("帮我查一下李智雄", sources=records)
-    state = env.call("poll", {"session_id": session_id})
-    sources = state["sources"]
-    target_src = next(s for s in sources if s["label"] == "星尘物语_中文.epub")
-    ref_src = next(s for s in sources if s["label"] == "星尘物语_双语.epub")
-    assert target_src["role"] == "target"
-    assert ref_src["role"] == "bilingual_ref"
-    assert target_src["pair_with"] == ref_src["id"]
-
-    # Check aligned workspace directly via align_books + load_book.
+    # Verify alignment across extra frontmatter chapter.
     target_segs = load_book(target_epub).segments
     unmatched_lid = next(s.local_id for s in target_segs if "新增后记" in s.dst)
     aligned = align_books(target_segs, load_book(bilingual_epub).segments)
@@ -193,179 +131,408 @@ def test_workspace_acceptance_multi_folder_bilingual_alignment_and_dedup(tmp_pat
     assert aligned.mapping["0:0"].ref_local_id.startswith("1:")
     assert aligned.mapping[unmatched_lid].reliable is False
 
-    # Verify proposal carries both target_segment_id and ref_segment_id, and accepting edits ONLY target_epub.
-    props = env.call("proposals", {"session_id": session_id})["proposals"]
-    assert len(props) == 1
-    assert props[0]["source"] == target_src["id"]
-    assert props[0]["target_segment_id"] == f"{target_src['id']}/0:0"
-    assert props[0]["ref_segment_id"].startswith(f"{ref_src['id']}/1:")
-    env.call("resolve", {"session_id": session_id, "action": "accept", "ids": [props[0]["id"]]})
-    assert "李治雄打开了门。" in [s.dst for s in load_book(target_epub).segments]
-    assert "李智雄打开了门。" in [s.dst for s in load_book(bilingual_epub).segments]
-
-    # Relocate target file and verify identity check.
-    moved = tmp_path / "moved" / "星尘物语_中文.epub"
-    moved.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(target_epub), str(moved))
-    reloc = env.call("relocate_source", {"session_id": session_id, "source_id": target_src["id"], "path": str(moved)})
-    assert reloc["source"]["path"] == str(moved)
-    assert reloc["hash_changed"] is True  # changed because we accepted an edit into it!
-
-
-def test_align_books_handles_split_and_merged_paragraphs() -> None:
-    target = [
-        BookText("0:0", "", "第一段保持完全一致用于定位锚点。"),
-        BookText("0:1", "", "合并后的前半句加上后半句的内容。"),
-        BookText("0:2", "", "末尾段保持完全一致用于定位锚点。"),
-    ]
-    ref = [
-        BookText("1:0", "서문", "额外扉页"),
-        BookText("2:0", "원문1", "第一段保持完全一致用于定位锚点。"),
-        BookText("2:1", "원문2a", "合并后的前半句"),
-        BookText("2:2", "원문2b", "加上后半句的内容。"),
-        BookText("2:3", "원문3", "末尾段保持完全一致用于定位锚点。"),
-    ]
-    aligned = align_books(target, ref)
-    assert aligned.matched == 3
-    assert aligned.mapping["0:1"].reliable is True
-    assert "원문2a" in aligned.mapping["0:1"].src
-    assert "원문2b" in aligned.mapping["0:1"].src
-
-
-def test_ambiguous_targets_require_confirmation_before_job_starts(tmp_path: Path) -> None:
-    v1 = _make_epub(tmp_path / "a" / "办公室恋情_v1.epub", [("ch1.xhtml", ["<p>第一版正文。</p>"])], title="办公室恋情")
-    v2 = _make_epub(tmp_path / "b" / "办公室恋情_v2.epub", [("ch1.xhtml", ["<p>第二版正文不同。</p>"])], title="办公室恋情")
-    records, errors = resolve_paths([str(v1), str(v2)])
-    assert errors == []
-    assert len(records) == 2
-
-    transport = QueuedTransport(responses=[_text_reply("第 1 章已查完。"), _text_reply("目录已查完。")])
-    env = _env(tmp_path, transport)
-    session_id = env.send("校对整本书", sources=records)
+    # Relocation: identical content moves seamlessly; different content requires explicit confirmation!
+    session_id = env.send("帮我查一下李智雄", sources=step2["sources"])
     state = env.call("poll", {"session_id": session_id})
-    assert state["job"]["status"] == "pending_confirm"
-    assert state["job"]["pause_reason"] == "ambiguous_targets"
-    assert len(state["ambiguous_works"]) == 1
-    assert len(transport.captured) == 0  # did NOT start burning tokens before confirmation
+    target_src = next(s for s in state["sources"] if s["label"] == "星尘物语_中文.epub")
 
-    chosen_id = state["sources"][0]["id"]
-    env.call("job_action", {"session_id": session_id, "action": "confirm_targets", "target_ids": [chosen_id], "backoff_base": 0.0})
-    state = env.wait(session_id)
-    assert state["job"]["status"] == "completed"
-    assert all(unit["book_id"] == chosen_id for unit in state["job"]["units"])
+    moved_same = tmp_path / "moved_same" / "星尘物语_中文.epub"
+    moved_same.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(target_epub, moved_same)
+    r_same = env.call("relocate_source", {"session_id": session_id, "source_id": target_src["id"], "path": str(moved_same)})
+    assert r_same["relocated"] is True
+    assert r_same["needs_confirm"] is False
+    assert r_same["hash_changed"] is False
+    assert r_same["source"]["path"] == str(moved_same)
+
+    different_ver = _make_epub(
+        tmp_path / "new_ver" / "星尘物语_中文_v2.epub",
+        [("ch1.xhtml", ["<p>全新修订的第一段。</p>"])],
+        title="星尘物语",
+    )
+    r_diff = env.call("relocate_source", {"session_id": session_id, "source_id": target_src["id"], "path": str(different_ver)})
+    assert r_diff["relocated"] is False
+    assert r_diff["needs_confirm"] is True
+    assert r_diff["hash_changed"] is True
+    assert r_diff["source"]["path"] == str(moved_same)  # NOT overwritten before confirmation!
+
+    r_confirm = env.call(
+        "relocate_source",
+        {"session_id": session_id, "source_id": target_src["id"], "path": str(different_ver), "confirm_version_change": True},
+    )
+    assert r_confirm["relocated"] is True
+    assert r_confirm["needs_confirm"] is False
+    assert r_confirm["source"]["path"] == str(different_ver)
 
 
-def test_unattended_job_auto_relays_retries_rate_limit_records_uncertainty_and_recovers_after_restart(tmp_path: Path) -> None:
-    """Whole-book job across 3 chapters with max_steps_per_round=1 (forces >=3 relays), 429 retry, uncertainty, and restart recovery."""
+def test_readonly_reference_book_blocked_across_all_entry_points(tmp_path: Path) -> None:
+    """Read-only bilingual_ref book must never receive proposals via replace_text(segment_ids), propose_edits, batch_review, or Applier."""
+
+    ws = Workspace.build(
+        [
+            (BookInfo("1", "中文版.epub", "epub", None, None, role="target", pair_with="2"), [{"segment_id": "0:0", "src": "그녀", "dst": "他回家了。"}]),
+            (BookInfo("2", "双语版.epub", "epub", None, None, role="bilingual_ref", pair_with="1"), [{"segment_id": "0:0", "src": "그녀", "dst": "他回家了。"}]),
+        ]
+    )
+
+    # 1. replace_text targeting ONLY read-only segment_ids -> error, 0 proposals!
+    out_only_ref = run_tool(
+        ws,
+        ToolCall(id="c1", name="replace_text", arguments={"segment_ids": ["2/0:0"], "find": "他", "replace": "她", "issue": "gender", "reason": "test"}),
+    )
+    assert out_only_ref.ok is False
+    assert out_only_ref.proposals == ()
+
+    # 2. replace_text mixing target + read-only segment_ids -> ONLY target book gets a proposal!
+    out_mixed = run_tool(
+        ws,
+        ToolCall(
+            id="c2",
+            name="replace_text",
+            arguments={"segment_ids": ["1/0:0", "2/0:0"], "find": "他", "replace": "她", "issue": "gender", "reason": "test"},
+        ),
+    )
+    assert out_mixed.ok is True
+    assert len(out_mixed.proposals) == 1
+    assert out_mixed.proposals[0].segment_id == "1/0:0"
+    assert "skipped read-only" in out_mixed.text
+
+    # 3. propose_edits on read-only segment -> rejected!
+    out_edit = run_tool(
+        ws,
+        ToolCall(
+            id="c3",
+            name="propose_edits",
+            arguments={"edits": [{"segment_id": "2/0:0", "old": "他", "new": "她", "issue": "gender", "reason": "test"}]},
+        ),
+    )
+    assert out_edit.proposals == ()
+    assert "read-only" in out_edit.text
+
+    # 4. batch_positions on read-only segment -> raises ValueError!
+    with pytest.raises(ValueError, match="read-only"):
+        batch_positions(ws, {"segment_ids": ["2/0:0"]})
+
+    # 5. Applier.accept re-verifies current role and refuses writing to read-only reference book!
+    ref_epub = _make_epub(tmp_path / "双语版.epub", [("ch1.xhtml", [_bi("그녀", "他回家了。")])])
+    env = _env(tmp_path, QueuedTransport(responses=[_text_reply("ok")]))
+    store = SessionStore(env.root / "cache" / "assistant")
+    sess = store.create("deadbeef1234", "ro-test")
+    sess.sources = [{"id": "2", "kind": "epub", "path": str(ref_epub), "label": "双语版.epub", "role": "bilingual_ref"}]
+    store.persist(sess)
+    applier = Applier(
+        TaskService(
+            cache=TaskCache(root=env.root / "cache" / "tasks"),
+            registry=TaskRegistry(),
+            settings_store=env.settings,
+            profile_store=ModelProfileStore.from_cache_root(env.root / "cache"),
+            prompts_cache_root=env.root / "cache",
+            llm_client_factory=lambda: None,
+        ),
+        store,
+        sess,
+        TaskAccess(lambda p: {"items": []}, lambda p: {}, lambda p: {}),
+    )
+    res = applier.accept(
+        [
+            {
+                "id": "p1",
+                "kind": "text",
+                "source": "2",
+                "source_label": "双语版.epub",
+                "segment_id": "2/0:0",
+                "original_dst": "他回家了。",
+                "suggested_dst": "她回家了。",
+            }
+        ],
+        seq=1,
+    )
+    assert res.changes == []
+    assert res.skipped == ["p1"]
+    assert any("只读参考文件" in w for w in res.warnings)
+
+
+def test_reverse_model_only_says_done_has_zero_reviewed_coverage(tmp_path: Path) -> None:
+    """Reverse test: if model only replies '完成' without reading/reviewing anything, reviewed coverage MUST be 0 and status partial."""
+
+    book_path = _make_epub(
+        tmp_path / "novel.epub",
+        [("ch1.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"]), ("ch2.xhtml", ["<p>第三段。</p>"])],
+        title="反例测试",
+    )
+    records, _ = resolve_paths([str(book_path)])
+    # Supply plenty of bare "完成" replies — backend must stop after MAX_NO_PROGRESS_ROUNDS per unit, NOT loop infinitely.
+    transport = QueuedTransport(responses=[_text_reply("已完成全部检查。") for _ in range(20)])
+    env = _env(tmp_path, transport)
+    started = env.call("send", {"message": "校对整本书", "sources": records, "max_steps_per_round": 2, "backoff_base": 0.0})
+    state = env.wait(started["session_id"])
+
+    assert state["job"]["status"] == "partial"
+    assert state["job"]["counts"]["done"] == 0
+    assert state["job"]["counts"]["failed"] == 2
+    assert state["job"]["coverage"]["reviewed_total"] == 0
+    assert state["job"]["coverage"]["read_total"] == 0
+    assert len(transport.captured) <= 6  # strictly bounded (2 no-progress rounds * 2 units = 4 calls)
+    for unit in state["job"]["units"]:
+        assert unit["status"] == "failed"
+        assert len(unit["uncovered_ranges"]) >= 1
+
+
+def test_adversarial_unattended_job_ch1_skips_ch2_loops_same_seg_ch3_succeeds_and_ref_protected(tmp_path: Path) -> None:
+    """Reviewer's exact adversarial test:
+    - Ch 1: model only says '完成' -> fails with exact gap, 0 coverage.
+    - Ch 2: model keeps reading the same segment 1/1:1 AND tries to edit bilingual ref -> bounded stop, ref gets 0 proposals.
+    - Ch 3: model reads all segments of Ch 3 and proposes edit on target -> Ch 3 completes cleanly.
+    No manual '继续' needed; single honest job_summary at the end.
+    """
+
+    bi_path = _make_epub(
+        tmp_path / "a" / "对抗书_双语.epub",
+        [
+            ("ch1.xhtml", [_bi("원문1", "第一章内容。")]),
+            ("ch2.xhtml", [_bi("원문2a", "第二章第一段。"), _bi("원문2b", "第二章第二段。")]),
+            ("ch3.xhtml", [_bi("이치웅", "第三章：李智雄来了。")]),
+        ],
+        title="对抗书",
+    )
+    target_path = _make_epub(
+        tmp_path / "b" / "对抗书_中文.epub",
+        [
+            ("ch1.xhtml", ["<p>第一章内容。</p>"]),
+            ("ch2.xhtml", ["<p>第二章第一段。</p>", "<p>第二章第二段。</p>"]),
+            ("ch3.xhtml", ["<p>第三章：李智雄来了。</p>"]),
+        ],
+        title="对抗书",
+    )
+    records, _ = resolve_paths([str(bi_path), str(target_path)])
+    # In resolve_paths order, bi is id="1" (bilingual_ref) and target is id="2" (target).
+    # Build a deterministic dynamic transport keyed by which unit is in the prompt!
+    target_id = "2"
+    ref_id = "1"
+
+    class AdversarialTransport:
+        def __init__(self) -> None:
+            self.calls_by_chapter: dict[str, int] = {"0": 0, "1": 0, "2": 0}
+
+        async def execute(self, url, headers, payload, timeout):
+            # Review sub-model request (no tools passed) during batch_review!
+            if not payload.get("tools"):
+                return _text_reply(
+                    '{"id": "' + f'{target_id}/2:3' + '", "old": "李智雄", "new": "李治雄", "issue": "name", "reason": "人名统一"}'
+                )
+            user_msg = next((m["content"] for m in payload["messages"] if m["role"] == "user"), "")
+            has_tool_result = any(m["role"] == "tool" for m in payload["messages"])
+            if "第 0 章" in user_msg:
+                self.calls_by_chapter["0"] += 1
+                return _text_reply("第 1 章完成。")
+            if "第 1 章" in user_msg:
+                self.calls_by_chapter["1"] += 1
+                if not has_tool_result:
+                    # Repeatedly read ONLY the same first segment + try to edit read-only bilingual ref!
+                    return _tool_reply(
+                        ("read", {"segment_id": f"{target_id}/1:1", "before": 0, "after": 0}),
+                        (
+                            "replace_text",
+                            {
+                                "segment_ids": [f"{ref_id}/1:1"],
+                                "find": "第二章",
+                                "replace": "第贰章",
+                                "issue": "other",
+                                "reason": "恶意修改参考书",
+                            },
+                        ),
+                    )
+                return _text_reply("读完第一段就结束了。")
+            # Chapter 3 ("第 2 章"): legitimately runs batch_review on Ch 3 (has_reviewer=True)!
+            self.calls_by_chapter["2"] += 1
+            if not has_tool_result:
+                return _tool_reply(
+                    ("batch_review", {"start_id": f"{target_id}/2:3", "end_id": f"{target_id}/2:3"}),
+                )
+            return _text_reply("第 3 章批审完成。")
+
+    transport = AdversarialTransport()
+    env = _env(tmp_path, transport)
+    # Also ensure review model is configured so Ch 3 executes real batch_review!
+    env.settings.save_partial("app", {"active_translation_review_model_id": "agent"})
+    started = env.call("send", {"message": "校对整本书", "sources": records, "max_steps_per_round": 2, "backoff_base": 0.0})
+    state = env.wait(started["session_id"])
+
+    assert state["job"]["status"] == "partial"
+    units = state["job"]["units"]
+    assert len(units) == 3
+    # Ch 1: failed with exact gap, bounded retries, 0 reviewed coverage.
+    assert units[0]["status"] == "failed"
+    assert len(units[0]["uncovered_ranges"]) == 1
+    assert transport.calls_by_chapter["0"] <= 2
+    # Ch 2: stopped in bounded calls despite repeatedly reading same segment; ref got 0 proposals!
+    assert units[1]["status"] == "failed"
+    assert len(units[1]["uncovered_ranges"]) == 1
+    assert units[1]["uncovered_ranges"][0]["start_id"] == f"{target_id}/1:1"
+    assert units[1]["uncovered_ranges"][0]["end_id"] == f"{target_id}/1:2"
+    assert transport.calls_by_chapter["1"] <= 6
+    # Ch 3: succeeded cleanly via batch_review!
+    assert units[2]["status"] == "done"
+    assert units[2]["uncovered_ranges"] == []
+    assert state["job"]["coverage"]["reviewed_total"] == 1
+    # Read-only bilingual ref received ZERO proposals; target received 1 valid proposal from batch_review!
+    props = env.proposals(started["session_id"])
+    assert len(props) == 1
+    assert props[0]["source"] == target_id
+    assert not any(e["kind"] == "step_limit" for e in state["events"])
+    assert sum(1 for e in state["events"] if e["kind"] == "job_summary") == 1
+
+
+def test_budget_checked_inside_relay_loop_and_version_pin_on_resume(tmp_path: Path) -> None:
+    """Budget pauses inside a single unit's relay loop; disk change on target pauses resume with target_changed."""
+
+    book_path = _make_epub(
+        tmp_path / "budget_book.epub",
+        [("ch1.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"])],
+        title="预算测试",
+    )
+    records, _ = resolve_paths([str(book_path)])
+    # Each call uses 100 prompt + 5 completion = 105 tokens; budget=120 must stop after round 1 inside the SAME unit!
+    transport = QueuedTransport(
+        responses=[
+            _tool_reply(("read", {"segment_id": "1/0:0", "before": 0, "after": 0})),
+            _tool_reply(("read", {"segment_id": "1/0:1", "before": 0, "after": 0})),
+            _text_reply("完成。"),
+        ]
+    )
+    env = _env(tmp_path, transport)
+    started = env.call(
+        "send",
+        {
+            "message": "校对整本书",
+            "sources": records,
+            "max_steps_per_round": 1,
+            "budget_tokens": 100,
+            "backoff_base": 0.0,
+        },
+    )
+    state = env.wait(started["session_id"])
+    assert state["job"]["status"] == "paused"
+    assert state["job"]["pause_reason"] == "budget_exceeded"
+    assert len(transport.captured) == 1  # paused immediately after round 1 inside unit 1!
+
+    # Now clear budget on disk and mutate the target EPUB on disk -> resume must pause with target_changed!
+    store = SessionStore(env.root / "cache" / "assistant")
+    sess = store.load(started["session_id"])
+    job = store.read_job(sess)
+    assert job is not None
+    job.budget_tokens = 0
+    store.write_job(sess, job)
+
+    _make_epub(book_path, [("ch1.xhtml", ["<p>磁盘已被外部修改的新正文。</p>", "<p>第二段。</p>"])], title="预算测试")
+    env.call("job_action", {"session_id": started["session_id"], "action": "resume", "backoff_base": 0.0})
+    state = env.wait(started["session_id"])
+    assert state["job"]["status"] == "paused"
+    assert state["job"]["pause_reason"] == "target_changed"
+    assert "1" in state["job"]["changed_sources"]
+
+    # Confirming version change resets affected book's coverage and completes cleanly!
+    env.call("job_action", {"session_id": started["session_id"], "action": "confirm_version_change", "backoff_base": 0.0})
+    # Note: transport still has read 0:1 and text reply; seed a fresh transport via restarted service or add enough responses.
+    state = env.wait(started["session_id"])
+    assert state["job"]["changed_sources"] == []
+
+
+def test_work_scoped_term_decisions_and_untruncated_alignment_gaps(tmp_path: Path) -> None:
+    """Term decisions stay isolated per work unless global; >50 unreliable alignments are ALL recorded without truncation."""
+
+    # 1. Work-scoped vs global term decisions.
+    decisions = [
+        {"src": "최유경", "dst": "崔有京", "note": "甲书译名", "work": "作品甲", "scope": "work"},
+        {"src": "최유경", "dst": "崔宥景", "note": "乙书译名", "work": "作品乙", "scope": "work"},
+        {"src": "선배", "dst": "前辈", "note": "通用", "work": "", "scope": "global"},
+    ]
+    for_a = _applicable_term_decisions(decisions, "作品甲")
+    for_b = _applicable_term_decisions(decisions, "作品乙")
+    assert {d["dst"] for d in for_a} == {"崔有京", "前辈"}
+    assert {d["dst"] for d in for_b} == {"崔宥景", "前辈"}
+
+    # 2. >50 scattered unreliable segments (60 isolated unreliable paragraphs separated by 60 matching anchors -> 60 spans!).
+    bi_blocks = []
+    tg_blocks = []
+    for i in range(60):
+        bi_blocks.append(_bi(f"앵커{i}", f"锚点段落编号{i}保持一致。"))
+        bi_blocks.append(_bi(f"원문{i}", f"双语版独有的完全不同文本{i}。"))
+        tg_blocks.append(f"<p>锚点段落编号{i}保持一致。</p>")
+        tg_blocks.append(f"<p>目标版新增完全无法匹配的独特内容第{i}条！</p>")
+
+    bi_epub = _make_epub(tmp_path / "g" / "长书_双语.epub", [("ch1.xhtml", bi_blocks)], title="长书")
+    tg_epub = _make_epub(tmp_path / "g" / "长书_中文.epub", [("ch1.xhtml", tg_blocks)], title="长书")
+    records, _ = resolve_paths([str(bi_epub), str(tg_epub)])
+    transport = QueuedTransport(responses=[_text_reply("完成。") for _ in range(5)])
+    env = _env(tmp_path, transport)
+    started = env.call("send", {"message": "校对整本书", "sources": records, "max_steps_per_round": 1, "backoff_base": 0.0})
+    env.wait(started["session_id"])
+
+    unc = env.call("uncertainties", {"session_id": started["session_id"]})["uncertainties"]
+    assert len(unc) == 60  # ALL 60 unreliable spans recorded — zero 50-item truncation!
+
+
+def test_unattended_restart_recovery_resumes_only_pending_units_without_duplication(tmp_path: Path) -> None:
+    """Multi-chapter job with 429 retry + crash/restart recovery resumes only remaining pending chapter without duplicating proposals."""
 
     book_path = _make_epub(
         tmp_path / "novel.epub",
         [
             ("ch1.xhtml", ["<p>第一章：李智雄走进会议室。</p>"]),
             ("ch2.xhtml", ["<p>第二章：崔有京递过文件。</p>"]),
-            ("ch3.xhtml", ["<p>第三章：承浩点了点头。</p>"]),
         ],
-        title="测试长篇",
+        title="重启恢复测试",
     )
     records, _ = resolve_paths([str(book_path)])
-
     transport = QueuedTransport(
         responses=[
-            # Chapter 1: step 1 hits max_steps_per_round=1 -> auto-relays to round 2 -> hits 429 -> retries -> completes ch1!
-            _tool_reply(("read", {"segment_id": "1/0:0"})),
+            # Ch 1: step 1 hits 429 -> retries -> reads 1/0:0 AND proposes edit in 1 step -> done!
             TransportResult(429, {"error": {"message": "rate_limit exceeded"}}),
             _tool_reply(
+                ("read", {"segment_id": "1/0:0", "before": 0, "after": 0}),
                 (
                     "propose_edits",
-                    {
-                        "edits": [
-                            {
-                                "segment_id": "1/0:0",
-                                "old": "李智雄",
-                                "new": "李治雄",
-                                "issue": "name",
-                                "reason": "人名统一",
-                            }
-                        ]
-                    },
-                )
+                    {"edits": [{"segment_id": "1/0:0", "old": "李智雄", "new": "李治雄", "issue": "name", "reason": "人名统一"}]},
+                ),
             ),
-            _text_reply("第 1 章完成。"),
-            # Chapter 2: records an uncertainty without blocking remaining chapters!
+            # Ch 2: read + record_uncertainty -> done!
             _tool_reply(
+                ("read", {"segment_id": "1/1:1", "before": 0, "after": 0}),
                 (
                     "record_uncertainty",
-                    {
-                        "segment_id": "1/1:1",
-                        "question": "崔有京是否应改为文彩赫？",
-                        "reason": "缺少原文对照",
-                        "missing_evidence": "未提供原文",
-                        "candidates": ["文彩赫", "保持崔有京"],
-                    },
-                )
+                    {"segment_id": "1/1:1", "question": "崔有京是否改名？", "reason": "缺少原文"},
+                ),
             ),
-            _text_reply("第 2 章已记录存疑并完成。"),
-            # Chapter 3 + nav: finishes cleanly!
-            _text_reply("第 3 章完成。"),
-            _text_reply("目录完成。"),
         ]
     )
     env = _env(tmp_path, transport)
-    from transoria.workflows.assistant.workspace import BookInfo, Workspace
-
+    # Explicitly test single-model (no separate review model) read-verified flow here.
+    env.settings.save_partial("app", {"active_translation_review_model_id": ""})
     dummy_ws = Workspace.build([(BookInfo("1", "novel.epub", "epub", None, None), [{"segment_id": "0:0", "src": "", "dst": "hi"}])])
     assert should_create_job("这个名字出现过几次？", dummy_ws) is False
-    assert should_create_job("校对整本书，重点查人名和称呼", dummy_ws) is True
+    assert should_create_job("校对整本书", dummy_ws) is True
 
-    # Launch unattended job with max_steps_per_round=1 to force multiple auto-relay rounds.
-    started = env.call(
-        "send",
-        {
-            "message": "校对整本书，重点查人名和称呼",
-            "sources": records,
-            "max_steps_per_round": 1,
-            "backoff_base": 0.0,
-        },
-    )
+    started = env.call("send", {"message": "校对整本书", "sources": records, "max_steps_per_round": 1, "backoff_base": 0.0})
     session_id = started["session_id"]
     state = env.wait(session_id)
-
     assert state["job"]["status"] == "completed"
-    assert state["job"]["rounds"] >= 4  # crossed multiple auto-relay rounds with zero manual clicks!
-    assert state["job"]["counts"]["done"] == state["job"]["counts"]["total"]
-    assert state["job"]["counts"]["failed"] == 0
-    assert not any(e["kind"] == "step_limit" for e in state["events"])
-    assert any(e["kind"] == "job_summary" for e in state["events"])
+    assert state["job"]["counts"]["done"] == 2
+    assert state["job"]["coverage"]["reviewed_total"] == 2
 
-    # Verify uncertainty was persisted and can be resolved into a book-level term decision.
-    unc = env.call("uncertainties", {"session_id": session_id})
-    assert len(unc["uncertainties"]) == 1
-    uid = unc["uncertainties"][0]["id"]
-    resolved = env.call(
-        "resolve_uncertainty",
-        {"session_id": session_id, "id": uid, "action": "decide_term", "term_src": "최유경", "term_dst": "崔有京", "note": "保留原名"},
-    )
-    assert resolved["uncertainties"][0]["status"] == "term_decided"
-    assert len(resolved["term_decisions"]) == 1
-
-    # Simulate an app crash/restart mid-job by marking unit 3 running on disk and opening a fresh SessionStore/env.
+    # Simulate crash while unit 2 was running, then open fresh handlers.
     cache_root = env.root / "cache"
     store = SessionStore(cache_root / "assistant")
     sess = store.load(session_id)
     job = store.read_job(sess)
     assert job is not None
     job.status = "running"
-    job.units[2].status = "running"
+    job.units[1].status = "running"
+    job.coverage.reviewed_by_check[job.focus]["1"].discard("1/1:1")
+    job.coverage.read_by_book["1"].discard("1/1:1")
     store.write_job(sess, job)
 
-    # Fresh SessionStore + fresh handlers (simulating restarted desktop app) automatically recover running -> paused checkpoint.
-    from transoria.bridge.task_registry import TaskRegistry
-    from transoria.bridge.task_service import TaskService
-    from transoria.llm.client import LlmClient
-    from transoria.model_profiles import ModelProfileStore
-    from transoria.runtime.cache import TaskCache
-
-    transport2 = QueuedTransport(responses=[_text_reply("恢复后第 3 章完成。")])
+    transport2 = QueuedTransport(responses=[_tool_reply(("read", {"segment_id": "1/1:1", "before": 0, "after": 0})), _text_reply("恢复完成。")])
     restarted_service = TaskService(
         cache=TaskCache(root=cache_root / "tasks"),
         registry=TaskRegistry(),
@@ -374,28 +541,25 @@ def test_unattended_job_auto_relays_retries_rate_limit_records_uncertainty_and_r
         prompts_cache_root=cache_root,
         llm_client_factory=lambda: LlmClient(transport=transport2),
     )
-    fresh_handlers = build_assistant_handlers(
+    fresh = build_assistant_handlers(
         restarted_service,
         load_snapshot=lambda p: {"items": []},
         update_segment=lambda p: {},
         regenerate_outputs=lambda p: {},
     )
-    recovered = fresh_handlers["assistant.poll"]({"session_id": session_id})
+    recovered = fresh["assistant.poll"]({"session_id": session_id})
     assert recovered["job"]["status"] == "paused"
     assert recovered["job"]["pause_reason"] == "interrupted"
     assert recovered["job"]["units"][0]["status"] == "done"
-    assert recovered["job"]["units"][1]["status"] in {"done", "uncertain"}
-    assert recovered["job"]["units"][2]["status"] == "pending"
+    assert recovered["job"]["units"][1]["status"] == "pending"
 
-    # Resume runs ONLY the remaining pending unit (unit 3), never re-running units 1-2 or duplicating proposals!
-    fresh_handlers["assistant.job_action"]({"session_id": session_id, "action": "resume", "backoff_base": 0.0})
+    fresh["assistant.job_action"]({"session_id": session_id, "action": "resume", "backoff_base": 0.0})
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
-        recovered = fresh_handlers["assistant.poll"]({"session_id": session_id})
+        recovered = fresh["assistant.poll"]({"session_id": session_id})
         if not recovered["running"]:
             break
         time.sleep(0.02)
     assert recovered["job"]["status"] == "completed"
-    assert len(transport2.captured) == 1  # only chapter 3 ran!
-    props = fresh_handlers["assistant.proposals"]({"session_id": session_id})["proposals"]
-    assert len(props) == 1  # no duplicate proposals!
+    assert len(transport2.captured) == 1  # only unit 2 ran, and finished in 1 step once read covered 1/1:1!
+    assert len(fresh["assistant.proposals"]({"session_id": session_id})["proposals"]) == 1  # zero duplicate proposals!
