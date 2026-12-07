@@ -37,6 +37,7 @@ from transoria.llm.client import (
     LlmRequestError,
 )
 from transoria.llm.config import ModelConfig, ProviderFormat, ThinkingLevel
+from transoria.llm.context_window import entry_context_window
 from transoria.model_profiles import ModelProfileStore, mask_api_keys
 from transoria.settings import SettingsStore
 
@@ -592,6 +593,7 @@ def _do_fetch_models(
                     {
                         "id": model_id,
                         "display_name": str(item.get("displayName", model_id)),
+                        **_window_field(item),
                     }
                 )
     else:
@@ -604,10 +606,27 @@ def _do_fetch_models(
                     model_id = str(item.get("id", ""))
                     if not model_id:
                         continue
-                    entries.append({"id": model_id})
+                    entries.append({"id": model_id, **_window_field(item)})
                 elif isinstance(item, str):
                     entries.append({"id": item})
     return entries
+
+
+def _window_field(item: Mapping[str, object]) -> dict[str, int]:
+    window = entry_context_window(item)
+    return {"context_window": window} if window else {}
+
+
+def detect_context_window(profile: ModelConfig, http_client_factory) -> int:
+    """The window the provider's model list reports for this model, or 0."""
+
+    if not profile.api_keys or profile.provider_format is ProviderFormat.ANTHROPIC:
+        return 0
+    try:
+        entries = _do_fetch_models(profile, http_client_factory)
+    except (LlmRequestError, httpx.HTTPError, OSError):
+        return 0
+    return next((int(entry.get("context_window") or 0) for entry in entries if entry.get("id") == profile.model_id), 0)
 
 
 def _profile_from_payload(body: Mapping[str, object]) -> ModelConfig:
@@ -718,7 +737,7 @@ def _proxy_aware_chat_transport(settings_store: SettingsStore) -> Callable[[], C
     return factory
 
 
-def _proxy_aware_http_client_factory(settings_store: SettingsStore) -> Callable[..., httpx.Client]:
+def proxy_aware_http_client_factory(settings_store: SettingsStore) -> Callable[..., httpx.Client]:
     def factory(timeout: float):
         proxy = ""
         try:
@@ -754,7 +773,7 @@ def register(
         http_client_factory=(
             http_client_factory
             if http_client_factory is not None
-            else _proxy_aware_http_client_factory(settings_store)
+            else proxy_aware_http_client_factory(settings_store)
         ),
         on_selection_changed=on_selection_changed,
         on_profile_deleted=on_profile_deleted,

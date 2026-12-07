@@ -142,6 +142,7 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "assistant.resolve_sources",
     "assistant.set_sources",
     "assistant.set_backup",
+    "assistant.set_identity",
     "assistant.proposals",
     "assistant.changes",
     "assistant.resolve",
@@ -317,7 +318,7 @@ def test_backend_registers_full_contract(router):
     # resolve_review_suggestions) +
     # 16 added 2026-12-07 (assistant sessions, workspace sources, proposals, changes, compaction).
     # 11 removed before 1.1.0 release (file organizer pulled from scope).
-    assert len(actual) == 222
+    assert len(actual) == 223
 
 
 # Test 2 — frontend bridge wraps every backend method
@@ -501,6 +502,7 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
     "assistant.resolve_sources": {"paths": []},
     "assistant.set_sources": {"session_id": "nope", "sources": []},
     "assistant.set_backup": {"session_id": "nope", "backup": True},
+    "assistant.set_identity": {"session_id": "nope", "identity": ""},
     "assistant.proposals": {"session_id": "nope"},
     "assistant.changes": {"session_id": "nope"},
     "assistant.resolve": {"session_id": "nope", "action": "reject", "ids": []},

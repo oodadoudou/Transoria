@@ -58,6 +58,8 @@ class Session:
     history: list[ChatMessage] = field(default_factory=list)
     usage: TurnUsage = field(default_factory=TurnUsage)
     context_tokens: int = 0
+    context_window: int = 0
+    identity: str = ""
     backup: bool | None = None
     backed_up: list[str] = field(default_factory=list)
     running: bool = False
@@ -77,6 +79,7 @@ class Session:
             "updated_at": self.updated_at,
             "running": self.running,
             "sources": len(self.sources),
+            "tokens": self.usage.input_tokens + self.usage.output_tokens,
         }
 
     def to_dict(self) -> dict[str, object]:
@@ -89,6 +92,8 @@ class Session:
             "next_source": self.next_source,
             "usage": self.usage.to_dict(),
             "context_tokens": self.context_tokens,
+            "context_window": self.context_window,
+            "identity": self.identity,
             "backup": self.backup,
             "backed_up": self.backed_up,
             "events": self.events,
@@ -115,6 +120,8 @@ class Session:
                 cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
             ),
             context_tokens=int(data.get("context_tokens") or 0),
+            context_window=int(data.get("context_window") or 0),
+            identity=str(data.get("identity") or ""),
             backup=backup if isinstance(backup, bool) else None,
             backed_up=[str(item) for item in data.get("backed_up") or []],
         )

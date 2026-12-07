@@ -363,7 +363,7 @@
   flex: 1;
 }
 
-.instructionsInput {
+.textInput {
   flex: 1 1 auto;
   width: 100%;
   min-height: 200px;

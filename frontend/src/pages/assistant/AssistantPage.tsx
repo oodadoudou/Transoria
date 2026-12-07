@@ -6,7 +6,7 @@ import {
   type AssistantResolveResult,
   type TextProposal,
 } from "@/bridge";
-import { PlusIcon } from "@/components/Icon";
+import { PlusIcon, UserIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
 import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfilesStore";
@@ -15,15 +15,15 @@ import { useTaskStore } from "@/store/useTaskStore";
 import { Chat } from "./Chat";
 import { Composer } from "./Composer";
 import { BackupDialog, ChangesDialog, ContextDialog, compactNumber } from "./Dialogs";
-import { InstructionsModal } from "./InstructionsModal";
 import { localId } from "./ProposalCard";
 import { Proposals } from "./Proposals";
 import { Sessions } from "./Sessions";
 import { Sources } from "./Sources";
+import { TextModal } from "./TextModal";
 import { errorText, useAssistantSession } from "./useAssistantSession";
 import styles from "./AssistantPage.module.css";
 
-type Dialog = "proposals" | "changes" | "context" | "instructions" | null;
+type Dialog = "proposals" | "changes" | "context" | "instructions" | "identity" | null;
 type Pending = { action: "accept"; ids: string[]; dst?: string };
 
 function saveAssistant<K extends "quick_prompts" | "instructions">(key: K, value: K extends "instructions" ? string : { text: string }[]) {
@@ -221,6 +221,16 @@ export function AssistantPage() {
               {pendingCount > 0 ? <span className={styles.badge}>{pendingCount}</span> : null}
             </button>
             <span className={styles.headerDivider} aria-hidden="true" />
+            <button
+              type="button"
+              className={`${styles.headerButton} ${session.identity ? styles.headerButtonActive : ""}`.trim()}
+              aria-label={m.identity}
+              title={m.identity}
+              disabled={session.running}
+              onClick={() => setDialog("identity")}
+            >
+              <UserIcon size={15} />
+            </button>
             <Sessions
               sessions={session.sessions}
               activeId={session.sessionId}
@@ -303,12 +313,24 @@ export function AssistantPage() {
         />
       ) : null}
       {dialog === "instructions" ? (
-        <InstructionsModal
+        <TextModal
+          title={m.instructions}
           initial={settings?.instructions ?? ""}
           fallback={fallback}
           onCancel={() => setDialog(null)}
           onSave={(value) => {
             saveAssistant("instructions", value);
+            setDialog(null);
+          }}
+        />
+      ) : null}
+      {dialog === "identity" ? (
+        <TextModal
+          title={m.identity}
+          initial={session.identity}
+          onCancel={() => setDialog(null)}
+          onSave={(value) => {
+            void session.changeIdentity(value);
             setDialog(null);
           }}
         />

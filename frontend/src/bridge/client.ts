@@ -559,6 +559,7 @@ export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "error"; code: string; message: string }
   | { kind: "stopped" }
   | { kind: "step_limit"; steps: number }
+  | ({ kind: "tokens" } & AssistantUsage)
 );
 
 export type AssistantSourceKind = "task" | "epub" | "txt" | "xlsx" | "glossary";
@@ -579,6 +580,7 @@ export interface AssistantSessionSummary {
   updated_at: string;
   running: boolean;
   sources: number;
+  tokens: number;
 }
 
 export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> {
@@ -590,6 +592,7 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
   context_window: number;
   sources: AssistantSource[];
   backup: boolean | null;
+  identity: string;
 }
 
 export type AssistantStatus = "pending" | "accepted";
@@ -659,12 +662,13 @@ export interface AssistantContext {
   messages: number;
   context_tokens: number;
   context_window: number;
+  usage: AssistantUsage;
   sources: AssistantSource[];
 }
 
 export const assistantBridge = {
-  send(message: string, sessionId: string | null, sources: AssistantSource[] = []): Promise<AssistantSessionSummary> {
-    return call("assistant.send", sessionId ? { message, session_id: sessionId } : { message, sources });
+  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity = ""): Promise<AssistantSessionSummary> {
+    return call("assistant.send", sessionId ? { message, session_id: sessionId } : { message, sources, identity });
   },
   poll(sessionId: string, cursor: number): Promise<AssistantPoll> {
     return call("assistant.poll", { session_id: sessionId, cursor });
@@ -694,6 +698,9 @@ export const assistantBridge = {
   },
   setBackup(sessionId: string, backup: boolean): Promise<{ backup: boolean }> {
     return call("assistant.set_backup", { session_id: sessionId, backup });
+  },
+  setIdentity(sessionId: string, identity: string): Promise<{ identity: string }> {
+    return call("assistant.set_identity", { session_id: sessionId, identity });
   },
   proposals(sessionId: string): Promise<{ proposals: AssistantProposal[] }> {
     return call("assistant.proposals", { session_id: sessionId });

@@ -174,12 +174,13 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
             "Propose corrections to single segments. Each edit replaces old, the wrong text copied exactly from "
             "the current translation, with new; old must occur once in that translation. Several edits may "
             "target one segment. Edits are checked (line count, source residue, glossary) and only passing edits "
-            "are shown to the user, who decides whether to apply them."
+            f"are shown to the user, who decides whether to apply them. At most {MAX_EDITS_PER_CALL} edits per call."
         ),
         parameters=_object(
             {
                 "edits": {
                     "type": "array",
+                    "maxItems": MAX_EDITS_PER_CALL,
                     "items": _object(
                         {"segment_id": _STR, "old": _STR, "new": _STR, "issue": _ISSUE, "reason": _STR},
                         ["segment_id", "old", "new", "issue", "reason"],
@@ -359,11 +360,53 @@ def run_tool(workspace: Workspace, call: ToolCall) -> ToolOutcome:
     if handler is None:
         return ToolOutcome(text=f"Error: unknown tool {call.name!r}.", summary="unknown tool", ok=False)
     try:
-        return handler(workspace, call.arguments)
+        return handler(workspace, _with_book_ids(workspace, call.arguments))
     except re.error as exc:
         return ToolOutcome(text=f"Error: invalid regular expression: {exc}", summary="invalid regex", ok=False)
     except (ValueError, OSError) as exc:
         return ToolOutcome(text=f"Error: {exc}", summary=str(exc)[:80], ok=False)
+
+
+def _book_id(workspace: Workspace, value: object) -> object:
+    if not isinstance(value, str) or value in workspace.books:
+        return value
+    return next((info.id for info in workspace.books.values() if value == info.label), value)
+
+
+def _segment_id(workspace: Workspace, value: object) -> object:
+    if not isinstance(value, str) or value in workspace.position:
+        return value
+    for info in workspace.books.values():
+        if value.startswith(f"{info.label}/"):
+            return f"{info.id}/{value[len(info.label) + 1 :]}"
+    return value
+
+
+def _with_book_ids(workspace: Workspace, arguments: Mapping[str, object]) -> dict[str, object]:
+    """Models often name a book by its file name instead of its id; accept both."""
+
+    fixed = dict(arguments)
+    if "book" in fixed:
+        fixed["book"] = _book_id(workspace, fixed["book"])
+    for key in ("segment_id", "start_id", "end_id"):
+        if key in fixed:
+            fixed[key] = _segment_id(workspace, fixed[key])
+    if isinstance(fixed.get("segment_ids"), list):
+        fixed["segment_ids"] = [_segment_id(workspace, item) for item in fixed["segment_ids"]]
+    if isinstance(fixed.get("edits"), list):
+        fixed["edits"] = [
+            {**item, "segment_id": _segment_id(workspace, item.get("segment_id"))} if isinstance(item, Mapping) else item
+            for item in fixed["edits"]
+        ]
+    return fixed
+
+
+def _unknown_id(workspace: Workspace, segment_id: str) -> str:
+    chapter = _chapter_of(segment_id)
+    ids = [segment.segment_id for segment in workspace.segments if _chapter_of(segment.segment_id) == chapter]
+    if ids:
+        return f"unknown segment id {segment_id!r}; {chapter} runs from {ids[0]} to {ids[-1]}"
+    return f"unknown segment id {segment_id!r}; ids are <book id>/<chapter>:<index>, book ids: {', '.join(workspace.books) or 'none'}"
 
 
 def _overview(workspace: Workspace, _arguments: Mapping[str, object]) -> ToolOutcome:
@@ -372,8 +415,10 @@ def _overview(workspace: Workspace, _arguments: Mapping[str, object]) -> ToolOut
     lines = ["books:" if workspace.books else "books: none"]
     for info in workspace.books.values():
         languages = "→".join(language.value for language in (info.source_language, info.target_language) if language)
+        ids = [segment.segment_id for segment in workspace.segments if segment.book == info.id]
+        span = f", ids {ids[0]} to {ids[-1]}" if ids else ""
         lines.append(
-            f"  {info.id} [{info.kind}] {info.label}: {sizes[info.id]} segments, "
+            f"  book id {info.id} [{info.kind}] {info.label}: {sizes[info.id]} segments{span}, "
             f"{'with original' if info.id in with_source else 'translation only'}"
             + (f", {languages}" if languages else "")
         )
@@ -418,7 +463,7 @@ def _search(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcom
 def _known_ids(workspace: Workspace, raw_ids: list[object]) -> list[int]:
     missing = [str(item) for item in raw_ids if str(item) not in workspace.position]
     if missing:
-        raise ValueError(f"unknown segment ids: {', '.join(missing[:10])}")
+        raise ValueError(_unknown_id(workspace, missing[0]) + (f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""))
     return sorted({workspace.position[str(item)] for item in raw_ids})
 
 
@@ -430,7 +475,7 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
         segment_id = str(arguments.get("segment_id", ""))
         center = workspace.position.get(segment_id)
         if center is None:
-            raise ValueError(f"unknown segment id: {segment_id!r}")
+            raise ValueError(_unknown_id(workspace, segment_id))
         before = _int(arguments, "before", 3, low=0, high=MAX_READ_AROUND)
         after = _int(arguments, "after", 3, low=0, high=MAX_READ_AROUND)
         chapter = _chapter_of(segment_id)
@@ -760,8 +805,11 @@ def batch_positions(workspace: Workspace, arguments: Mapping[str, object]) -> li
     else:
         start_id = str(arguments.get("start_id") or "")
         end_id = str(arguments.get("end_id") or start_id)
-        if start_id not in workspace.position or end_id not in workspace.position:
-            raise ValueError("give segment_ids, or start_id and end_id that exist")
+        if not start_id:
+            raise ValueError("give segment_ids, or start_id and end_id")
+        for segment_id in (start_id, end_id):
+            if segment_id not in workspace.position:
+                raise ValueError(_unknown_id(workspace, segment_id))
         start, end = sorted((workspace.position[start_id], workspace.position[end_id]))
         positions = list(range(start, end + 1))
     if arguments.get("only_flagged"):

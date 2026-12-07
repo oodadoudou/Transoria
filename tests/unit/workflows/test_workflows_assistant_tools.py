@@ -60,7 +60,17 @@ def test_term_usage_uses_glossary_translation_by_default() -> None:
 def test_list_flags_and_overview() -> None:
     assert run_tool(_index(), _call("list_flags", tag="term_inconsistency")).summary == "1"
     overview = run_tool(_index(), _call("overview")).text
-    assert "1 [task] book: 4 segments, with original" in overview and "term_inconsistency 1" in overview
+    assert "book id 1 [task] book: 4 segments, ids 1/0:0 to 1/1:0, with original" in overview
+    assert "term_inconsistency 1" in overview
+
+
+def test_books_may_be_named_by_label_and_unknown_ids_show_the_chapter_range() -> None:
+    index = _index()
+    by_label = run_tool(index, _call("read", segment_id="book/0:1", before=0, after=0))
+    assert by_label.ok and "1/0:1" in by_label.text
+    assert run_tool(index, _call("list_flags", book="book")).ok
+    missing = run_tool(index, _call("read", segment_id="1/0:99"))
+    assert not missing.ok and "1/0 runs from 1/0:0 to 1/0:2" in missing.text
 
 
 def test_propose_edits_gates_each_edit() -> None:
@@ -160,6 +170,8 @@ def test_batch_positions_range_ids_and_flags() -> None:
     assert batch_positions(index, {"segment_ids": ["1/1:0", "1/0:1"]}) == [1, 3]
     assert batch_positions(index, {"start_id": "1/0:0", "end_id": "1/1:0", "only_flagged": True}) == [1]
     with pytest.raises(ValueError, match="start_id and end_id"):
-        batch_positions(index, {"start_id": "1/9:9"})
+        batch_positions(index, {})
+    with pytest.raises(ValueError, match="1/0 runs from 1/0:0 to 1/0:2"):
+        batch_positions(index, {"start_id": "1/0:0", "end_id": "1/0:300"})
     with pytest.raises(ValueError, match="no segments"):
         batch_positions(index, {"start_id": "1/0:2", "only_flagged": True})

@@ -93,6 +93,11 @@ class Env:
         self.wait(started["session_id"])
         return started["session_id"]
 
+    def send_with(self, message: str, **extra: object) -> str:
+        started = self.call("send", {"message": message, **extra})
+        self.wait(started["session_id"])
+        return started["session_id"]
+
     def wait(self, session_id: str) -> dict:
         deadline = time.time() + 10
         while time.time() < deadline:
@@ -119,6 +124,7 @@ def _env(tmp_path: Path, transport) -> Env:
         api_keys=("key",),
         thinking_level=ThinkingLevel.OFF,
         rpm_limit=0,
+        context_window=200_000,
     )
     profile_store.create(profile)
     profile_store.set_api_keys(profile.id, ("key",))
@@ -166,10 +172,10 @@ def test_a_turn_over_a_task_proposes_and_accepting_writes_cache_and_output(tmp_p
     session_id = env.send("检查性别", sources=[TASK_SOURCE])
     state = env.call("poll", {"session_id": session_id})
 
-    assert [event["kind"] for event in state["events"]] == ["user", "tool", "proposals", "tool", "assistant"]
+    assert [event["kind"] for event in state["events"]] == ["user", "tool", "proposals", "tool", "assistant", "tokens"]
     assert state["sources"] == [{**TASK_SOURCE, "id": "1"}]
     assert state["usage"] == {"input_tokens": 250, "output_tokens": 25, "cached_input_tokens": 0}
-    assert state["context_tokens"] == 50 and state["context_window"] == 128_000
+    assert state["context_tokens"] == 50 and state["context_window"] == 200_000
     first_request = transport.captured[0]["payload"]
     assert first_request["messages"][-1] == {"role": "user", "content": "检查性别"}
     assert "1 本书、0 张表" in first_request["messages"][0]["content"]
@@ -270,6 +276,40 @@ def test_saved_instructions_replace_the_default(tmp_path: Path) -> None:
 
     assert transport.captured[0]["payload"]["messages"][0]["content"].endswith("工作要求：\n민지 是女性")
     assert "只改确实有错的地方" in env.call("defaults")["instructions"]
+
+
+def test_identity_is_kept_per_session_and_reaches_the_system_prompt(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("好。"), _text_reply("好。"), _text_reply("好。")])
+    env = _env(tmp_path, transport)
+
+    first = env.send_with("看看", identity="主角是女性")
+    other = env.send("另一个")
+    assert "身份：\n主角是女性" in transport.captured[0]["payload"]["messages"][0]["content"]
+    assert "身份：" not in transport.captured[1]["payload"]["messages"][0]["content"]
+
+    env.call("set_identity", {"session_id": first, "identity": "  韩中译者  "})
+    env.send("继续", session_id=first)
+    assert "身份：\n韩中译者" in transport.captured[2]["payload"]["messages"][0]["content"]
+    assert env.call("poll", {"session_id": first})["identity"] == "韩中译者"
+    assert env.call("poll", {"session_id": other})["identity"] == ""
+    assert "身份：\n韩中译者" in env.call("context", {"session_id": first})["system_prompt"]
+    with pytest.raises(BridgeError):
+        env.call("set_identity", {"session_id": first, "identity": "x" * 4001})
+
+
+def test_each_turn_reports_its_tokens_and_the_session_keeps_the_total(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("好。", prompt_tokens=50), _text_reply("嗯。", prompt_tokens=70)])
+    env = _env(tmp_path, transport)
+
+    session_id = env.send("看看")
+    env.send("再看", session_id=session_id)
+    state = env.call("poll", {"session_id": session_id})
+
+    turns = [event for event in state["events"] if event["kind"] == "tokens"]
+    assert [(item["input_tokens"], item["output_tokens"]) for item in turns] == [(50, 5), (70, 5)]
+    assert state["context_window"] == 200_000
+    assert env.call("sessions")["sessions"][0]["tokens"] == 130
+    assert env.call("context", {"session_id": session_id})["usage"]["input_tokens"] == 120
 
 
 def test_rejections_are_remembered_and_reported_once(tmp_path: Path) -> None:

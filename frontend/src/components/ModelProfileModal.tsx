@@ -80,6 +80,7 @@ interface Draft {
   max_output_tokens: number;
   thinking_budget_tokens: number;
   input_token_limit: number;
+  context_window: number;
   temperature: number | null;
   top_p: number | null;
   presence_penalty: number | null;
@@ -103,6 +104,7 @@ const EMPTY_DRAFT: Draft = {
   max_output_tokens: 8192,
   thinking_budget_tokens: 4096,
   input_token_limit: 0,
+  context_window: 0,
   temperature: null,
   top_p: null,
   presence_penalty: null,
@@ -148,6 +150,7 @@ function profileToDraft(p: ModelProfile): Draft {
     max_output_tokens: p.max_output_tokens,
     thinking_budget_tokens: p.thinking_budget_tokens,
     input_token_limit: p.input_token_limit,
+    context_window: p.context_window,
     temperature: p.temperature,
     top_p: p.top_p,
     presence_penalty: p.presence_penalty,
@@ -182,6 +185,7 @@ function draftToCreatePayload(d: Draft): ModelProfileDraft {
     max_output_tokens: normalized.max_output_tokens,
     thinking_budget_tokens: normalized.thinking_budget_tokens,
     input_token_limit: normalized.input_token_limit,
+    context_window: normalized.context_window,
     top_p: normalized.top_p,
     temperature: normalized.temperature,
     presence_penalty: normalized.presence_penalty,
@@ -805,6 +809,13 @@ function FormStep({
               label={model.inputTokenLimit}
               value={draft.input_token_limit}
               onChange={(v) => update("input_token_limit", v)}
+            />
+          </FieldRow>
+          <FieldRow hint={renderHint("context_window")}>
+            <NumberField
+              label={model.contextWindow}
+              value={draft.context_window}
+              onChange={(v) => update("context_window", v)}
             />
           </FieldRow>
           <FieldRow hint={renderHint("max_output_tokens")}>

@@ -2,15 +2,18 @@ import { useState } from "react";
 import type { AssistantEvent, AssistantPoll, PlanStep } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, UndoIcon } from "@/components/Icon";
 import { format, useMessages } from "@/locales";
+import { compactNumber } from "./Dialogs";
 import { MiniMarkdown } from "./MiniMarkdown";
 import styles from "./AssistantPage.module.css";
 
 type StepEvent = Extract<AssistantEvent, { kind: "thinking" | "tool" }>;
-type ShownEvent = Exclude<AssistantEvent, StepEvent | { kind: "proposals" }>;
+type TokensEvent = Extract<AssistantEvent, { kind: "tokens" }>;
+type ShownEvent = Exclude<AssistantEvent, StepEvent | TokensEvent | { kind: "proposals" }>;
 type Block =
   | { key: string; steps: StepEvent[] }
   | { key: string; event: ShownEvent }
-  | { key: string; review: number };
+  | { key: string; review: number }
+  | { key: string; tokens: TokensEvent };
 
 const SILENT_TOOLS = new Set(["ask_user", "propose_note", "update_plan"]);
 
@@ -18,14 +21,21 @@ export function buildBlocks(events: AssistantEvent[]): Block[] {
   const blocks: Block[] = [];
   let proposed = 0;
   let planAt = -1;
+  let spent: TokensEvent | null = null;
   const closeTurn = (key: string) => {
     if (proposed > 0) blocks.push({ key: `review-${key}`, review: proposed });
+    if (spent) blocks.push({ key: `tokens-${key}`, tokens: spent });
     proposed = 0;
     planAt = -1;
+    spent = null;
   };
   for (const event of events) {
     if (event.kind === "proposals") {
       proposed += event.count;
+      continue;
+    }
+    if (event.kind === "tokens") {
+      spent = event;
       continue;
     }
     if (event.kind === "tool" && event.ok && SILENT_TOOLS.has(event.tool)) continue;
@@ -83,6 +93,7 @@ export function Chat({
             </button>
           );
         }
+        if ("tokens" in block) return <Tokens key={block.key} usage={block.tokens} />;
         return (
           <EventBlock
             key={block.key}
@@ -203,8 +214,29 @@ function EventBlock({
     case "stopped":
       return <div className={styles.note}>{m.stopped}</div>;
     case "step_limit":
-      return <div className={styles.note}>{m.stepLimit}</div>;
+      return (
+        <div className={styles.noteProposal}>
+          <span className={styles.noteText}>{m.stepLimit}</span>
+          <button type="button" className={styles.option} disabled={!answerable} onClick={() => onAnswer(m.keepGoing)}>
+            {m.keepGoing}
+          </button>
+        </div>
+      );
   }
+}
+
+function Tokens({ usage }: { usage: TokensEvent }) {
+  const m = useMessages().assistant;
+  const exact = [
+    `${m.tokensIn} ${usage.input_tokens.toLocaleString()}`,
+    `${m.tokensOut} ${usage.output_tokens.toLocaleString()}`,
+    `${m.tokensCached} ${usage.cached_input_tokens.toLocaleString()}`,
+  ].join(" · ");
+  return (
+    <div className={styles.tokens} title={exact}>
+      {m.tokensIn} {compactNumber(usage.input_tokens)} · {m.tokensOut} {compactNumber(usage.output_tokens)}
+    </div>
+  );
 }
 
 function Plan({ steps }: { steps: PlanStep[] }) {

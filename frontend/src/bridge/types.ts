@@ -279,6 +279,7 @@ export interface ModelProfile {
   max_output_tokens: number;
   thinking_budget_tokens: number;
   input_token_limit: number;
+  context_window: number;
   top_p: number | null;
   temperature: number | null;
   presence_penalty: number | null;

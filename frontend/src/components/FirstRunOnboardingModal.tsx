@@ -77,6 +77,7 @@ export function buildOnboardingProfileDraft(
     max_output_tokens: defaults.max_output_tokens,
     thinking_budget_tokens: defaults.max_output_tokens,
     input_token_limit: 0,
+    context_window: 0,
     top_p: defaults.top_p < 1 ? defaults.top_p : null,
     temperature: defaults.temperature,
     presence_penalty: null,

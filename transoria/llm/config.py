@@ -70,6 +70,8 @@ class ModelConfig:
     # deeper reasoning at proportional cost.
     thinking_budget_tokens: int = 1024
     input_token_limit: int = 0
+    # 0 = detect from the provider's model list or a known model family.
+    context_window: int = 0
     top_p: float | None = None
     temperature: float | None = None
     presence_penalty: float | None = None
@@ -141,6 +143,7 @@ class ModelConfig:
             "max_output_tokens": self.max_output_tokens,
             "thinking_budget_tokens": self.thinking_budget_tokens,
             "input_token_limit": self.input_token_limit,
+            "context_window": self.context_window,
             "top_p": self.top_p,
             "temperature": self.temperature,
             "presence_penalty": self.presence_penalty,
@@ -188,6 +191,7 @@ class ModelConfig:
             max_output_tokens=int(data.get("max_output_tokens", 8192)),
             thinking_budget_tokens=int(data.get("thinking_budget_tokens", 4096)),
             input_token_limit=int(data.get("input_token_limit", 0)),
+            context_window=max(0, int(data.get("context_window") or 0)),
             top_p=_optional_float(data.get("top_p")),
             temperature=_optional_float(data.get("temperature")),
             presence_penalty=_optional_float(data.get("presence_penalty")),

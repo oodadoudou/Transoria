@@ -1658,7 +1658,11 @@ export const en: Messages = {
     proposed: "{n} passed checks",
     rejected: "{n} failed checks",
     stopped: "Stopped",
-    stepLimit: "Reached the step limit for one turn. Send \"continue\" to keep going.",
+    stepLimit: "Reached the step limit for one turn.",
+    tokensIn: "In",
+    tokensOut: "Out",
+    tokensCached: "Cached",
+    keepGoing: "Continue",
     plan: "Plan",
     thought: "Thinking",
     steps: "{n} steps",
@@ -1704,6 +1708,7 @@ export const en: Messages = {
     systemPrompt: "System prompt",
     compact: "Compact context",
     instructions: "Instructions",
+    identity: "Identity",
     resetDefault: "Reset to default",
     backupTitle: "Back up files before changing them?",
     backupYes: "Back up",
@@ -1912,6 +1917,7 @@ export const en: Messages = {
     limitsHint:
       "Soft caps applied per request. 0 means automatic / unlimited per the provider's defaults.",
     inputTokenLimit: "Dynamic input token limit",
+    contextWindow: "Context window",
     inputTokenLimitHelp:
       "Estimated per-request limit for source text, context, matched glossary entries, and dynamic formatting. The fixed Prompt is excluded, so provider-reported total input can be higher. 0 = unbounded.",
     outputTokenLimit: "Output token limit",

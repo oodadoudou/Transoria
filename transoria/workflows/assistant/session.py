@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 
 from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig
+from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.workflows.assistant.prompt import COMPACT_PROMPT, build_system_prompt
 from transoria.workflows.assistant.tools import (
@@ -25,16 +26,13 @@ from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.translation.review import ReviewRejection, ReviewSuggestion
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
 
-MAX_STEPS_PER_TURN = 60
+MAX_STEPS_PER_TURN = 200
 REVIEW_GROUP = 20
 TOOL_RESULT_BUDGET = 120_000
 KEEP_RECENT_RESULTS = 6
 MAX_SHOWN_REJECTIONS = 50
 MAX_REASONING_CHARS = 20_000
 MAX_PLAN_STEPS = 30
-# No provider reports its context window, so compaction aims below the smallest common one.
-CONTEXT_WINDOW = 128_000
-COMPACT_AT = 96_000
 SUMMARY_LEAD = "[之前对话的摘要]"
 OMITTED_RESULT = "[earlier result omitted to save space; call the tool again if you need it]"
 
@@ -83,6 +81,8 @@ class TurnContext:
     should_stop: Callable[[], bool]
     reviewer: Reviewer | None = None
     instructions: str = ""
+    identity: str = ""
+    context_window: int = DEFAULT_CONTEXT_WINDOW
 
 
 async def run_turn(
@@ -105,12 +105,14 @@ async def run_turn(
 
     add(ChatMessage(role="user", content=user_text))
     system_prompt = build_system_prompt(
-        books=len(context.workspace.books), tables=len(context.workspace.tables), instructions=context.instructions
+        books=len(context.workspace.books), tables=len(context.workspace.tables),
+        instructions=context.instructions,
+        identity=context.identity,
     )
     for _step in range(max_steps):
         if context.should_stop():
             return
-        if context_tokens > COMPACT_AT and _turn_start(messages) > 1:
+        if context_tokens > compact_threshold(context.context_window) and _turn_start(messages) > 1:
             messages = await _compact_in_place(context, messages, context_tokens)
             rewrite(messages)
             context_tokens = 0
@@ -152,6 +154,12 @@ async def run_turn(
         if any(call.name == "ask_user" for call in response.tool_calls):
             return
     context.emit("step_limit", {"steps": max_steps})
+
+
+def compact_threshold(context_window: int) -> int:
+    """Leaves a quarter of the window for the next reply and its tool results."""
+
+    return context_window * 3 // 4
 
 
 def _turn_start(messages: Sequence[ChatMessage]) -> int:
@@ -470,14 +478,13 @@ def message_from_dict(data: Mapping[str, object]) -> ChatMessage:
 
 
 __all__ = [
-    "COMPACT_AT",
-    "CONTEXT_WINDOW",
     "MAX_STEPS_PER_TURN",
     "Reviewer",
     "SaveProposals",
     "TurnContext",
     "TurnUsage",
     "compact_messages",
+    "compact_threshold",
     "compact_tool_results",
     "message_from_dict",
     "message_to_dict",

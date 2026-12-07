@@ -44,6 +44,7 @@ export function useAssistantSession(onProposed: () => void) {
   const [context, setContext] = useState({ tokens: 0, window: 0 });
   const [sources, setSources] = useState<AssistantSource[]>([]);
   const [backup, setBackup] = useState<boolean | null>(null);
+  const [identity, setIdentity] = useState("");
   const [error, setError] = useState<string | null>(null);
   const cursorRef = useRef(0);
   const doneRef = useRef(0);
@@ -90,6 +91,7 @@ export function useAssistantSession(onProposed: () => void) {
     setContext({ tokens: poll.context_tokens, window: poll.context_window });
     setSources(poll.sources);
     setBackup(poll.backup);
+    setIdentity(poll.identity);
   }, []);
 
   useEffect(() => {
@@ -103,6 +105,7 @@ export function useAssistantSession(onProposed: () => void) {
     setError(null);
     if (!sessionId) {
       setSources([]);
+      setIdentity("");
       return;
     }
     let cancelled = false;
@@ -150,7 +153,7 @@ export function useAssistantSession(onProposed: () => void) {
     async (text: string): Promise<boolean> => {
       setError(null);
       try {
-        const started = await assistantBridge.send(text, sessionId, sources);
+        const started = await assistantBridge.send(text, sessionId, sources, identity);
         if (started.session_id !== sessionId) {
           setSessionId(started.session_id);
           void refreshSessions();
@@ -164,7 +167,7 @@ export function useAssistantSession(onProposed: () => void) {
         return false;
       }
     },
-    [sessionId, sources, catchUp, refreshSessions, setSessionId],
+    [sessionId, sources, identity, catchUp, refreshSessions, setSessionId],
   );
 
   const run = useCallback(async <T,>(work: () => Promise<T>): Promise<T | null> => {
@@ -185,6 +188,18 @@ export function useAssistantSession(onProposed: () => void) {
       }
       const result = await run(() => assistantBridge.setSources(sessionId, next));
       if (result) setSources(result.sources);
+    },
+    [sessionId, run],
+  );
+
+  const changeIdentity = useCallback(
+    async (next: string) => {
+      if (!sessionId) {
+        setIdentity(next);
+        return;
+      }
+      const result = await run(() => assistantBridge.setIdentity(sessionId, next));
+      if (result) setIdentity(result.identity);
     },
     [sessionId, run],
   );
@@ -235,5 +250,7 @@ export function useAssistantSession(onProposed: () => void) {
     remove,
     rename,
     changeSources,
+    identity,
+    changeIdentity,
   };
 }

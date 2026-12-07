@@ -9,6 +9,7 @@ from transoria.llm.config import ModelConfig, ProviderFormat
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.llm.usage import TokenUsage
 from transoria.workflows.assistant import session as agent_session
+from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_system_prompt
 from transoria.workflows.assistant.session import Reviewer, TurnContext, compact_tool_results, run_turn
 from transoria.workflows.assistant.workspace import BookInfo, Workspace
@@ -144,6 +145,14 @@ def test_instructions_replace_the_default_in_the_system_prompt() -> None:
     assert build_system_prompt(books=2, tables=1, instructions="  ").endswith(f"工作要求：\n{DEFAULT_INSTRUCTIONS}")
     custom = build_system_prompt(books=2, tables=1, instructions="민지 是女性\n")
     assert custom.endswith("工作要求：\n민지 是女性") and "2 本书、1 张表" in custom
+    assert "身份：" not in custom
+
+
+def test_identity_comes_after_the_core_and_before_the_instructions() -> None:
+    prompt = build_system_prompt(books=1, tables=0, instructions="只看对白", identity=" 韩中译者，熟悉本作 \n")
+    core, user = prompt.split("以下由用户设定，与上面冲突时以用户设定为准。")
+    assert "overview" in core and "韩中译者" not in core
+    assert user == "\n\n身份：\n韩中译者，熟悉本作\n\n工作要求：\n只看对白"
 
 
 def _calls(*calls: tuple[str, dict]) -> ChatResponse:
@@ -226,21 +235,21 @@ def test_a_full_context_is_summarised_before_the_next_request() -> None:
         ChatResponse(content="继续", usage=TokenUsage(input_tokens=900)),
     )
 
-    events, _saved, rewritten = _turn(_index(1), client, None, history=_old_turn(), context_tokens=agent_session.COMPACT_AT + 1)
+    events, _saved, rewritten = _turn(_index(1), client, None, history=_old_turn(), context_tokens=agent_session.compact_threshold(DEFAULT_CONTEXT_WINDOW) + 1)
 
     assert client.requests[0].user_prompt.startswith("把到目前为止的对话压缩成一份交接摘要") and not client.requests[0].tools
     assert [message.content for message in client.requests[0].history] == ["先查名字", "查完了"]
     after = client.requests[1].history
     assert after[0].content == f"{agent_session.SUMMARY_LEAD}\n摘要：名字已查完" and after[-1].content == "查全书"
     assert [message.content for message in rewritten[0]] == [message.content for message in after]
-    assert ("compacted", {"summary": "摘要：名字已查完", "tokens": agent_session.COMPACT_AT + 1}) in events
+    assert ("compacted", {"summary": "摘要：名字已查完", "tokens": agent_session.compact_threshold(DEFAULT_CONTEXT_WINDOW) + 1}) in events
     assert [data["context_tokens"] for kind, data in events if kind == "usage" and "context_tokens" in data] == [900]
 
 
 def test_compaction_needs_an_earlier_turn() -> None:
     client = ScriptedClient(ChatResponse(content="好", usage=TokenUsage()))
 
-    events, _saved, rewritten = _turn(_index(1), client, None, context_tokens=agent_session.COMPACT_AT + 1)
+    events, _saved, rewritten = _turn(_index(1), client, None, context_tokens=agent_session.compact_threshold(DEFAULT_CONTEXT_WINDOW) + 1)
 
     assert len(client.requests) == 1 and not rewritten
     assert not [kind for kind, _data in events if kind == "compacted"]

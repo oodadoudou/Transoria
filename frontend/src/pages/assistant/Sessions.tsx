@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AssistantSessionSummary } from "@/bridge";
 import { EditIcon, HistoryIcon, TrashIcon } from "@/components/Icon";
 import { format, useMessages } from "@/locales";
+import { compactNumber } from "./Dialogs";
 import styles from "./AssistantPage.module.css";
 
 interface SessionsProps {
@@ -133,7 +134,8 @@ export function Sessions({ sessions, activeId, onSelect, onRename, onDelete }: S
                     onDoubleClick={() => setEditing({ id: item.session_id, title: item.title })}
                   >
                     {item.running ? <span className={styles.runningDot} aria-hidden="true" /> : null}
-                    <span>{item.title}</span>
+                    <span className={styles.sessionName}>{item.title}</span>
+                    {item.tokens > 0 ? <span className={styles.sessionTokens}>{compactNumber(item.tokens)}</span> : null}
                   </button>
                 )}
                 {editing?.id === item.session_id ? null : (

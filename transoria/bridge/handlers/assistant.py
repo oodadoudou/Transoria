@@ -10,6 +10,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import httpx
+
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
 from transoria.bridge.handlers.assistant_apply import (
@@ -21,13 +23,14 @@ from transoria.bridge.handlers.assistant_apply import (
 )
 from transoria.bridge.handlers.assistant_store import Session, SessionStore, now
 from transoria.llm.client import LlmRequestError
+from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
+from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW, known_context_window
 from transoria.llm.tools import ChatMessage
 from transoria.prompts import PromptKind, PromptPreset
 from transoria.workflows.assistant.books import BOOK_SUFFIXES, find_books
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_system_prompt
 from transoria.workflows.assistant.session import (
-    CONTEXT_WINDOW,
     SUMMARY_LEAD,
     Reviewer,
     TurnContext,
@@ -47,6 +50,7 @@ if TYPE_CHECKING:
 ASSISTANT_DIRNAME = "assistant"
 MAX_MESSAGE_CHARS = 20_000
 TITLE_CHARS = 40
+MAX_IDENTITY_CHARS = 4_000
 MAX_REVIEW_CONCURRENCY = 4
 MAX_REPORTED = 30
 SHORT_CHARS = 80
@@ -160,14 +164,24 @@ def _replaces(entry: Mapping[str, object], pending: Mapping[str, object]) -> boo
     return entry.get("operation") == pending.get("operation")
 
 
+def _identity(payload: Mapping[str, object]) -> str:
+    raw = payload.get("identity", "")
+    if not isinstance(raw, str) or len(raw) > MAX_IDENTITY_CHARS:
+        raise BridgeError.invalid_argument(f"identity must be text of at most {MAX_IDENTITY_CHARS} characters.", field="identity")
+    return raw.strip()
+
+
 def build_assistant_handlers(
     service: "TaskService",
     *,
     load_snapshot: Handler,
     update_segment: Handler,
     regenerate_outputs: Handler,
+    http_client_factory: Callable[..., httpx.Client] | None = None,
 ) -> dict[str, Handler]:
     store = SessionStore(service.prompts_cache_root / ASSISTANT_DIRNAME)
+    fetch_client = http_client_factory or proxy_aware_http_client_factory(service.settings_store)
+    windows: dict[tuple[str, str], int] = {}
     tasks = TaskAccess(load_snapshot=load_snapshot, update_segment=update_segment, regenerate_outputs=regenerate_outputs)
 
     def session_of(payload: Mapping[str, object]) -> Session:
@@ -218,6 +232,16 @@ def build_assistant_handlers(
         except BridgeError:
             review = None
         return model, review
+
+    def context_window(model: ModelConfig) -> int:
+        if model.context_window > 0:
+            return model.context_window
+        key = (model.base_url, model.model_id)
+        if key not in windows:
+            windows[key] = (
+                detect_context_window(model, fetch_client) or known_context_window(model.model_id) or DEFAULT_CONTEXT_WINDOW
+            )
+        return windows[key]
 
     def save(session: Session, workspace: Workspace, proposals: Sequence[Proposal]) -> list[Proposal]:
         with session.store_lock:
@@ -364,8 +388,12 @@ def build_assistant_handlers(
     def turn(session: Session, text: str) -> None:
         model, review = models()
         settings = service.settings_store.load_all()
+        window = context_window(model)
         with session.lock:
             sources = [dict(item) for item in session.sources]
+            identity = session.identity
+            session.context_window = window
+            before = session.usage
         emit(session, "doing", {"what": "loading"})
         workspace, errors = load_workspace(service, sources, tasks)
         if errors:
@@ -387,6 +415,8 @@ def build_assistant_handlers(
                         should_stop=session.stop.is_set,
                         reviewer=reviewer(workspace, review, review_client),
                         instructions=settings.assistant.instructions,
+                        identity=identity,
+                        context_window=window,
                     ),
                     history=tuple(session.history),
                     user_text=user_text,
@@ -399,13 +429,25 @@ def build_assistant_handlers(
                 if review_client is not None:
                     await review_client.aclose()
 
-        run_async(session, main)
+        try:
+            run_async(session, main)
+        finally:
+            with session.lock:
+                after = session.usage
+            spent = {
+                "input_tokens": after.input_tokens - before.input_tokens,
+                "output_tokens": after.output_tokens - before.output_tokens,
+                "cached_input_tokens": after.cached_input_tokens - before.cached_input_tokens,
+            }
+            if any(spent.values()):
+                emit(session, "tokens", spent)
 
     def send(payload: Mapping[str, object]) -> dict[str, object]:
         text = expect_string(payload, "message").strip()
         if not text or len(text) > MAX_MESSAGE_CHARS:
             raise BridgeError.invalid_argument(f"message must be 1 to {MAX_MESSAGE_CHARS} characters.", field="message")
         models()
+        identity = _identity(payload)
         raw_session = payload.get("session_id")
         if isinstance(raw_session, str) and raw_session:
             session = store.load(raw_session)
@@ -413,6 +455,7 @@ def build_assistant_handlers(
             session = store.create(uuid.uuid4().hex[:12], text[:TITLE_CHARS].replace("\n", " "))
             raw_sources = payload.get("sources")
             session.add_sources([dict(item) for item in raw_sources if isinstance(item, Mapping)] if isinstance(raw_sources, list) else [])
+            session.identity = identity
         start(session, lambda: turn(session, text), before=lambda: emit(session, "user", {"text": text}))
         return session.summary()
 
@@ -428,9 +471,10 @@ def build_assistant_handlers(
                 "doing": dict(session.doing),
                 "usage": session.usage.to_dict(),
                 "context_tokens": session.context_tokens,
-                "context_window": CONTEXT_WINDOW,
+                "context_window": session.context_window or DEFAULT_CONTEXT_WINDOW,
                 "sources": [dict(item) for item in session.sources],
                 "backup": session.backup,
+                "identity": session.identity,
             }
 
     def stop(payload: Mapping[str, object]) -> dict[str, object]:
@@ -506,6 +550,14 @@ def build_assistant_handlers(
             session.backup = value
         store.persist(session)
         return {"backup": value}
+
+    def set_identity(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        identity = _identity(payload)
+        with session.lock:
+            session.identity = identity
+        store.persist(session)
+        return {"identity": identity}
 
     def proposals(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -655,16 +707,19 @@ def build_assistant_handlers(
             sources = [dict(item) for item in session.sources]
             history = list(session.history)
             tokens = session.context_tokens
+            identity = session.identity
+            window = session.context_window or DEFAULT_CONTEXT_WINDOW
         books = sum(1 for item in sources if item.get("kind") in {"task", "epub", "txt"})
         summary = history[0].content.removeprefix(SUMMARY_LEAD).strip() if history and history[0].content.startswith(SUMMARY_LEAD) else ""
         return {
             "system_prompt": build_system_prompt(
-                books=books, tables=len(sources) - books, instructions=settings.assistant.instructions
+                books=books, tables=len(sources) - books, instructions=settings.assistant.instructions, identity=identity
             ),
             "summary": summary,
             "messages": len(history),
             "context_tokens": tokens,
-            "context_window": CONTEXT_WINDOW,
+            "context_window": window,
+            "usage": session.usage.to_dict(),
             "sources": sources,
         }
 
@@ -681,6 +736,7 @@ def build_assistant_handlers(
         "assistant.resolve_sources": resolve_sources,
         "assistant.set_sources": set_sources,
         "assistant.set_backup": set_backup,
+        "assistant.set_identity": set_identity,
         "assistant.proposals": proposals,
         "assistant.changes": changes,
         "assistant.resolve": resolve,

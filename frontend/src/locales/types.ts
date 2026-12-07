@@ -1108,6 +1108,10 @@ export interface Messages {
     rejected: string;
     stopped: string;
     stepLimit: string;
+    tokensIn: string;
+    tokensOut: string;
+    tokensCached: string;
+    keepGoing: string;
     plan: string;
     thought: string;
     steps: string;
@@ -1153,6 +1157,7 @@ export interface Messages {
     systemPrompt: string;
     compact: string;
     instructions: string;
+    identity: string;
     resetDefault: string;
     backupTitle: string;
     backupYes: string;
@@ -1665,6 +1670,7 @@ export interface Messages {
     limits: string;
     limitsHint: string;
     inputTokenLimit: string;
+    contextWindow: string;
     inputTokenLimitHelp: string;
     outputTokenLimit: string;
     outputTokenLimitHelp: string;

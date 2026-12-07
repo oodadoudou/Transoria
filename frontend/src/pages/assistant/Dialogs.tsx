@@ -163,7 +163,14 @@ export function ContextDialog({
               {compactNumber(context.context_tokens)} / {compactNumber(context.context_window)}
             </span>
           </div>
-          <div className={styles.changeMeta}>{format(m.contextMessages, { n: context.messages })}</div>
+          <div className={styles.changeMeta}>
+            {[
+              format(m.contextMessages, { n: context.messages }),
+              `${m.tokensIn} ${compactNumber(context.usage.input_tokens)}`,
+              `${m.tokensOut} ${compactNumber(context.usage.output_tokens)}`,
+              `${m.tokensCached} ${compactNumber(context.usage.cached_input_tokens)}`,
+            ].join(" · ")}
+          </div>
           {context.summary ? (
             <section className={styles.contextSection}>
               <h3>{m.summary}</h3>
