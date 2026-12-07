@@ -12,6 +12,7 @@ export type TranslationPage =
   | "settings"
   | "glossary"
   | "proofreading"
+  | "agent"
   | "textPreserve"
   | "preReplacement"
   | "postReplacement"
@@ -111,6 +112,7 @@ function coerceRoute(value: unknown): Route {
           "settings",
           "glossary",
           "proofreading",
+          "agent",
           "textPreserve",
           "preReplacement",
           "postReplacement",
@@ -185,6 +187,7 @@ export const DEFAULT_PROOFREADING_FILTERS: ProofreadingFilterKey[] = [
 export interface ProofreadingLaunchState {
   taskId: string | null;
   filters: ProofreadingFilterKey[];
+  segmentId: string | null;
 }
 
 interface TaskState {
@@ -194,6 +197,7 @@ interface TaskState {
   openProofreadingTask: (
     taskId: string,
     filters?: ProofreadingFilterKey[],
+    segmentId?: string | null,
   ) => void;
   consumeProofreadingLaunch: () => ProofreadingLaunchState;
   translationGlossary: ModuleGlossaryRules;
@@ -220,19 +224,19 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     persistRoute(route);
     set({ route });
   },
-  proofreadingLaunch: { taskId: null, filters: [] },
-  openProofreadingTask: (taskId, filters = []) =>
+  proofreadingLaunch: { taskId: null, filters: [], segmentId: null },
+  openProofreadingTask: (taskId, filters = [], segmentId = null) =>
     set(() => {
       const route: Route = { module: "translation", page: "proofreading" };
       persistRoute(route);
       return {
         route,
-        proofreadingLaunch: { taskId, filters },
+        proofreadingLaunch: { taskId, filters, segmentId },
       };
     }),
   consumeProofreadingLaunch: () => {
     const launch = get().proofreadingLaunch;
-    set({ proofreadingLaunch: { taskId: null, filters: [] } });
+    set({ proofreadingLaunch: { taskId: null, filters: [], segmentId: null } });
     return launch;
   },
   translationGlossary: initialTranslationGlossary,

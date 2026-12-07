@@ -53,6 +53,7 @@ function buildTree(messages: ReturnType<typeof useMessages>): {
           { page: "run", label: t.run },
           { page: "glossary", label: t.glossary },
           { page: "proofreading", label: t.proofreading },
+          { page: "agent", label: t.agent },
           { page: "presets", label: t.presets },
           { page: "prompt", label: t.prompt },
           { page: "settings", label: t.settings },

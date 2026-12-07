@@ -3,6 +3,7 @@ import type { TranslationPage } from "@/store/useTaskStore";
 import { PlaceholderPage } from "../PlaceholderPage";
 import { WorkflowPresetsPage } from "../shared/WorkflowPresetsPage";
 import { GlossaryPage } from "./GlossaryPage";
+import { AgentPage } from "./AgentPage";
 import { ProofreadingPage } from "./ProofreadingPage";
 import { PromptPage } from "./PromptPage";
 import { RunPage } from "./RunPage";
@@ -22,6 +23,7 @@ export function TranslationModule({ page }: TranslationModuleProps) {
   if (page === "presets") return <WorkflowPresetsPage owner="translation" />;
   if (page === "glossary") return <GlossaryPage />;
   if (page === "proofreading") return <ProofreadingPage />;
+  if (page === "agent") return <AgentPage />;
   if (page === "textPreserve") return <TextPreservePage />;
   if (page === "preReplacement")
     return <TranslationReplacementPage group="pre" />;

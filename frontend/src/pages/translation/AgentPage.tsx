@@ -1,0 +1,326 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  BridgeError,
+  proofreadingBridge,
+  type AgentEvent,
+  type ReviewSuggestion,
+  type TaskHeader,
+} from "@/bridge";
+import { IconButton } from "@/components/IconButton";
+import { PlusIcon, SendIcon, StopIcon, TrashIcon } from "@/components/Icon";
+import { Panel } from "@/components/Panel";
+import { QuickSwitchModal } from "@/components/QuickSwitchModal";
+import { format, useMessages } from "@/locales";
+import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfilesStore";
+import { useModuleSettings } from "@/store/useSettingsStore";
+import { useTaskStore } from "@/store/useTaskStore";
+import { AgentProposals } from "./AgentProposals";
+import { useAgentSession } from "./useAgentSession";
+import styles from "./AgentPage.module.css";
+
+function compact(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 10_000) return `${Math.round(value / 1000)}k`;
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
+  return String(value);
+}
+
+function errorText(error: unknown): string {
+  return BridgeError.isBridgeError(error) ? error.message : String(error);
+}
+
+export function AgentPage() {
+  const messages = useMessages();
+  const m = messages.translation.agentPage;
+  const navigate = useTaskStore((state) => state.navigate);
+  const openProofreadingTask = useTaskStore((state) => state.openProofreadingTask);
+  const profiles = useModelProfiles();
+  const app = useModuleSettings("app").draft;
+  const [tasks, setTasks] = useState<TaskHeader[] | null>(null);
+  const [taskId, setTaskId] = useState<string | null>(null);
+  const [sources, setSources] = useState<Map<string, string>>(new Map());
+  const [suggestions, setSuggestions] = useState<ReviewSuggestion[]>([]);
+  const [resolving, setResolving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [picker, setPicker] = useState(false);
+  const timelineRef = useRef<HTMLDivElement>(null);
+
+  const loadSuggestions = useCallback(async () => {
+    if (!taskId) return;
+    try {
+      setSuggestions((await proofreadingBridge.reviewSuggestions(taskId)).suggestions);
+    } catch (err) {
+      setNotice(errorText(err));
+    }
+  }, [taskId]);
+
+  const agent = useAgentSession(taskId, loadSuggestions);
+
+  useEffect(() => {
+    proofreadingBridge
+      .listTasks()
+      .then((result) => {
+        setTasks(result.tasks);
+        setTaskId(result.tasks[0]?.id ?? null);
+      })
+      .catch((err) => {
+        setTasks([]);
+        setNotice(errorText(err));
+      });
+  }, []);
+
+  useEffect(() => {
+    setSources(new Map());
+    setSuggestions([]);
+    if (!taskId) return;
+    let cancelled = false;
+    proofreadingBridge
+      .loadSnapshot(taskId)
+      .then((snapshot) => {
+        if (!cancelled) setSources(new Map(snapshot.items.map((item) => [item.segment_id, item.src])));
+      })
+      .catch((err) => !cancelled && setNotice(errorText(err)));
+    void loadSuggestions();
+    return () => {
+      cancelled = true;
+    };
+  }, [taskId, loadSuggestions]);
+
+  useEffect(() => {
+    const node = timelineRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [agent.events.length, agent.running]);
+
+  const sessionSuggestions = useMemo(
+    () =>
+      suggestions.filter((item) => item.source === "agent" && item.session_id === agent.sessionId),
+    [suggestions, agent.sessionId],
+  );
+
+  const resolve = async (action: "accept" | "reject" | "undo", ids: string[], editedDst?: string) => {
+    if (!taskId) return;
+    setResolving(true);
+    setNotice(null);
+    try {
+      const result = await proofreadingBridge.resolveReviewSuggestions(taskId, action, ids, editedDst);
+      setSuggestions(result.suggestions);
+      if (result.skipped.length > 0) setNotice(m.stale);
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  const modelId = app?.active_translation_agent_model_id ?? null;
+  const model = modelId ? profiles.profiles.find((item) => item.id === modelId) : undefined;
+
+  const submit = async () => {
+    const text = draft.trim();
+    if (!text || agent.running || !model) return;
+    if (await agent.send(text)) setDraft("");
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submit();
+    }
+  };
+
+  if (tasks !== null && tasks.length === 0) {
+    return (
+      <Panel title={m.title} className={styles.page}>
+        <p className={styles.empty}>{m.noTasks}</p>
+      </Panel>
+    );
+  }
+
+  const usageText = format(m.usage, {
+    input: compact(agent.usage.input_tokens),
+    output: compact(agent.usage.output_tokens),
+  });
+
+  return (
+    <Panel title={m.title} className={styles.page}>
+      <div className={styles.toolbar}>
+        <select
+          className={styles.taskSelect}
+          value={taskId ?? ""}
+          onChange={(event) => setTaskId(event.target.value || null)}
+          aria-label={m.task}
+        >
+          {(tasks ?? []).map((task) => (
+            <option key={task.id} value={task.id}>
+              {task.id}
+            </option>
+          ))}
+        </select>
+        <select
+          className={styles.sessionSelect}
+          value={agent.sessionId ?? ""}
+          onChange={(event) => agent.selectSession(event.target.value || null)}
+          aria-label={m.session}
+        >
+          {agent.sessionId === null ? <option value="">{m.newSession}</option> : null}
+          {agent.sessions.map((session) => (
+            <option key={session.session_id} value={session.session_id}>
+              {session.title}
+            </option>
+          ))}
+        </select>
+        <IconButton label={m.newSession} onClick={agent.newSession} disabled={agent.sessionId === null}>
+          <PlusIcon />
+        </IconButton>
+        <IconButton
+          label={m.deleteSession}
+          onClick={() => void agent.remove()}
+          disabled={agent.sessionId === null || agent.running}
+        >
+          <TrashIcon />
+        </IconButton>
+        <button type="button" className={styles.modelButton} onClick={() => setPicker(true)} title={m.model}>
+          <span className={styles.modelLabel}>{m.model}</span>
+          <span className={model ? styles.modelName : styles.modelMissing}>
+            {model?.display_name ?? m.noModel}
+          </span>
+        </button>
+        <span className={styles.usage} title={format(m.usageCached, { n: agent.usage.cached_input_tokens })}>
+          {usageText}
+        </span>
+      </div>
+      <div className={styles.layout}>
+        <section className={styles.chat}>
+          <div className={styles.timeline} ref={timelineRef}>
+            {agent.events.map((event) => (
+              <TimelineEvent key={event.seq} event={event} />
+            ))}
+            {agent.running ? (
+              <div className={styles.doing}>
+                <span className={styles.pulse} aria-hidden="true" />
+                {agent.doing.what === "tool" && agent.doing.tool ? m.tools[agent.doing.tool] : m.thinking}
+              </div>
+            ) : null}
+          </div>
+          <div className={styles.composer}>
+            <div className={styles.quickPrompts}>
+              {m.quickPrompts.map((prompt) => (
+                <button
+                  key={prompt.label}
+                  type="button"
+                  className={styles.quickPrompt}
+                  title={prompt.text}
+                  onClick={() => setDraft(prompt.text)}
+                >
+                  {prompt.label}
+                </button>
+              ))}
+            </div>
+            <div className={styles.inputRow}>
+              <textarea
+                className={styles.input}
+                value={draft}
+                rows={3}
+                aria-label={m.message}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={onKeyDown}
+              />
+              {agent.running ? (
+                <IconButton label={m.stop} className={styles.stopButton} onClick={() => void agent.stop()}>
+                  <StopIcon />
+                </IconButton>
+              ) : (
+                <IconButton
+                  label={m.send}
+                  className={styles.sendButton}
+                  onClick={() => void submit()}
+                  disabled={!draft.trim() || !model || !taskId}
+                >
+                  <SendIcon />
+                </IconButton>
+              )}
+            </div>
+            {agent.error || notice ? <p className={styles.error}>{agent.error ?? notice}</p> : null}
+          </div>
+        </section>
+        <AgentProposals
+          suggestions={sessionSuggestions}
+          sourceOf={(id) => sources.get(id) ?? ""}
+          busy={resolving}
+          onResolve={(action, ids, editedDst) => void resolve(action, ids, editedDst)}
+          onLocate={(id) => taskId && openProofreadingTask(taskId, [], id)}
+        />
+      </div>
+      {picker ? (
+        <QuickSwitchModal
+          title={messages.quickSwitch.titleModel}
+          items={profiles.profiles
+            .filter((profile) => profile.api_key_status !== "missing")
+            .map((profile) => ({ id: profile.id, name: profile.display_name, description: profile.model_id }))}
+          activeId={modelId}
+          emptyMessage={messages.quickSwitch.emptyModel}
+          onSelect={async (id) => {
+            await useModelProfilesStore.getState().selectActive("translation_agent", id);
+          }}
+          onClose={() => setPicker(false)}
+          onManage={() => navigate({ module: "model", page: "general" })}
+        />
+      ) : null}
+    </Panel>
+  );
+}
+
+function TimelineEvent({ event }: { event: AgentEvent }) {
+  const messages = useMessages();
+  const m = messages.translation.agentPage;
+  const checks = messages.translation.proofreadingPage.aiReviewChecks;
+  const [open, setOpen] = useState(false);
+
+  if (event.kind === "user") return <div className={styles.user}>{event.text}</div>;
+  if (event.kind === "assistant") return <div className={styles.assistant}>{event.text}</div>;
+  if (event.kind === "error") return <div className={styles.eventError}>{event.message}</div>;
+  if (event.kind === "stopped") return <div className={styles.note}>{m.stopped}</div>;
+  if (event.kind === "step_limit") return <div className={styles.note}>{m.stepLimit}</div>;
+
+  const isEdit = event.tool === "propose_edits";
+  const detail = isEdit
+    ? [
+        format(m.proposed, { n: event.proposed.length }),
+        event.rejected.length > 0 ? format(m.rejected, { n: event.rejected.length }) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : event.summary;
+  const expandable = event.rejected.length > 0;
+  return (
+    <div className={styles.toolRow}>
+      <button
+        type="button"
+        className={styles.toolLine}
+        onClick={() => expandable && setOpen((value) => !value)}
+        aria-expanded={expandable ? open : undefined}
+        disabled={!expandable}
+      >
+        <span className={styles.toolName}>{m.tools[event.tool] ?? event.tool}</span>
+        {!isEdit && event.arguments ? <span className={styles.toolArgs}>{event.arguments}</span> : null}
+        <span className={event.ok ? styles.toolSummary : styles.toolFailed}>
+          {event.ok ? detail : m.toolFailed}
+        </span>
+      </button>
+      {open ? (
+        <ul className={styles.rejectedList}>
+          {event.rejected.map((item) => (
+            <li key={item.segment_id}>
+              <span className={styles.rejectedId}>{item.segment_id}</span>
+              {item.failed
+                .map((check) => format(checks[check] ?? check, { term: item.dropped_term }))
+                .join("、")}
+              <div className={styles.rejectedText}>{item.suggested_dst}</div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}

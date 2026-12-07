@@ -163,7 +163,7 @@ function isTablePage(route: Route): boolean {
 
 // Frame pages size themselves to the viewport and scroll only their list region.
 function isFramePage(route: Route): boolean {
-  return route.module === "translation" && route.page === "proofreading";
+  return route.module === "translation" && (route.page === "proofreading" || route.page === "agent");
 }
 
 function PageBody({ route }: { route: Route }) {

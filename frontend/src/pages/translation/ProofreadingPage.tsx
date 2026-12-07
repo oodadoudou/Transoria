@@ -712,6 +712,8 @@ export function ProofreadingPage() {
     visiblePromptPresets,
   ]);
 
+  const pendingLocateRef = useRef<string | null>(null);
+
   // Initial: load task list.
   useEffect(() => {
     let cancelled = false;
@@ -727,11 +729,14 @@ export function ProofreadingPage() {
             ? res.tasks.find((task) => task.id === launch.taskId)
             : null;
           setActiveTaskId(requested?.id ?? res.tasks[0].id);
+          pendingLocateRef.current = requested ? launch.segmentId : null;
           setFilters(
             new Set(
-              launch.filters.length > 0
-                ? launch.filters
-                : DEFAULT_PROOFREADING_FILTERS,
+              launch.segmentId
+                ? []
+                : launch.filters.length > 0
+                  ? launch.filters
+                  : DEFAULT_PROOFREADING_FILTERS,
             ),
           );
         }
@@ -2111,6 +2116,16 @@ export function ProofreadingPage() {
     setSelectedSegmentIds(new Set([segmentId]));
     setSelectionAnchorId(segmentId);
   };
+
+  useEffect(() => {
+    const target = pendingLocateRef.current;
+    if (!target || !snapshot) return;
+    pendingLocateRef.current = null;
+    const visibleIndex = filteredItems.findIndex((item) => item.segment_id === target);
+    if (visibleIndex < 0) return;
+    selectSingleSegment(target);
+    virtual.scrollToIndex(visibleIndex);
+  }, [snapshot, filteredItems]);
 
   const selectSingleSegment = (segmentId: string) => {
     setSelectedSegmentId(segmentId);
