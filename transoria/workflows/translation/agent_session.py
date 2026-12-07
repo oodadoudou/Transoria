@@ -12,6 +12,7 @@ from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.workflows.translation.agent_tools import (
+    MAX_OPTIONS,
     TOOL_SPECS,
     BookIndex,
     ToolOutcome,
@@ -34,11 +35,16 @@ _SYSTEM_PROMPT = """\
 
 做法：
 - 先弄清用户要查什么，再用 search、term_usage、list_flags 缩小范围，用 read 对照原文、译文和上下文，确认有错再改。
-- 只改确实有错的地方；依据不足、无法确定时不要改；不要为润色而改。
-- 要检查大段或全书时：先用 glossary_check 查术语是否一致，再用 batch_review 让审校模型分段检查（每次最多 1000 段），根据它返回的问题汇总决定下一步。
-- 用 propose_edits 提交修改：给出改好的整段译文，只动出错的部分，其余字句和标点保持原样；专有名词用术语表或上下文中的译名，不得改回原文写法；保持与原文相同的行数。没通过检查的修改会返回原因，可以据此重新提交。
-- 修改只是建议，由用户决定是否采用。
-- 用用户使用的语言回答，简短说明查了什么、发现了什么、提交了几处修改。"""
+- 只改确实有错的地方；不要为润色而改；人物故意的口吃、粗话、语病不要改顺。依据不足、无法确定时不要改，在回答里列为存疑，写明缺什么依据。
+- 术语表命中只是候选，按条目备注和上下文判断是否适用。译文里没有译名，可能只是用了代词或省略，不算错；用了另一种写法（near variants）或留着原文才要核对。
+- 发现一处错误后，想想同类错误还会出现在哪里（同一个词、同一个名字的其他写法、受它影响的上下文），用 search 找出来一起处理。
+- 同一处错误在多段重复出现（如名字写错）时，用 replace_text 一次处理全书，不要逐段提交；先用 preview 确认命中的都该改，范围过宽时用 src_contains 或 segment_ids 限定。
+- 零散的错误用 propose_edits 提交：old 是当前译文里出错的那几个字，new 是改正后的文字，只动出错的部分。专有名词用术语表或上下文中的译名，不得改回原文写法；不要改变行数。没通过检查的修改会返回原因，可以据此重新提交。
+- 要检查大段或全书时：先用 glossary_check 查术语，再用 batch_review 让审校模型分段检查（每次最多 1000 段），根据它返回的问题汇总决定下一步。
+- 只有用户能决定的事（例如同一个名字有两种写法，统一成哪个），先把证据查清，再用 ask_user 给出最多 3 个选项。
+- 发现今后都适用的规律（例如某角色怎么称呼主角），或用户多次拒绝同一类修改时，用 propose_note 提议写进校对要求。
+- 修改只是建议，由用户决定是否采用；用户拒绝过的修改不会再显示。
+- 用用户使用的语言回答，简短说明：程序检查了多少段、实际读了多少段、提交了几处修改、哪些存疑。"""
 
 
 def build_agent_system_prompt(index: BookIndex, notes: str = "") -> str:
@@ -72,6 +78,8 @@ class TurnUsage:
 
 
 Emit = Callable[[str, Mapping[str, object]], None]
+# Returns the suggestions not shown because the user rejected the same edit before.
+SaveSuggestions = Callable[[Sequence[ReviewSuggestion]], Sequence[ReviewSuggestion]]
 
 
 @dataclass(frozen=True)
@@ -91,7 +99,7 @@ async def run_turn(
     user_text: str,
     record: Callable[[ChatMessage], None],
     emit: Emit,
-    save_suggestions: Callable[[Sequence[ReviewSuggestion]], None],
+    save_suggestions: SaveSuggestions,
     should_stop: Callable[[], bool],
     reviewer: Reviewer | None = None,
     notes: str = "",
@@ -138,6 +146,8 @@ async def run_turn(
         add(response.assistant_message())
         for result in results:
             add(result)
+        if any(call.name == "ask_user" for call in response.tool_calls):
+            return
     emit("step_limit", {"steps": max_steps})
 
 
@@ -164,7 +174,7 @@ async def _run_calls(
     calls: Sequence[ToolCall],
     index: BookIndex,
     emit: Emit,
-    save_suggestions: Callable[[Sequence[ReviewSuggestion]], None],
+    save_suggestions: SaveSuggestions,
     should_stop: Callable[[], bool],
     reviewer: Reviewer | None,
 ) -> list[ChatMessage]:
@@ -177,10 +187,12 @@ async def _run_calls(
         emit("doing", {"what": "tool", "tool": call.name})
         if call.name == "batch_review":
             outcome = await _batch_review(index, call, reviewer, emit, save_suggestions, should_stop)
+        elif call.name in _USER_TOOLS:
+            outcome = _USER_TOOLS[call.name](call, emit)
         else:
             outcome = run_tool(index, call)
-        if outcome.suggestions and call.name != "batch_review":
-            save_suggestions(outcome.suggestions)
+            if outcome.suggestions:
+                outcome = _without_rejected(outcome, save_suggestions(outcome.suggestions))
         emit(
             "tool",
             {
@@ -196,12 +208,47 @@ async def _run_calls(
     return results
 
 
+def _without_rejected(outcome: ToolOutcome, skipped: Sequence[ReviewSuggestion]) -> ToolOutcome:
+    if not skipped:
+        return outcome
+    ids = ", ".join(suggestion.segment_id for suggestion in skipped[:20])
+    return replace(
+        outcome,
+        text=f"{outcome.text}\nnot shown, the user rejected a similar edit of these segments before: {ids}",
+        suggestions=tuple(suggestion for suggestion in outcome.suggestions if suggestion not in skipped),
+    )
+
+
+def _ask_user(call: ToolCall, emit: Emit) -> ToolOutcome:
+    question = str(call.arguments.get("question", "")).strip()
+    raw = call.arguments.get("options")
+    options = [str(item).strip() for item in raw if str(item).strip()][:MAX_OPTIONS] if isinstance(raw, list) else []
+    if not question or not options:
+        return ToolOutcome(text="Error: give a question and 1 to 3 options.", summary="invalid", ok=False)
+    emit("ask", {"question": question, "options": options})
+    return ToolOutcome(text="Shown to the user. Their answer comes as the next message.", summary=question[:60])
+
+
+def _propose_note(call: ToolCall, emit: Emit) -> ToolOutcome:
+    text = str(call.arguments.get("text", "")).strip()
+    if not text:
+        return ToolOutcome(text="Error: text is empty.", summary="invalid", ok=False)
+    emit("note", {"text": text})
+    return ToolOutcome(text="Shown to the user, who decides whether to add it to the notes.", summary=text[:60])
+
+
+_USER_TOOLS: dict[str, Callable[[ToolCall, Emit], ToolOutcome]] = {
+    "ask_user": _ask_user,
+    "propose_note": _propose_note,
+}
+
+
 async def _batch_review(
     index: BookIndex,
     call: ToolCall,
     reviewer: Reviewer | None,
     emit: Emit,
-    save_suggestions: Callable[[Sequence[ReviewSuggestion]], None],
+    save_suggestions: SaveSuggestions,
     should_stop: Callable[[], bool],
 ) -> ToolOutcome:
     if reviewer is None:
@@ -222,6 +269,7 @@ async def _batch_review(
     failures: list[str] = []
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
+    repeated: list[ReviewSuggestion] = []
     emit("doing", {"what": "tool", "tool": call.name, "done": 0, "total": len(positions)})
 
     async def run(group: Sequence[int]) -> None:
@@ -235,10 +283,10 @@ async def _batch_review(
                 failures.append(f"{index.segments[group[0]].segment_id}: {str(exc)[:200]}")
             else:
                 reviewed += len(group)
-                suggestions.extend(result.suggestions)
+                skipped = save_suggestions(result.suggestions) if result.suggestions else ()
+                repeated.extend(skipped)
+                suggestions.extend(item for item in result.suggestions if item not in skipped)
                 rejections.extend(result.rejections)
-                if result.suggestions:
-                    save_suggestions(result.suggestions)
                 emit(
                     "usage",
                     TurnUsage(
@@ -258,6 +306,7 @@ async def _batch_review(
         f"suggestions shown to the user: {len(suggestions)}"
         + (f" ({', '.join(f'{issue} {count}' for issue, count in by_issue.most_common())})" if by_issue else ""),
         f"rejected by checks: {len(rejections)}",
+        *([f"not shown, rejected by the user before: {len(repeated)}"] if repeated else []),
     ]
     if failures:
         lines.append(f"failed requests: {len(failures)}; first: {failures[0]}")

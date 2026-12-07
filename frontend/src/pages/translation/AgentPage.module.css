@@ -127,6 +127,58 @@
   font-size: 12px;
 }
 
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.option {
+  padding: 5px 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.option:hover:not(:disabled) {
+  background: var(--panel-soft);
+}
+
+.option:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.noteProposal {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--panel-soft);
+}
+
+.noteText {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .eventError {
   padding: 8px 10px;
   border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--hairline));
@@ -339,7 +391,12 @@
 }
 
 .proposalsHead {
-  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 14px;
   border-bottom: 1px solid var(--hairline);
   color: var(--ink);
   font-size: 13px;
@@ -397,6 +454,40 @@
 
 .cardDone {
   background: var(--panel-soft);
+}
+
+.cardSelected {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--focus-ring);
+}
+
+.batch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batch > .card + .card {
+  margin-left: 12px;
+}
+
+.batchName {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batchToggle,
+.batchToggleOpen {
+  margin-left: auto;
+}
+
+.batchToggleOpen svg {
+  transform: rotate(180deg);
 }
 
 .cardHead {

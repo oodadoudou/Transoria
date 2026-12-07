@@ -1131,6 +1131,9 @@ export const en: Messages = {
         glossary_check: "Glossary check",
         batch_review: "Batch review",
         propose_edits: "Propose edits",
+        replace_text: "Replace all",
+        ask_user: "Question",
+        propose_note: "Suggest note",
       },
       toolFailed: "Failed",
       proposed: "{n} passed checks",
@@ -1156,6 +1159,10 @@ export const en: Messages = {
       removePrompt: "Remove quick prompt",
       notes: "Proofreading notes",
       save: "Save",
+      selected: "{n} selected",
+      expand: "Expand",
+      addNote: "Add to notes",
+      noteAdded: "Added",
       quickPrompts: [
         {
           label: "Whole book",
@@ -1207,6 +1214,7 @@ export const en: Messages = {
         function_word_residue: "Function-word residue",
         target_language_weak: "Not enough target language",
         glossary_dropped: "Drops glossary term “{term}”",
+        fragment_not_found: "Edited text not found in the translation",
       },
       aiReviewView: "Review one by one",
       aiReviewClose: "Close",

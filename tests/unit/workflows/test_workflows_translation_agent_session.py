@@ -40,9 +40,14 @@ def _batch_call(**arguments) -> ChatResponse:
     )
 
 
-def _turn(index: BookIndex, client: ScriptedClient, reviewer: Reviewer | None):
+def _turn(index: BookIndex, client: ScriptedClient, reviewer: Reviewer | None, rejected: frozenset[str] = frozenset()):
     events: list[tuple[str, dict]] = []
     saved: list[str] = []
+
+    def save(items: Sequence[ReviewSuggestion]) -> list[ReviewSuggestion]:
+        saved.extend(item.segment_id for item in items if item.segment_id not in rejected)
+        return [item for item in items if item.segment_id in rejected]
+
     asyncio.run(
         run_turn(
             client=client,
@@ -54,7 +59,7 @@ def _turn(index: BookIndex, client: ScriptedClient, reviewer: Reviewer | None):
             user_text="查全书",
             record=lambda message: None,
             emit=lambda kind, data: events.append((kind, dict(data))),
-            save_suggestions=lambda items: saved.extend(item.segment_id for item in items),
+            save_suggestions=save,
             should_stop=lambda: False,
             reviewer=reviewer,
         )
@@ -127,3 +132,52 @@ def test_user_notes_are_added_to_the_system_prompt() -> None:
 
     assert "用户的校对要求" not in agent_session.build_agent_system_prompt(index, "  ")
     assert agent_session.build_agent_system_prompt(index, "민지 是女性\n").endswith("用户的校对要求：\n민지 是女性")
+
+
+def _calls(*calls: tuple[str, dict]) -> ChatResponse:
+    return ChatResponse(
+        content="",
+        usage=TokenUsage(),
+        tool_calls=tuple(ToolCall(id=f"c{n}", name=name, arguments=args) for n, (name, args) in enumerate(calls)),
+    )
+
+
+def test_ask_user_ends_the_turn_and_note_is_shown() -> None:
+    client = ScriptedClient(
+        _calls(
+            ("propose_note", {"text": "민지 称主角为前辈"}),
+            ("ask_user", {"question": "统一成哪个？", "options": ["李治雄", "李智雄", "", "x", "y"]}),
+        ),
+        ChatResponse(content="不该被调用", usage=TokenUsage()),
+    )
+
+    events, _saved = _turn(_index(2), client, None)
+
+    assert len(client.requests) == 1
+    assert ("note", {"text": "민지 称主角为前辈"}) in events
+    assert ("ask", {"question": "统一成哪个？", "options": ["李治雄", "李智雄", "x"]}) in events
+    assert events[-1][0] == "tool"
+
+
+def test_edits_rejected_before_are_not_shown_and_the_model_is_told() -> None:
+    client = ScriptedClient(
+        _calls(
+            (
+                "propose_edits",
+                {
+                    "edits": [
+                        {"segment_id": "0:0", "old": "译文", "new": "改文", "issue": "other", "reason": "x"},
+                        {"segment_id": "0:1", "old": "译文", "new": "改文", "issue": "other", "reason": "x"},
+                    ]
+                },
+            )
+        ),
+        ChatResponse(content="好", usage=TokenUsage()),
+    )
+
+    events, saved = _turn(_index(2), client, None, rejected=frozenset({"0:1"}))
+
+    assert saved == ["0:0"]
+    tool = next(data for kind, data in events if kind == "tool")
+    assert tool["proposed"] == ["0:0"]
+    assert "rejected a similar edit of these segments before: 0:1" in client.requests[1].history[-1].content

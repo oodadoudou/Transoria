@@ -10,10 +10,11 @@ import json
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from transoria.domain import Language
 from transoria.llm.tools import ToolCall, ToolSpec
+from transoria.tools.replacement import ReplacementRule, apply_rules
 from transoria.workflows.translation.review import (
     ISSUE_TYPES,
     GlossaryTerm,
@@ -21,6 +22,7 @@ from transoria.workflows.translation.review import (
     ReviewProposal,
     ReviewRejection,
     ReviewSuggestion,
+    apply_fragment,
     gate_proposal,
 )
 from transoria.workflows.translation.rules import Glossary
@@ -31,6 +33,9 @@ MAX_LIST = 50
 MAX_READ_AROUND = 20
 MAX_EDITS_PER_CALL = 20
 MAX_BATCH_REVIEW = 1000
+MAX_REPLACE = 2000
+MAX_SAMPLES = 10
+MAX_OPTIONS = 3
 
 
 @dataclass(frozen=True)
@@ -173,7 +178,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         name="glossary_check",
         description=(
             "Check every glossary term across the whole book: for each term, how many segments contain the "
-            "source term and in how many the translation lacks the glossary translation. Worst terms first."
+            "source term, and where the translation lacks the glossary translation, whether it uses a near "
+            "variant (likely a wrong rendering), keeps the source text, uses part of the name, or none of these "
+            "(often a pronoun or omission, not an error). Most suspicious terms first."
         ),
         parameters=_object({"limit": {**_INT, "description": f"At most {MAX_LIST}. Default 30."}}),
     ),
@@ -197,9 +204,10 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="propose_edits",
         description=(
-            "Propose corrected translations. Each edit gives the whole corrected translation of one segment, "
-            "changing only what is wrong. Edits are checked (line count, source residue, glossary) and only "
-            "passing edits are shown to the user, who decides whether to apply them."
+            "Propose corrections to single segments. Each edit replaces old, the wrong text copied exactly from "
+            "the current translation, with new; old must occur once in that translation. Several edits may "
+            "target one segment. Edits are checked (line count, source residue, glossary) and only passing edits "
+            "are shown to the user, who decides whether to apply them."
         ),
         parameters=_object(
             {
@@ -208,16 +216,58 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                     "items": _object(
                         {
                             "segment_id": _STR,
-                            "dst": _STR,
+                            "old": _STR,
+                            "new": _STR,
                             "issue": {"type": "string", "enum": list(ISSUE_TYPES)},
                             "reason": _STR,
                         },
-                        ["segment_id", "dst", "issue", "reason"],
+                        ["segment_id", "old", "new", "issue", "reason"],
                     ),
                 }
             },
             ["edits"],
         ),
+    ),
+    ToolSpec(
+        name="replace_text",
+        description=(
+            "Fix the same wrong text in many segments at once, such as a misspelt name, with the replacement "
+            "engine. Changes the translations in scope where find matches; src_contains keeps only segments whose "
+            "source contains that text, segment_ids limits the scope. preview returns the match count and samples "
+            "without proposing. Otherwise every passing change is proposed and shown to the user as one group."
+        ),
+        parameters=_object(
+            {
+                "find": {**_STR, "description": "Text to find in translations, or a regular expression when regex is true."},
+                "replace": _STR,
+                "regex": {"type": "boolean"},
+                "src_contains": _STR,
+                "segment_ids": {"type": "array", "items": _STR},
+                "issue": {"type": "string", "enum": list(ISSUE_TYPES)},
+                "reason": _STR,
+                "preview": {"type": "boolean"},
+            },
+            ["find", "replace", "issue", "reason"],
+        ),
+    ),
+    ToolSpec(
+        name="ask_user",
+        description=(
+            "Ask the user a question only they can decide, after gathering the evidence, with up to "
+            f"{MAX_OPTIONS} short options, recommended first. The turn ends; the answer comes as the next message."
+        ),
+        parameters=_object(
+            {"question": _STR, "options": {"type": "array", "items": _STR, "maxItems": MAX_OPTIONS}},
+            ["question", "options"],
+        ),
+    ),
+    ToolSpec(
+        name="propose_note",
+        description=(
+            "Suggest a lasting rule for the user's proofreading notes, such as how a character addresses another, "
+            "or a kind of edit the user keeps rejecting. The user decides whether to add it."
+        ),
+        parameters=_object({"text": _STR}, ["text"]),
     ),
 )
 
@@ -372,27 +422,51 @@ def _term_usage(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcom
     term = str(arguments.get("src", "")).strip()
     if not term:
         raise ValueError("src is empty")
+    entries = [record for record in index.glossary_records if str(record.get("src", "")).strip() == term]
     raw_variants = arguments.get("variants")
     variants = [str(item) for item in raw_variants if str(item)] if isinstance(raw_variants, list) else []
     if not variants:
-        variants = [
-            str(record.get("dst", ""))
-            for record in index.glossary_records
-            if str(record.get("src", "")).strip() == term and record.get("dst")
-        ]
+        variants = [str(record.get("dst", "")) for record in entries if record.get("dst")]
     hits = [segment for segment in index.segments if term in segment.src]
     lines = [f"segments whose source contains {term!r}: {len(hits)}"]
+    lines.extend(f"glossary note: {record['info']}" for record in entries if record.get("info"))
     for variant in variants:
         lines.append(f"translation contains {variant!r}: {sum(variant in segment.dst for segment in hits)}")
     if not variants:
         lines.append("no glossary translation; pass variants to count")
     none = [segment for segment in hits if not any(variant in segment.dst for variant in variants)]
     if variants:
+        near: Counter[str] = Counter()
+        for segment in none:
+            for variant in variants:
+                near.update(near_variants(segment.dst, variant))
         lines.append(f"using none of these: {len(none)}")
+        if near:
+            lines.append("near variants: " + ", ".join(f"{text} ×{count}" for text, count in near.most_common(10)))
         lines.extend(
             f"{segment.segment_id} | {_snippet(segment.src)} | {_snippet(segment.dst)}" for segment in none[:30]
         )
     return ToolOutcome(text=_bounded(lines), summary=f"{len(hits)}")
+
+
+def _gated(index: BookIndex, segment: Segment, dst: str, issue: str, reason: str) -> ReviewSuggestion | ReviewRejection | None:
+    return gate_proposal(
+        ReviewProposal(
+            segment_id=segment.segment_id,
+            dst=dst,
+            issue=issue if issue in ISSUE_TYPES else "other",
+            reason=reason,
+        ),
+        ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst),
+        glossary=index.matched_terms(segment.src),
+        source_language=index.source_language,
+        target_language=index.target_language,
+    )
+
+
+def _rejection_text(rejection: ReviewRejection) -> str:
+    detail = f" (dropped glossary term {rejection.dropped_term!r})" if rejection.dropped_term else ""
+    return f"rejected by checks: {', '.join(rejection.failed)}{detail}"
 
 
 def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
@@ -401,8 +475,7 @@ def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOut
         raise ValueError("edits must be a non-empty list")
     if len(raw_edits) > MAX_EDITS_PER_CALL:
         raise ValueError(f"at most {MAX_EDITS_PER_CALL} edits per call")
-    suggestions: list[ReviewSuggestion] = []
-    rejections: list[ReviewRejection] = []
+    drafts: dict[str, tuple[str, str, list[str]]] = {}
     lines: list[str] = []
     for raw in raw_edits:
         if not isinstance(raw, Mapping):
@@ -413,25 +486,30 @@ def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOut
         if segment is None:
             lines.append(f"{segment_id}: unknown segment id")
             continue
-        issue = str(raw.get("issue") or "other")
-        outcome = gate_proposal(
-            ReviewProposal(
-                segment_id=segment_id,
-                dst=str(raw.get("dst", "")),
-                issue=issue if issue in ISSUE_TYPES else "other",
-                reason=str(raw.get("reason", "")),
-            ),
-            ReviewItem(segment_id=segment_id, src=segment.src, dst=segment.dst),
-            glossary=index.matched_terms(segment.src),
-            source_language=index.source_language,
-            target_language=index.target_language,
-        )
+        text, issue, reasons = drafts.get(segment_id, (segment.dst, str(raw.get("issue") or "other"), []))
+        old = str(raw.get("old", ""))
+        try:
+            text = apply_fragment(text, old, str(raw.get("new", "")))
+        except ValueError as exc:
+            problem = (
+                "old occurs more than once; add neighbouring characters"
+                if str(exc) == "fragment_ambiguous"
+                else "old is not in the current translation"
+            )
+            lines.append(f"{segment_id}: {problem}. Current translation: {text}")
+            continue
+        drafts[segment_id] = (text, issue, [*reasons, str(raw.get("reason", ""))])
+    suggestions: list[ReviewSuggestion] = []
+    rejections: list[ReviewRejection] = []
+    for segment_id, (text, issue, reasons) in drafts.items():
+        segment = index.get(segment_id)
+        assert segment is not None
+        outcome = _gated(index, segment, text, issue, "；".join(reason for reason in reasons if reason))
         if outcome is None:
             lines.append(f"{segment_id}: unchanged, dropped")
         elif isinstance(outcome, ReviewRejection):
             rejections.append(outcome)
-            detail = f" (dropped glossary term {outcome.dropped_term!r})" if outcome.dropped_term else ""
-            lines.append(f"{segment_id}: rejected by checks: {', '.join(outcome.failed)}{detail}")
+            lines.append(f"{segment_id}: {_rejection_text(outcome)}")
         else:
             suggestions.append(outcome)
             lines.append(f"{segment_id}: proposed")
@@ -443,26 +521,169 @@ def _propose_edits(index: BookIndex, arguments: Mapping[str, object]) -> ToolOut
     )
 
 
+def _change_snippet(before: str, after: str, margin: int = 12) -> str:
+    start = 0
+    while start < min(len(before), len(after)) and before[start] == after[start]:
+        start += 1
+    end = 0
+    while end < min(len(before), len(after)) - start and before[-1 - end] == after[-1 - end]:
+        end += 1
+    left = max(0, start - margin)
+    return (
+        f"{before[left:len(before) - end + margin]} => {after[left:len(after) - end + margin]}".replace("\n", " / ")
+    )
+
+
+def _replace_text(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
+    find = str(arguments.get("find", ""))
+    substitute = str(arguments.get("replace", ""))
+    if not find:
+        raise ValueError("find is empty")
+    if find == substitute and not arguments.get("regex"):
+        raise ValueError("find and replace are the same")
+    raw_ids = arguments.get("segment_ids")
+    if isinstance(raw_ids, list) and raw_ids:
+        missing = [str(item) for item in raw_ids if str(item) not in index.position]
+        if missing:
+            raise ValueError(f"unknown segment ids: {', '.join(missing[:10])}")
+        scope = [index.segments[position] for position in sorted({index.position[str(item)] for item in raw_ids})]
+    else:
+        scope = list(index.segments)
+    src_contains = str(arguments.get("src_contains") or "")
+    if src_contains:
+        scope = [segment for segment in scope if src_contains in segment.src]
+    rule = ReplacementRule(src=find, dst=substitute, regex=bool(arguments.get("regex")), case_sensitive=True)
+    changes: list[tuple[Segment, str]] = []
+    for segment in scope:
+        result = apply_rules(segment.dst, [rule])
+        if result.errors:
+            raise ValueError(result.errors[0])
+        if result.replacement_count:
+            changes.append((segment, result.text))
+    if not changes:
+        return ToolOutcome(text=f"no translation in scope ({len(scope)} segments) matches", summary="0")
+    if len(changes) > MAX_REPLACE:
+        raise ValueError(f"{len(changes)} segments match; at most {MAX_REPLACE}, narrow with src_contains or segment_ids")
+    samples = [f"{segment.segment_id}: {_change_snippet(segment.dst, text)}" for segment, text in changes[:MAX_SAMPLES]]
+    if arguments.get("preview"):
+        lines = [f"{len(changes)} of {len(scope)} segments in scope would change; samples:", *samples]
+        return ToolOutcome(text=_bounded(lines), summary=f"{len(changes)}")
+    group = f"{find} → {substitute}"
+    issue = str(arguments.get("issue") or "other")
+    reason = str(arguments.get("reason", ""))
+    suggestions: list[ReviewSuggestion] = []
+    rejections: list[ReviewRejection] = []
+    for segment, text in changes:
+        outcome = _gated(index, segment, text, issue, reason)
+        if isinstance(outcome, ReviewSuggestion):
+            suggestions.append(replace(outcome, group=group))
+        elif isinstance(outcome, ReviewRejection):
+            rejections.append(replace(outcome, suggestion=replace(outcome.suggestion, group=group)))
+    failed = Counter(check for rejection in rejections for check in rejection.failed)
+    lines = [
+        f"proposed {len(suggestions)} of {len(changes)} matching segments as one group",
+        *([f"rejected by checks: {', '.join(f'{check} {count}' for check, count in failed.most_common())} "
+           f"(e.g. {', '.join(rejection.segment_id for rejection in rejections[:5])})"] if rejections else []),
+        "samples:",
+        *samples,
+    ]
+    return ToolOutcome(
+        text=_bounded(lines),
+        summary=f"{len(suggestions)}/{len(changes)}",
+        suggestions=tuple(suggestions),
+        rejections=tuple(rejections),
+    )
+
+
+_PUNCTUATION = re.compile(r"[\s\W_]")
+# A name cut short and followed by a particle ("李治的") is not a misspelling.
+_FUNCTION_CHARS = frozenset("的了是在和与说对把被也就都着过吗呢吧啊呀哦等们")
+
+
+def near_variants(text: str, term: str) -> Counter[str]:
+    """Same-length spans of ``text`` that differ from ``term`` in one character: likely misspellings of a name."""
+
+    variants: Counter[str] = Counter()
+    if len(term) < 3:
+        return variants
+    for start in range(len(text) - len(term) + 1):
+        window = text[start : start + len(term)]
+        differing = [position for position in range(len(term)) if window[position] != term[position]]
+        changed = window[differing[0]] if len(differing) == 1 else ""
+        if changed and not _PUNCTUATION.match(changed) and changed not in _FUNCTION_CHARS:
+            variants[window] += 1
+    return variants
+
+
+@dataclass
+class _TermGaps:
+    found: int = 0
+    missing: list[str] = field(default_factory=list)
+    variants: Counter[str] = field(default_factory=Counter)
+    variant_segments: int = 0
+    kept_source: int = 0
+    partial: int = 0
+
+    @property
+    def suspicious(self) -> int:
+        return sum(self.variants.values()) + self.kept_source
+
+
+def _term_gaps(segments: Sequence[Segment], src: str, dst: str) -> _TermGaps:
+    gaps = _TermGaps()
+    halves = {dst[index : index + 2] for index in range(len(dst) - 1)} if len(dst) >= 3 else set()
+    for segment in segments:
+        gaps.found += 1
+        if dst in segment.dst:
+            continue
+        gaps.missing.append(segment.segment_id)
+        variants = near_variants(segment.dst, dst)
+        if variants:
+            gaps.variants.update(variants)
+            gaps.variant_segments += 1
+        elif src in segment.dst:
+            gaps.kept_source += 1
+        elif any(half in segment.dst for half in halves):
+            gaps.partial += 1
+    return gaps
+
+
+def _describe_gaps(gaps: _TermGaps) -> str:
+    parts = []
+    if gaps.variants:
+        parts.append("near variants " + ", ".join(f"{text} ×{count}" for text, count in gaps.variants.most_common(5)))
+    if gaps.kept_source:
+        parts.append(f"source text kept {gaps.kept_source}")
+    if gaps.partial:
+        parts.append(f"part of it {gaps.partial}")
+    rest = len(gaps.missing) - gaps.variant_segments - gaps.kept_source - gaps.partial
+    if rest:
+        parts.append(f"none of these {rest}")
+    return "; ".join(parts)
+
+
 def _glossary_check(index: BookIndex, arguments: Mapping[str, object]) -> ToolOutcome:
     if index.glossary is None or not index.glossary_records:
         return ToolOutcome(text="the glossary is empty", summary="0")
-    found: Counter[tuple[str, str]] = Counter()
-    missing: dict[tuple[str, str], list[str]] = {}
+    segments_by_term: dict[tuple[str, str, str], list[Segment]] = {}
     for segment in index.segments:
         for entry in index.glossary.match(segment.src):
-            key = (entry.src, entry.dst)
-            found[key] += 1
-            if entry.dst and entry.dst not in segment.dst:
-                missing.setdefault(key, []).append(segment.segment_id)
-    ranked = sorted(missing.items(), key=lambda item: (-len(item[1]), -len(item[1]) / found[item[0]]))
+            if entry.dst:
+                segments_by_term.setdefault((entry.src, entry.dst, entry.info), []).append(segment)
+    report = [(key, _term_gaps(segments, key[0], key[1])) for key, segments in segments_by_term.items()]
+    ranked = sorted(
+        ((key, gaps) for key, gaps in report if gaps.missing),
+        key=lambda item: (-item[1].suspicious, -len(item[1].missing)),
+    )
     limit = _int(arguments, "limit", 30, low=1, high=MAX_LIST)
     lines = [
-        f"{src} -> {dst}: in {found[(src, dst)]} segments, translation lacks it in {len(ids)} "
-        f"(e.g. {', '.join(ids[:3])})"
-        for (src, dst), ids in ranked[:limit]
+        f"{src} -> {dst}" + (f" ({info})" if info else "")
+        + f": in {gaps.found} segments, lacks it in {len(gaps.missing)}: {_describe_gaps(gaps)} "
+        f"(e.g. {', '.join(gaps.missing[:3])})"
+        for (src, dst, info), gaps in ranked[:limit]
     ]
-    tail = f"terms found in the book: {len(found)}, with gaps: {len(ranked)}"
-    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(found)}")
+    tail = f"terms found in the book: {len(report)}, with gaps: {len(ranked)}"
+    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(report)}")
 
 
 def batch_positions(index: BookIndex, arguments: Mapping[str, object]) -> list[int]:
@@ -497,6 +718,7 @@ _HANDLERS = {
     "term_usage": _term_usage,
     "glossary_check": _glossary_check,
     "propose_edits": _propose_edits,
+    "replace_text": _replace_text,
 }
 
 
@@ -504,6 +726,8 @@ def describe_arguments(call: ToolCall) -> str:
     if call.name == "propose_edits":
         edits = call.arguments.get("edits")
         return str(len(edits)) if isinstance(edits, list) else ""
+    if call.name == "replace_text":
+        return f"{call.arguments.get('find', '')} → {call.arguments.get('replace', '')}"[:200]
     shown = {key: value for key, value in call.arguments.items() if value not in (None, "", [])}
     return json.dumps(shown, ensure_ascii=False)[:200] if shown else ""
 
@@ -517,5 +741,6 @@ __all__ = [
     "ToolOutcome",
     "batch_positions",
     "describe_arguments",
+    "near_variants",
     "run_tool",
 ]

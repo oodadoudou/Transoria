@@ -46,8 +46,9 @@ _BLOCKING_TAGS = frozenset(
 
 _OUTPUT_FORMAT = """\
 Output format:
-- For each item in [Review] whose translation is wrong, output one JSON object per line:
-  {{"id": "<id>", "dst": "<corrected translation>", "issue": "<issue>", "reason": "<short reason>"}}
+- For each wrong part of a translation in [Review], output one JSON object per line:
+  {{"id": "<id>", "old": "<the wrong text, copied exactly from the translation>", "new": "<its correction>", "issue": "<issue>", "reason": "<short reason>"}}
+- <old> must occur exactly once in that translation; add a few neighbouring characters when it would not. Several wrong parts of one item take several lines.
 - <issue> is one of: {issues}.
 - Write <reason> in {target_language}.
 - Output nothing for items whose translation is correct. Output nothing else."""
@@ -73,6 +74,8 @@ class ReviewProposal:
     dst: str
     issue: str
     reason: str
+    # Set when an old/new fragment could not be placed; the gate rejects the proposal.
+    unplaced: str = ""
 
 
 @dataclass(frozen=True)
@@ -82,15 +85,18 @@ class ReviewSuggestion:
     suggested_dst: str
     issue: str
     reason: str
+    # Edits from one book-wide replacement share a group and are shown together.
+    group: str = ""
 
     def to_dict(self) -> dict[str, str]:
-        return {
+        data = {
             "segment_id": self.segment_id,
             "original_dst": self.original_dst,
             "suggested_dst": self.suggested_dst,
             "issue": self.issue,
             "reason": self.reason,
         }
+        return {**data, "group": self.group} if self.group else data
 
 
 @dataclass(frozen=True)
@@ -144,7 +150,20 @@ def _item_line(item: ReviewItem) -> str:
     return json.dumps({"id": item.segment_id, "src": item.src, "dst": item.dst}, ensure_ascii=False)
 
 
-def parse_review_reply(raw: str, *, allowed_ids: set[str]) -> list[ReviewProposal]:
+def apply_fragment(dst: str, old: str, new: str) -> str:
+    """Raises ValueError unless ``old`` occurs exactly once in ``dst``."""
+
+    count = dst.count(old) if old else 0
+    if count == 0:
+        raise ValueError("fragment_not_found")
+    if count > 1:
+        raise ValueError("fragment_ambiguous")
+    return dst.replace(old, new, 1)
+
+
+def parse_review_reply(raw: str, *, items: Mapping[str, str]) -> list[ReviewProposal]:
+    """``items`` maps each reviewable id to its current translation; fragments of one id apply in order."""
+
     proposals: dict[str, ReviewProposal] = {}
     for line in _preprocess(raw).splitlines():
         line = line.strip()
@@ -154,15 +173,30 @@ def parse_review_reply(raw: str, *, allowed_ids: set[str]) -> list[ReviewProposa
         if not isinstance(parsed, Mapping):
             continue
         segment_id = str(parsed.get("id", "")).strip()
-        dst = parsed.get("dst")
-        if segment_id not in allowed_ids or not isinstance(dst, str):
+        if segment_id not in items:
             continue
         issue = str(parsed.get("issue", "")).strip().lower()
+        reason = str(parsed.get("reason", "")).strip()
+        earlier = proposals.get(segment_id)
+        if earlier is not None and earlier.unplaced:
+            continue
+        old, new, dst = parsed.get("old"), parsed.get("new"), parsed.get("dst")
+        if isinstance(old, str) and isinstance(new, str):
+            base = earlier.dst if earlier is not None else items[segment_id]
+            try:
+                text, unplaced = apply_fragment(base, old, new), ""
+            except ValueError:
+                text, unplaced = base, old
+        elif isinstance(dst, str):
+            text, unplaced = dst, ""
+        else:
+            continue
         proposals[segment_id] = ReviewProposal(
             segment_id=segment_id,
-            dst=dst,
-            issue=issue if issue in ISSUE_TYPES else "other",
-            reason=str(parsed.get("reason", "")).strip(),
+            dst=text,
+            issue=earlier.issue if earlier is not None else (issue if issue in ISSUE_TYPES else "other"),
+            reason="；".join(part for part in (earlier.reason if earlier else "", reason) if part),
+            unplaced=unplaced,
         )
     return list(proposals.values())
 
@@ -178,8 +212,6 @@ def gate_proposal(
     """``None`` means the proposal changes nothing and is dropped silently."""
 
     suggested = proposal.dst
-    if suggested.strip() == item.dst.strip():
-        return None
     suggestion = ReviewSuggestion(
         segment_id=item.segment_id,
         original_dst=item.dst,
@@ -187,6 +219,10 @@ def gate_proposal(
         issue=proposal.issue,
         reason=proposal.reason,
     )
+    if proposal.unplaced:
+        return ReviewRejection(suggestion, ("fragment_not_found",))
+    if suggested.strip() == item.dst.strip():
+        return None
     if suggested.count("\n") != item.src.count("\n"):
         return ReviewRejection(suggestion, ("line_count",))
     verdict = evaluate_segment_confidence(
@@ -214,6 +250,7 @@ __all__ = [
     "ReviewProposal",
     "ReviewRejection",
     "ReviewSuggestion",
+    "apply_fragment",
     "build_review_system_prompt",
     "build_review_user_prompt",
     "gate_proposal",

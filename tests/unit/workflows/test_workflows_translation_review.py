@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from transoria.domain import Language
 from transoria.prompts import PromptKind, default_preset
 from transoria.workflows.translation.review import (
@@ -8,6 +10,7 @@ from transoria.workflows.translation.review import (
     ReviewProposal,
     ReviewRejection,
     ReviewSuggestion,
+    apply_fragment,
     build_review_system_prompt,
     build_review_user_prompt,
     gate_proposal,
@@ -31,7 +34,7 @@ def test_prompts_carry_the_format_glossary_and_read_only_context() -> None:
         glossary=[GlossaryTerm("민지", "敏智", "female")],
     )
 
-    assert '"issue"' in system and "gender" in system
+    assert '"issue"' in system and "gender" in system and '"old"' in system
     assert user.index("[Glossary]") < user.index("[Context]") < user.index("[Review]")
     assert "민지 -> 敏智 (female)" in user
     assert '"id": "0:2"' in user
@@ -39,15 +42,45 @@ def test_prompts_carry_the_format_glossary_and_read_only_context() -> None:
 
 def test_reply_parsing_keeps_known_ids_and_normalises_issues() -> None:
     raw = """```jsonl
-{"id": "0:2", "dst": "她笑了。", "issue": "Gender", "reason": "敏智是女性"}
-{"id": "9:9", "dst": "x", "issue": "name"}
+{"id": "0:2", "old": "他", "new": "她", "issue": "Gender", "reason": "敏智是女性"}
+{"id": "9:9", "old": "x", "new": "y", "issue": "name"}
 {"id": "0:3", "dst": "我走了。", "issue": "style", "reason": ""}
 not json
 ```"""
 
-    proposals = parse_review_reply(raw, allowed_ids={"0:2", "0:3"})
+    proposals = parse_review_reply(raw, items={"0:2": "他笑了。", "0:3": "你走了。"})
 
-    assert [(p.segment_id, p.issue) for p in proposals] == [("0:2", "gender"), ("0:3", "other")]
+    assert [(p.segment_id, p.dst, p.issue) for p in proposals] == [
+        ("0:2", "她笑了。", "gender"),
+        ("0:3", "我走了。", "other"),
+    ]
+
+
+def test_reply_fragments_combine_and_unplaced_ones_are_rejected() -> None:
+    raw = "\n".join(
+        [
+            '{"id": "0:2", "old": "他笑", "new": "她笑", "issue": "gender", "reason": "女性"}',
+            '{"id": "0:2", "old": "走了", "new": "离开了", "issue": "other", "reason": "原文"}',
+            '{"id": "0:3", "old": "不存在", "new": "x", "issue": "name", "reason": ""}',
+            '{"id": "0:4", "old": "他", "new": "她", "issue": "gender", "reason": ""}',
+        ]
+    )
+    items = {"0:2": "他笑着走了。", "0:3": "你走了。", "0:4": "他看着他。"}
+
+    proposals = {p.segment_id: p for p in parse_review_reply(raw, items=items)}
+
+    assert proposals["0:2"].dst == "她笑着离开了。" and proposals["0:2"].reason == "女性；原文"
+    assert proposals["0:3"].unplaced == "不存在" and proposals["0:4"].unplaced == "他"
+    outcome = _gate(proposals["0:4"], ReviewItem("0:4", "그녀가 그를 봤다.", "他看着他。"))
+    assert isinstance(outcome, ReviewRejection) and outcome.failed == ("fragment_not_found",)
+
+
+def test_apply_fragment_needs_exactly_one_match() -> None:
+    assert apply_fragment("他看着她。", "她", "他") == "他看着他。"
+    with pytest.raises(ValueError, match="fragment_ambiguous"):
+        apply_fragment("他看着他。", "他", "她")
+    with pytest.raises(ValueError, match="fragment_not_found"):
+        apply_fragment("他看着他。", "", "她")
 
 
 def test_gate_accepts_a_clean_fix() -> None:

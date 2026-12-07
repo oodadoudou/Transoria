@@ -87,7 +87,7 @@ async def review_positions(
     by_id = {item.segment_id: item for item in items}
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
-    for proposal in parse_review_reply(response.content, allowed_ids=set(by_id)):
+    for proposal in parse_review_reply(response.content, items={key: item.dst for key, item in by_id.items()}):
         outcome = gate_proposal(
             proposal,
             by_id[proposal.segment_id],

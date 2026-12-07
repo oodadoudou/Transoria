@@ -131,7 +131,7 @@ def test_agent_turn_searches_proposes_and_answers(tmp_path: Path) -> None:
         responses=[
             _tool_reply(("search", {"query": "그녀", "field": "src"})),
             _tool_reply(
-                ("propose_edits", {"edits": [{"segment_id": "0:1", "dst": "她笑了。", "issue": "gender", "reason": "민지 is female"}]})
+                ("propose_edits", {"edits": [{"segment_id": "0:1", "old": "他", "new": "她", "issue": "gender", "reason": "민지 is female"}]})
             ),
             _text_reply("改了 1 处。"),
         ]
@@ -207,7 +207,7 @@ def test_model_errors_end_the_turn_with_an_error_event(tmp_path: Path) -> None:
 
 
 def test_batch_review_uses_the_review_model_and_tags_suggestions(tmp_path: Path) -> None:
-    review_line = json.dumps({"id": "0:1", "dst": "她笑了。", "issue": "gender", "reason": "敏智是女性"}, ensure_ascii=False)
+    review_line = json.dumps({"id": "0:1", "old": "他", "new": "她", "issue": "gender", "reason": "敏智是女性"}, ensure_ascii=False)
     transport = QueuedTransport(
         responses=[
             _tool_reply(("batch_review", {"start_id": "0:0", "end_id": "0:1"})),
@@ -242,3 +242,46 @@ def test_saved_notes_reach_the_system_prompt(tmp_path: Path) -> None:
     _wait(router, started["session_id"])
 
     assert transport.captured[0]["payload"]["messages"][0]["content"].endswith("用户的校对要求：\n민지 是女性")
+
+
+def test_rejected_edits_are_not_proposed_again_and_the_agent_hears_of_them(tmp_path: Path) -> None:
+    edit = ("propose_edits", {"edits": [{"segment_id": "0:1", "old": "他", "new": "她", "issue": "gender", "reason": "x"}]})
+    transport = QueuedTransport(
+        responses=[_tool_reply(edit), _text_reply("改了。"), _tool_reply(edit), _text_reply("好。")]
+    )
+    router = _env(tmp_path, transport)
+    session_id = router.call("proofreading_agent.send", {"task_id": TASK, "message": "检查"})["session_id"]
+    _wait(router, session_id)
+
+    router.call("proofreading.resolve_review_suggestions", {"task_id": TASK, "action": "reject", "segment_ids": ["0:1"]})
+    assert router.call("proofreading.review_suggestions", {"task_id": TASK})["suggestions"] == []
+    router.call("proofreading_agent.send", {"task_id": TASK, "session_id": session_id, "message": "再看看"})
+    state = _wait(router, session_id)
+
+    told = transport.captured[2]["payload"]["messages"][-1]["content"]
+    assert told.startswith("[用户拒绝了你提交的这些修改]\n0:1 [gender]: 他笑了。 => 她笑了。") and told.endswith("再看看")
+    assert state["events"][-2]["proposed"] == []
+    assert "rejected a similar edit" in transport.captured[3]["payload"]["messages"][-1]["content"]
+    assert router.call("proofreading.review_suggestions", {"task_id": TASK})["suggestions"] == []
+    transport.responses.append(_text_reply("好。"))
+    router.call("proofreading_agent.send", {"task_id": TASK, "session_id": session_id, "message": "三"})
+    _wait(router, session_id)
+    assert transport.captured[-1]["payload"]["messages"][-1]["content"] == "三"
+
+
+def test_a_rejected_replacement_is_reported_as_one_line(tmp_path: Path) -> None:
+    replace_call = ("replace_text", {"find": "笑", "replace": "哭", "issue": "other", "reason": "x"})
+    transport = QueuedTransport(responses=[_tool_reply(replace_call), _text_reply("好。"), _text_reply("好。")])
+    router = _env(tmp_path, transport)
+    session_id = router.call("proofreading_agent.send", {"task_id": TASK, "message": "替换"})["session_id"]
+    _wait(router, session_id)
+    pending = router.call("proofreading.review_suggestions", {"task_id": TASK})["suggestions"]
+    assert [(item["segment_id"], item["group"]) for item in pending] == [("0:1", "笑 → 哭")]
+
+    router.call("proofreading.resolve_review_suggestions", {"task_id": TASK, "action": "reject", "segment_ids": ["0:1"]})
+    router.call("proofreading_agent.send", {"task_id": TASK, "session_id": session_id, "message": "好"})
+    _wait(router, session_id)
+
+    assert transport.captured[2]["payload"]["messages"][-1]["content"] == (
+        "[用户拒绝了你提交的这些修改]\nreplace_text 笑 → 哭 (1 segments)\n\n好"
+    )

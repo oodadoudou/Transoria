@@ -34,7 +34,10 @@ Handler = Callable[[Mapping[str, object]], dict[str, object]]
 STORE_LOCK = threading.Lock()
 
 
-def _read_store(service: "TaskService", task_id: str) -> dict[str, dict[str, object]]:
+MAX_REJECTED = 2000
+
+
+def _read_file(service: "TaskService", task_id: str) -> Mapping[str, object]:
     path = service.cache.task_dir(task_id) / SUGGESTIONS_FILENAME
     if not path.exists():
         return {}
@@ -42,18 +45,50 @@ def _read_store(service: "TaskService", task_id: str) -> dict[str, dict[str, obj
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    entries = raw.get("suggestions") if isinstance(raw, Mapping) else None
+    return raw if isinstance(raw, Mapping) else {}
+
+
+def _read_store(service: "TaskService", task_id: str) -> dict[str, dict[str, object]]:
+    entries = _read_file(service, task_id).get("suggestions")
     if not isinstance(entries, Mapping):
         return {}
     return {str(key): dict(value) for key, value in entries.items() if isinstance(value, Mapping)}
 
 
-def _write_store(service: "TaskService", task_id: str, entries: Mapping[str, Mapping[str, object]]) -> None:
+def read_rejected(service: "TaskService", task_id: str) -> list[dict[str, object]]:
+    """Rejected suggestions, oldest first, kept so the same edit is not proposed again."""
+
+    rejected = _read_file(service, task_id).get("rejected")
+    return [dict(item) for item in rejected if isinstance(item, Mapping)] if isinstance(rejected, list) else []
+
+
+def write_rejected(service: "TaskService", task_id: str, rejected: Sequence[Mapping[str, object]]) -> None:
+    _write_store(service, task_id, _read_store(service, task_id), rejected)
+
+
+def _write_store(
+    service: "TaskService",
+    task_id: str,
+    entries: Mapping[str, Mapping[str, object]],
+    rejected: Sequence[Mapping[str, object]] | None = None,
+) -> None:
+    kept = list(read_rejected(service, task_id) if rejected is None else rejected)[-MAX_REJECTED:]
     path = service.cache.task_dir(task_id) / SUGGESTIONS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"suggestions": entries}, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.write_text(
+        json.dumps({"suggestions": entries, "rejected": kept}, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     os.replace(temporary, path)
+
+
+def _rejected_before(suggestion: ReviewSuggestion, rejected: Sequence[Mapping[str, object]]) -> bool:
+    return any(
+        item.get("segment_id") == suggestion.segment_id
+        and item.get("original_dst") == suggestion.original_dst
+        and (item.get("suggested_dst") == suggestion.suggested_dst or item.get("issue") == suggestion.issue)
+        for item in rejected
+    )
 
 
 def store_pending_suggestions(
@@ -61,16 +96,24 @@ def store_pending_suggestions(
     task_id: str,
     suggestions: Sequence[ReviewSuggestion],
     extra: Mapping[str, object] | None = None,
-) -> None:
+) -> list[ReviewSuggestion]:
+    """Returns the suggestions skipped because the user rejected the same edit of the same text before."""
+
     with STORE_LOCK:
         entries = _read_store(service, task_id)
+        rejected = read_rejected(service, task_id)
+        skipped: list[ReviewSuggestion] = []
         for suggestion in suggestions:
+            if _rejected_before(suggestion, rejected):
+                skipped.append(suggestion)
+                continue
             entries[suggestion.segment_id] = {
                 **{key: value for key, value in suggestion.to_dict().items() if key != "segment_id"},
                 **(extra or {}),
                 "status": "pending",
             }
-        _write_store(service, task_id, entries)
+        _write_store(service, task_id, entries, rejected)
+        return skipped
 
 
 def build_review_handlers(
@@ -83,9 +126,6 @@ def build_review_handlers(
 
     def read_store(task_id: str) -> dict[str, dict[str, object]]:
         return _read_store(service, task_id)
-
-    def write_store(task_id: str, entries: Mapping[str, Mapping[str, object]]) -> None:
-        _write_store(service, task_id, entries)
 
     def listing(entries: Mapping[str, Mapping[str, object]]) -> list[dict[str, object]]:
         return [{"segment_id": key, **value} for key, value in sorted(entries.items())]
@@ -150,8 +190,8 @@ def build_review_handlers(
 
         with released():
             outcome = asyncio.run(call())
-        suggestions = outcome.suggestions
-        store_pending_suggestions(service, task_id, suggestions)
+        skipped = store_pending_suggestions(service, task_id, outcome.suggestions)
+        suggestions = [suggestion for suggestion in outcome.suggestions if suggestion not in skipped]
         return {
             "task_id": task_id,
             "reviewed": wanted,
@@ -181,6 +221,7 @@ def build_review_handlers(
             raise BridgeError.invalid_argument("dst applies to accepting a single suggestion.", field="dst")
         with store_lock:
             entries = read_store(task_id)
+            rejected = read_rejected(service, task_id)
             current = {
                 str(item["segment_id"]): str(item.get("dst", ""))
                 for item in load_snapshot({"task_id": task_id})["items"]
@@ -195,7 +236,7 @@ def build_review_handlers(
                 original = str(entry.get("original_dst", ""))
                 suggested = str(entry.get("suggested_dst", ""))
                 if action == "reject" and status == "pending":
-                    del entries[segment_id]
+                    rejected.append({"segment_id": segment_id, **entries.pop(segment_id), "status": "rejected"})
                 elif action == "accept" and status == "pending":
                     # A hand edit after the review wins; the stale suggestion is left for the user.
                     if current.get(segment_id) != original:
@@ -212,7 +253,7 @@ def build_review_handlers(
                         continue
                     update_segment({"task_id": task_id, "segment_id": segment_id, "dst": original})
                     entry["status"] = "pending"
-            write_store(task_id, entries)
+            _write_store(service, task_id, entries, rejected)
             return {"task_id": task_id, "suggestions": listing(entries), "skipped": skipped}
 
     return {

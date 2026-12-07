@@ -482,6 +482,7 @@ export interface ReviewSuggestion {
   status: "pending" | "accepted";
   source?: "agent";
   session_id?: string;
+  group?: string;
 }
 
 export type ReviewCheck =
@@ -492,7 +493,8 @@ export type ReviewCheck =
   | "model_chatter"
   | "function_word_residue"
   | "target_language_weak"
-  | "glossary_dropped";
+  | "glossary_dropped"
+  | "fragment_not_found";
 
 export interface ReviewBlocked extends Omit<ReviewSuggestion, "status"> {
   failed: ReviewCheck[];
@@ -522,7 +524,10 @@ export type AgentTool =
   | "term_usage"
   | "glossary_check"
   | "batch_review"
-  | "propose_edits";
+  | "propose_edits"
+  | "replace_text"
+  | "ask_user"
+  | "propose_note";
 
 export type AgentEvent = { seq: number; at: string } & (
   | { kind: "user"; text: string }
@@ -536,6 +541,8 @@ export type AgentEvent = { seq: number; at: string } & (
       proposed: string[];
       rejected: ReviewBlocked[];
     }
+  | { kind: "ask"; question: string; options: string[] }
+  | { kind: "note"; text: string }
   | { kind: "error"; code: string; message: string }
   | { kind: "stopped" }
   | { kind: "step_limit"; steps: number }

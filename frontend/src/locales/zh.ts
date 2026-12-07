@@ -1101,6 +1101,9 @@ export const zh: Messages = {
         glossary_check: "术语一致性",
         batch_review: "批量审校",
         propose_edits: "提交修改",
+        replace_text: "统一替换",
+        ask_user: "提问",
+        propose_note: "建议校对要求",
       },
       toolFailed: "失败",
       proposed: "{n} 处通过检查",
@@ -1126,6 +1129,10 @@ export const zh: Messages = {
       removePrompt: "删除快捷指令",
       notes: "校对要求",
       save: "保存",
+      selected: "已选 {n}",
+      expand: "展开",
+      addNote: "加入校对要求",
+      noteAdded: "已加入",
       quickPrompts: [
         {
           label: "全文校对",
@@ -1177,6 +1184,7 @@ export const zh: Messages = {
         function_word_residue: "虚词残留",
         target_language_weak: "不像目标语言",
         glossary_dropped: "丢了术语译名「{term}」",
+        fragment_not_found: "改动的文字在译文里找不到",
       },
       aiReviewView: "逐条查看",
       aiReviewClose: "关闭",

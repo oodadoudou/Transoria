@@ -4,7 +4,7 @@ import pytest
 
 from transoria.domain import Language
 from transoria.llm.tools import ToolCall
-from transoria.workflows.translation.agent_tools import BookIndex, batch_positions, run_tool
+from transoria.workflows.translation.agent_tools import BookIndex, batch_positions, near_variants, run_tool
 
 
 def _index() -> BookIndex:
@@ -67,17 +67,19 @@ def test_propose_edits_gates_each_edit() -> None:
         _call(
             "propose_edits",
             edits=[
-                {"segment_id": "0:1", "dst": "敏智笑了。", "issue": "name", "reason": "术语表"},
-                {"segment_id": "0:0", "dst": "민지进来了。", "issue": "name", "reason": "x"},
-                {"segment_id": "0:2", "dst": "他离开了。", "issue": "other", "reason": "same"},
-                {"segment_id": "9:9", "dst": "x", "issue": "other", "reason": "x"},
+                {"segment_id": "0:1", "old": "民智", "new": "敏智", "issue": "name", "reason": "术语表"},
+                {"segment_id": "0:0", "old": "敏智", "new": "민지", "issue": "name", "reason": "x"},
+                {"segment_id": "0:2", "old": "离开", "new": "离开", "issue": "other", "reason": "same"},
+                {"segment_id": "0:2", "old": "不在", "new": "x", "issue": "other", "reason": "x"},
+                {"segment_id": "9:9", "old": "x", "new": "y", "issue": "other", "reason": "x"},
             ],
         ),
     )
 
-    assert [suggestion.segment_id for suggestion in outcome.suggestions] == ["0:1"]
+    assert [(item.segment_id, item.suggested_dst) for item in outcome.suggestions] == [("0:1", "敏智笑了。")]
     assert [rejection.segment_id for rejection in outcome.rejections] == ["0:0"]
     assert "0:2: unchanged" in outcome.text and "9:9: unknown segment id" in outcome.text
+    assert "0:2: old is not in the current translation. Current translation: 他离开了。" in outcome.text
 
 
 def test_unknown_tool_and_invalid_arguments_are_reported_to_the_model() -> None:
@@ -90,7 +92,68 @@ def test_glossary_check_lists_terms_with_gaps() -> None:
     outcome = run_tool(_index(), _call("glossary_check"))
 
     assert outcome.summary == "1/1"
-    assert "민지 -> 敏智: in 3 segments, translation lacks it in 1 (e.g. 0:1)" in outcome.text
+    assert "민지 -> 敏智 (female): in 3 segments, lacks it in 1: none of these 1 (e.g. 0:1)" in outcome.text
+
+
+def _named_index() -> BookIndex:
+    items = [
+        {"segment_id": "0:0", "src": "이치웅이 왔다.", "dst": "李治雄来了。"},
+        {"segment_id": "0:1", "src": "이치웅이 웃었다.", "dst": "李智雄笑了。"},
+        {"segment_id": "0:2", "src": "이치웅은 잤다.", "dst": "他睡了。"},
+        {"segment_id": "0:3", "src": "치웅이 말했다.", "dst": "治雄说道。"},
+        {"segment_id": "0:4", "src": "이치웅이 갔다.", "dst": "李智雄走了，李智雄。"},
+        {"segment_id": "0:5", "src": "그가 갔다.", "dst": "李智雄的朋友走了。"},
+    ]
+    return BookIndex.from_snapshot(
+        items,
+        [{"src": "이치웅", "dst": "李治雄"}, {"src": "치웅", "dst": "治雄"}],
+        source_language=Language.KOREAN,
+        target_language=Language.CHINESE_SIMPLIFIED,
+    )
+
+
+def test_near_variants_ignore_particles_and_punctuation() -> None:
+    assert near_variants("李智雄说李治的人，李治。", "李治雄") == {"李智雄": 1}
+    assert near_variants("智雄", "治雄") == {}
+
+
+def test_glossary_check_ranks_near_variants_first() -> None:
+    outcome = run_tool(_named_index(), _call("glossary_check"))
+
+    first = outcome.text.splitlines()[0]
+    assert first.startswith("이치웅 -> 李治雄: in 4 segments, lacks it in 3: near variants 李智雄 ×3; none of these 1")
+
+
+def test_replace_text_previews_then_proposes_one_group() -> None:
+    index = _named_index()
+
+    preview = run_tool(index, _call("replace_text", find="李智雄", replace="李治雄", issue="name", reason="x", preview=True))
+    assert preview.summary == "3" and not preview.suggestions
+    assert "0:1: 李智雄笑了。 => 李治雄笑了。" in preview.text
+
+    scoped = run_tool(
+        index,
+        _call("replace_text", find="李智雄", replace="李治雄", src_contains="이치웅", issue="name", reason="术语表"),
+    )
+    assert [item.segment_id for item in scoped.suggestions] == ["0:1", "0:4"]
+    assert scoped.suggestions[1].suggested_dst == "李治雄走了，李治雄。"
+    assert {item.group for item in scoped.suggestions} == {"李智雄 → 李治雄"}
+    assert scoped.suggestions[0].to_dict()["group"] == "李智雄 → 李治雄"
+
+
+def test_replace_text_reports_no_match_and_bad_input() -> None:
+    index = _named_index()
+
+    assert run_tool(index, _call("replace_text", find="王", replace="李", issue="name", reason="")).summary == "0"
+    assert not run_tool(index, _call("replace_text", find="李", replace="李", issue="name", reason="")).ok
+    rejected = run_tool(index, _call("replace_text", find="治雄", replace="치웅", issue="name", reason=""))
+    assert not rejected.suggestions and "rejected by checks" in rejected.text
+
+
+def test_term_usage_shows_notes_and_near_variants() -> None:
+    text = run_tool(_named_index(), _call("term_usage", src="이치웅")).text
+    assert "near variants: 李智雄 ×3" in text
+    assert "glossary note: female" in run_tool(_index(), _call("term_usage", src="민지")).text
 
 
 def test_batch_positions_range_ids_and_flags() -> None:

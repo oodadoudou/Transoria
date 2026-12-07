@@ -667,7 +667,7 @@ export interface Messages {
       send: string;
       stop: string;
       thinking: string;
-      tools: Record<"overview" | "search" | "read" | "list_flags" | "glossary" | "term_usage" | "glossary_check" | "batch_review" | "propose_edits", string>;
+      tools: Record<"overview" | "search" | "read" | "list_flags" | "glossary" | "term_usage" | "glossary_check" | "batch_review" | "propose_edits" | "replace_text" | "ask_user" | "propose_note", string>;
       toolFailed: string;
       proposed: string;
       rejected: string;
@@ -693,6 +693,10 @@ export interface Messages {
       removePrompt: string;
       notes: string;
       save: string;
+      selected: string;
+      expand: string;
+      addNote: string;
+      noteAdded: string;
     };
     proofreadingPage: {
       aiReviewAction: string;

@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -15,7 +16,12 @@ from typing import TYPE_CHECKING
 
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
-from transoria.bridge.handlers.proofreading_review import store_pending_suggestions
+from transoria.bridge.handlers.proofreading_review import (
+    STORE_LOCK,
+    read_rejected,
+    store_pending_suggestions,
+    write_rejected,
+)
 from transoria.domain import Language
 from transoria.llm.client import LlmRequestError
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
@@ -39,8 +45,15 @@ SESSIONS_DIRNAME = "agent-sessions"
 MAX_MESSAGE_CHARS = 4000
 TITLE_CHARS = 40
 MAX_REVIEW_CONCURRENCY = 4
+MAX_REPORTED_REJECTIONS = 30
+SHORT_CHARS = 80
 
 Handler = Callable[[Mapping[str, object]], dict[str, object]]
+
+
+def _short(value: object) -> str:
+    text = str(value or "").replace("\n", " / ")
+    return text if len(text) <= SHORT_CHARS else text[: SHORT_CHARS - 1] + "…"
 
 
 def _now() -> str:
@@ -256,10 +269,32 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
                 session.updated_at = _now()
             persist(session)
 
-    def save(session: _Session, suggestions: Sequence[ReviewSuggestion]) -> None:
-        store_pending_suggestions(
+    def save(session: _Session, suggestions: Sequence[ReviewSuggestion]) -> list[ReviewSuggestion]:
+        return store_pending_suggestions(
             service, session.task_id, suggestions, {"source": "agent", "session_id": session.id}
         )
+
+    def with_rejections(session: _Session, text: str) -> str:
+        """Tells the model which of its edits the user rejected since its last turn, once."""
+
+        with STORE_LOCK:
+            rejected = read_rejected(service, session.task_id)
+            fresh = [item for item in rejected if item.get("session_id") == session.id and not item.get("reported")]
+            if not fresh:
+                return text
+            write_rejected(
+                service,
+                session.task_id,
+                [{**item, "reported": True} if item in fresh else item for item in rejected],
+            )
+        groups = Counter(str(item["group"]) for item in fresh if item.get("group"))
+        lines = [f"replace_text {group} ({count} segments)" for group, count in groups.items()]
+        lines.extend(
+            f"{item.get('segment_id')} [{item.get('issue')}]: {_short(item.get('original_dst'))} => "
+            f"{_short(item.get('suggested_dst'))}"
+            for item in [item for item in fresh if not item.get("group")][:MAX_REPORTED_REJECTIONS]
+        )
+        return "[用户拒绝了你提交的这些修改]\n" + "\n".join(lines) + f"\n\n{text}"
 
     def book_index(task_id: str) -> BookIndex:
         snapshot = load_snapshot({"task_id": task_id})
@@ -302,7 +337,8 @@ def build_agent_handlers(service: "TaskService", *, load_snapshot: Handler) -> d
             session.doing = {"what": "thinking"}
         emit(session, "user", {"text": text})
         threading.Thread(
-            target=worker, args=(session, index, model, review, settings.translation.agent_notes, text), name=f"agent-{session.id}", daemon=True
+            target=worker,
+            args=(session, index, model, review, settings.translation.agent_notes, with_rejections(session, text)), name=f"agent-{session.id}", daemon=True
         ).start()
         return {"task_id": task_id, **session.summary()}
 
