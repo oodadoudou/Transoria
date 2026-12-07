@@ -14,6 +14,7 @@ import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useMessages } from "@/locales";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { ModalOverlay } from "@/components/ModalOverlay";
+import { classifyFailure } from "./failureType";
 import styles from "./RequestLogPanel.module.css";
 
 type RequestLogKind = "translation" | "glossary" | "glossary_review";
@@ -362,9 +363,16 @@ export function RequestLogPanel({
                               ? `${copy.partialResponse}\n\n${event.partial_response_text}`
                               : errorText || copy.noResponse;
                           const statusClass = statusClasses[event.status] ?? "";
-                          const phaseLabel = event.phase
-                            ? phaseLabels[event.phase] ?? event.phase
-                            : "";
+                          const failureType =
+                            event.status === "failed" && errorText
+                              ? classifyFailure("", errorText)
+                              : "unknown";
+                          const phaseLabel =
+                            failureType !== "unknown"
+                              ? messages.failedSubtasksModal.failureTypes[failureType]
+                              : event.phase
+                                ? phaseLabels[event.phase] ?? event.phase
+                                : "";
                           const lastActivity = event.last_activity_at
                             ? copy.lastActivity.replace(
                                 "{time}",
@@ -531,6 +539,11 @@ export function RequestLogPanel({
                                         </span>
                                       ) : null}
                                     </div>
+                                    {failureType === "contentFilter" ? (
+                                      <div className={styles.failureReason}>
+                                        {copy.contentFilterReason}
+                                      </div>
+                                    ) : null}
                                     {mappedRows.length > 0 ? (
                                       <>
                                         <div className={styles.mappedTableWrap}>

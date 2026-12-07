@@ -112,6 +112,8 @@ export const zh: Messages = {
     copySegmentId: "复制校对序号",
     copyDone: "已复制",
     copyFailed: "复制失败",
+    contentFilterReason:
+      "这次请求被服务商的内容审核拦截，下面是服务商返回的拒绝话术，不是模型的回复。原样重试通常仍会被拦截。如果大部分请求都被拦截，多半是提示词预设或小说背景里的内容触发了审核，可以删改后再试，或换用其他服务商。",
   },
   allKeysFailed: {
     title: "所有 API key 都已失效",

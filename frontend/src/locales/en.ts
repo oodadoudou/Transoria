@@ -112,6 +112,8 @@ export const en: Messages = {
     copySegmentId: "Copy proofreading ID",
     copyDone: "Copied",
     copyFailed: "Copy failed",
+    contentFilterReason:
+      "The provider's content moderation blocked this request. The text below is the provider's canned refusal, not a model reply. Retrying as-is is usually blocked again. If most requests are blocked, something in the prompt preset or novel background is likely triggering moderation; edit it and retry, or switch to another provider.",
   },
   errors: {
     notifications: "Notifications",

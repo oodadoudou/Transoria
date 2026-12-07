@@ -110,6 +110,7 @@ export interface Messages {
     copySegmentId: string;
     copyDone: string;
     copyFailed: string;
+    contentFilterReason: string;
   };
   errors: {
     notifications: string;

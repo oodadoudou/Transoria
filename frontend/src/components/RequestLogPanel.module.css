@@ -303,6 +303,17 @@
   background: var(--panel-soft);
 }
 
+.failureReason {
+  border: 1px solid color-mix(in srgb, var(--danger, #b04038) 35%, var(--hairline));
+  border-radius: var(--radius-inset);
+  background: var(--panel);
+  color: var(--danger, #b04038);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
 .responseTools {
   display: flex;
   flex-wrap: wrap;
