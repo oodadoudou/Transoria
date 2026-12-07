@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from transoria.bridge.errors import BridgeError
+from transoria.bridge.handlers.proofreading_agent import build_agent_handlers
 from transoria.bridge.handlers.proofreading_review import build_review_handlers
 from transoria.bridge.handlers._utils import expect_string
 from transoria.bridge.router import BridgeRouter
@@ -1334,6 +1335,7 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
         **build_review_handlers(
             service, load_snapshot=load_snapshot, update_segment=update_segment
         ),
+        **build_agent_handlers(service, load_snapshot=load_snapshot),
     }
 
 

@@ -319,7 +319,7 @@ export const modelProfilesBridge = {
     });
   },
   selectActive(
-    module: "translation" | "glossary" | "glossary_review" | "translation_review",
+    module: "translation" | "glossary" | "glossary_review" | "translation_review" | "translation_agent",
     profileId: string | null,
   ): Promise<{ app: AppSettings }> {
     return call("model_profiles.select_active", {
@@ -480,6 +480,8 @@ export interface ReviewSuggestion {
   issue: ReviewIssue;
   reason: string;
   status: "pending" | "accepted";
+  source?: "agent";
+  session_id?: string;
 }
 
 export type ReviewCheck =
@@ -504,6 +506,76 @@ export interface ReviewBatchResult {
   rejected: ReviewBlocked[];
   usage: { input_tokens: number; output_tokens: number };
 }
+
+export interface AgentUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+}
+
+export type AgentTool =
+  | "overview"
+  | "search"
+  | "read"
+  | "list_flags"
+  | "glossary"
+  | "term_usage"
+  | "propose_edits";
+
+export type AgentEvent = { seq: number; at: string } & (
+  | { kind: "user"; text: string }
+  | { kind: "assistant"; text: string }
+  | {
+      kind: "tool";
+      tool: AgentTool;
+      arguments: string;
+      summary: string;
+      ok: boolean;
+      proposed: string[];
+      rejected: ReviewBlocked[];
+    }
+  | { kind: "error"; code: string; message: string }
+  | { kind: "stopped" }
+  | { kind: "step_limit"; steps: number }
+);
+
+export interface AgentSessionSummary {
+  session_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  running: boolean;
+}
+
+export interface AgentPoll extends AgentSessionSummary {
+  task_id: string;
+  events: AgentEvent[];
+  cursor: number;
+  doing: { what?: "thinking" | "tool"; tool?: AgentTool };
+  usage: AgentUsage;
+}
+
+export const proofreadingAgentBridge = {
+  send(taskId: string, message: string, sessionId?: string | null): Promise<AgentSessionSummary & { task_id: string }> {
+    return call("proofreading_agent.send", {
+      task_id: taskId,
+      message,
+      ...(sessionId ? { session_id: sessionId } : {}),
+    });
+  },
+  poll(taskId: string, sessionId: string, cursor: number): Promise<AgentPoll> {
+    return call("proofreading_agent.poll", { task_id: taskId, session_id: sessionId, cursor });
+  },
+  stop(taskId: string, sessionId: string): Promise<AgentSessionSummary> {
+    return call("proofreading_agent.stop", { task_id: taskId, session_id: sessionId });
+  },
+  sessions(taskId: string): Promise<{ task_id: string; sessions: AgentSessionSummary[] }> {
+    return call("proofreading_agent.sessions", { task_id: taskId });
+  },
+  deleteSession(taskId: string, sessionId: string): Promise<{ deleted: boolean }> {
+    return call("proofreading_agent.delete_session", { task_id: taskId, session_id: sessionId });
+  },
+};
 
 export interface ProofreadingSnapshot {
   task_id: string;
@@ -554,11 +626,13 @@ export const proofreadingBridge = {
     taskId: string,
     action: "accept" | "reject" | "undo",
     segmentIds: string[],
+    editedDst?: string,
   ): Promise<{ task_id: string; suggestions: ReviewSuggestion[]; skipped: string[] }> {
     return call("proofreading.resolve_review_suggestions", {
       task_id: taskId,
       action,
       segment_ids: segmentIds,
+      ...(editedDst !== undefined ? { dst: editedDst } : {}),
     });
   },
   regenerateOutputs(taskId: string, bilingual = false, inputDir?: string): Promise<{

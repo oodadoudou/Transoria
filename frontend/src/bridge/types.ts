@@ -117,6 +117,7 @@ export interface AppSettings {
   active_glossary_model_id: string | null;
   active_glossary_review_model_id: string | null;
   active_translation_review_model_id: string | null;
+  active_translation_agent_model_id: string | null;
   active_translation_prompt_id: string | null;
   active_glossary_prompt_id: string | null;
   active_glossary_review_prompt_id: string | null;

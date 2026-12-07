@@ -33,6 +33,7 @@ class AppSettings:
     active_glossary_model_id: str | None = None
     active_glossary_review_model_id: str | None = None
     active_translation_review_model_id: str | None = None
+    active_translation_agent_model_id: str | None = None
     active_translation_prompt_id: str | None = None
     active_glossary_prompt_id: str | None = None
     active_glossary_review_prompt_id: str | None = None

@@ -158,6 +158,31 @@ def test_accept_undo_and_reject_suggestions(review_env) -> None:
     assert router.call("proofreading.review_suggestions", {"task_id": "translation-review"})["suggestions"] == []
 
 
+def test_accept_applies_an_edited_suggestion_and_undo_restores(review_env) -> None:
+    router, transport = review_env
+    transport.responses.append(_reply([{"id": "0:1", "dst": "她笑了。", "issue": "gender", "reason": "x"}]))
+    router.call("proofreading.review_segments", {"task_id": "translation-review", "segment_ids": ["0:1"]})
+
+    accepted = router.call(
+        "proofreading.resolve_review_suggestions",
+        {"task_id": "translation-review", "action": "accept", "segment_ids": ["0:1"], "dst": "她轻轻笑了。"},
+    )
+    assert _dst(router, "0:1") == "她轻轻笑了。"
+    assert accepted["suggestions"][0]["suggested_dst"] == "她轻轻笑了。"
+
+    router.call(
+        "proofreading.resolve_review_suggestions",
+        {"task_id": "translation-review", "action": "undo", "segment_ids": ["0:1"]},
+    )
+    assert _dst(router, "0:1") == "他笑了。"
+
+    with pytest.raises(BridgeError):
+        router.call(
+            "proofreading.resolve_review_suggestions",
+            {"task_id": "translation-review", "action": "reject", "segment_ids": ["0:1"], "dst": "x"},
+        )
+
+
 def test_review_without_a_model_reports_it(review_env, tmp_path: Path) -> None:
     router, _ = review_env
     settings = SettingsStore(path=tmp_path / "cache" / "settings.json")

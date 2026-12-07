@@ -45,6 +45,7 @@ ACTIVE_FIELD_BY_MODULE = {
     "glossary": "active_glossary_model_id",
     "glossary_review": "active_glossary_review_model_id",
     "translation_review": "active_translation_review_model_id",
+    "translation_agent": "active_translation_agent_model_id",
 }
 _COPY_SUFFIX_PATTERN = re.compile(r"^(?P<base>.*?)(?:\s+(?P<number>[1-9]\d*))?$")
 
@@ -156,6 +157,8 @@ def _build_handlers(
             patch["active_glossary_review_model_id"] = None
         if current.app.active_translation_review_model_id == profile_id:
             patch["active_translation_review_model_id"] = None
+        if current.app.active_translation_agent_model_id == profile_id:
+            patch["active_translation_agent_model_id"] = None
         if patch:
             settings_store.save_partial("app", patch)
         if on_profile_deleted:
@@ -222,7 +225,8 @@ def _build_handlers(
         module = payload.get("module")
         if module not in ACTIVE_FIELD_BY_MODULE:
             raise BridgeError.invalid_argument(
-                "module must be 'translation', 'glossary', 'glossary_review', or 'translation_review'.",
+                "module must be 'translation', 'glossary', 'glossary_review', 'translation_review', "
+                "or 'translation_agent'.",
                 field="module",
             )
         profile_id = payload.get("profile_id")

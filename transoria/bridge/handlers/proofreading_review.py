@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from transoria.bridge.call_lock import released
@@ -37,6 +37,48 @@ CONTEXT_AFTER = 3
 
 Handler = Callable[[Mapping[str, object]], dict[str, object]]
 
+# AI review and the proofreading agent write the same store from different threads.
+STORE_LOCK = threading.Lock()
+
+
+def _read_store(service: "TaskService", task_id: str) -> dict[str, dict[str, object]]:
+    path = service.cache.task_dir(task_id) / SUGGESTIONS_FILENAME
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    entries = raw.get("suggestions") if isinstance(raw, Mapping) else None
+    if not isinstance(entries, Mapping):
+        return {}
+    return {str(key): dict(value) for key, value in entries.items() if isinstance(value, Mapping)}
+
+
+def _write_store(service: "TaskService", task_id: str, entries: Mapping[str, Mapping[str, object]]) -> None:
+    path = service.cache.task_dir(task_id) / SUGGESTIONS_FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"suggestions": entries}, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def store_pending_suggestions(
+    service: "TaskService",
+    task_id: str,
+    suggestions: Sequence[ReviewSuggestion],
+    extra: Mapping[str, object] | None = None,
+) -> None:
+    with STORE_LOCK:
+        entries = _read_store(service, task_id)
+        for suggestion in suggestions:
+            entries[suggestion.segment_id] = {
+                **{key: value for key, value in suggestion.to_dict().items() if key != "segment_id"},
+                **(extra or {}),
+                "status": "pending",
+            }
+        _write_store(service, task_id, entries)
+
 
 def build_review_handlers(
     service: "TaskService",
@@ -44,32 +86,13 @@ def build_review_handlers(
     load_snapshot: Handler,
     update_segment: Handler,
 ) -> dict[str, Handler]:
-    store_lock = threading.Lock()
-
-    def suggestions_path(task_id: str):
-        return service.cache.task_dir(task_id) / SUGGESTIONS_FILENAME
+    store_lock = STORE_LOCK
 
     def read_store(task_id: str) -> dict[str, dict[str, object]]:
-        path = suggestions_path(task_id)
-        if not path.exists():
-            return {}
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        entries = raw.get("suggestions") if isinstance(raw, Mapping) else None
-        if not isinstance(entries, Mapping):
-            return {}
-        return {str(key): dict(value) for key, value in entries.items() if isinstance(value, Mapping)}
+        return _read_store(service, task_id)
 
     def write_store(task_id: str, entries: Mapping[str, Mapping[str, object]]) -> None:
-        path = suggestions_path(task_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps({"suggestions": entries}, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        os.replace(temporary, path)
+        _write_store(service, task_id, entries)
 
     def listing(entries: Mapping[str, Mapping[str, object]]) -> list[dict[str, object]]:
         return [{"segment_id": key, **value} for key, value in sorted(entries.items())]
@@ -143,14 +166,7 @@ def build_review_handlers(
             elif isinstance(outcome, ReviewRejection):
                 rejected.append(outcome)
 
-        with store_lock:
-            entries = read_store(task_id)
-            for suggestion in suggestions:
-                entries[suggestion.segment_id] = {
-                    **{key: value for key, value in suggestion.to_dict().items() if key != "segment_id"},
-                    "status": "pending",
-                }
-            write_store(task_id, entries)
+        store_pending_suggestions(service, task_id, suggestions)
         return {
             "task_id": task_id,
             "reviewed": wanted,
@@ -175,6 +191,9 @@ def build_review_handlers(
         raw_ids = payload.get("segment_ids")
         if not isinstance(raw_ids, list) or not all(isinstance(item, str) for item in raw_ids):
             raise BridgeError.invalid_argument("segment_ids must be a list of ids.", field="segment_ids")
+        edited = payload.get("dst")
+        if edited is not None and (action != "accept" or len(raw_ids) != 1 or not isinstance(edited, str)):
+            raise BridgeError.invalid_argument("dst applies to accepting a single suggestion.", field="dst")
         with store_lock:
             entries = read_store(task_id)
             current = {
@@ -197,6 +216,9 @@ def build_review_handlers(
                     if current.get(segment_id) != original:
                         skipped.append(segment_id)
                         continue
+                    if isinstance(edited, str):
+                        suggested = edited
+                        entry["suggested_dst"] = edited
                     update_segment({"task_id": task_id, "segment_id": segment_id, "dst": suggested})
                     entry["status"] = "accepted"
                 elif action == "undo" and status == "accepted":
@@ -259,4 +281,10 @@ def _matched_terms(raw_glossary: object, items: list[ReviewItem]) -> list[Glossa
     return list(terms.values())
 
 
-__all__ = ["MAX_REVIEW_BATCH", "SUGGESTIONS_FILENAME", "build_review_handlers"]
+__all__ = [
+    "MAX_REVIEW_BATCH",
+    "STORE_LOCK",
+    "SUGGESTIONS_FILENAME",
+    "build_review_handlers",
+    "store_pending_suggestions",
+]

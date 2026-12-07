@@ -133,6 +133,11 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "proofreading.review_segments",
     "proofreading.review_suggestions",
     "proofreading.resolve_review_suggestions",
+    "proofreading_agent.send",
+    "proofreading_agent.poll",
+    "proofreading_agent.stop",
+    "proofreading_agent.sessions",
+    "proofreading_agent.delete_session",
     "proofreading.regenerate_outputs",
     "proofreading.retranslate_segment",
     "proofreading.retranslate_status",
@@ -298,9 +303,10 @@ def test_backend_registers_full_contract(router):
     # 1 added 2026-07-21 (epub_repair.preview) +
     # 2 added 2026-11-27 (proofreading.add_glossary_term, glossary.read_folder_background) +
     # 3 added 2026-12-06 (proofreading AI review: review_segments, review_suggestions,
-    # resolve_review_suggestions).
+    # resolve_review_suggestions) +
+    # 5 added 2026-12-07 (proofreading_agent send, poll, stop, sessions, delete_session).
     # 11 removed before 1.1.0 release (file organizer pulled from scope).
-    assert len(actual) == 206
+    assert len(actual) == 211
 
 
 # Test 2 — frontend bridge wraps every backend method
@@ -475,6 +481,11 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
         "action": "reject",
         "segment_ids": [],
     },
+    "proofreading_agent.send": {"task_id": "missing", "message": "check names"},
+    "proofreading_agent.poll": {"task_id": "missing", "session_id": "nope"},
+    "proofreading_agent.stop": {"task_id": "missing", "session_id": "nope"},
+    "proofreading_agent.sessions": {"task_id": "missing"},
+    "proofreading_agent.delete_session": {"task_id": "missing", "session_id": "nope"},
     "proofreading.regenerate_outputs": {"task_id": "translation-missing"},
     "proofreading.retranslate_segment": {
         "task_id": "translation-missing",
