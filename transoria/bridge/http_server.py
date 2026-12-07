@@ -34,6 +34,7 @@ from threading import Lock
 from typing import Callable
 from urllib.parse import urlsplit
 
+from transoria.bridge.call_lock import holding
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.router import BridgeRouter, build_default_router
 
@@ -52,7 +53,8 @@ def _make_handler(
     The handler is constructed per request by stdlib's ``http.server``;
     we close over ``router`` and ``static_root`` here. A single
     ``Lock`` serializes router calls so handlers that touch shared
-    state (settings store, profile store) see consistent reads.
+    state (settings store, profile store) see consistent reads; handlers
+    step out of it with ``call_lock.released()`` while waiting on a model.
     """
 
     lock = Lock()
@@ -205,7 +207,7 @@ def _make_handler(
                 )
                 return
             try:
-                with lock:
+                with holding(lock):
                     response = router.call(method, payload)
             except BridgeError as exc:
                 self._send_json(400, exc.payload.to_dict())

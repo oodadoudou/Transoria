@@ -25,6 +25,7 @@ from typing import Callable, Mapping
 
 import httpx
 
+from transoria.bridge.call_lock import released
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string, save_selection
 from transoria.bridge.router import BridgeRouter
@@ -266,7 +267,8 @@ def _build_handlers(
                 await client.aclose()
 
         try:
-            response = asyncio.run(_run_probe())
+            with released():
+                response = asyncio.run(_run_probe())
         except LlmRequestError as exc:
             elapsed = int((time.monotonic() - start) * 1000)
             return {

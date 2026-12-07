@@ -9,6 +9,7 @@ import threading
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
+from transoria.bridge.call_lock import released
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
 from transoria.domain import Language
@@ -124,7 +125,8 @@ def build_review_handlers(
             finally:
                 await client.aclose()
 
-        response = asyncio.run(call())
+        with released():
+            response = asyncio.run(call())
         by_id = {item.segment_id: item for item in review_items}
         suggestions: list[ReviewSuggestion] = []
         rejected: list[ReviewRejection] = []
