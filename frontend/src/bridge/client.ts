@@ -532,6 +532,7 @@ export type AgentTool =
 export type AgentEvent = { seq: number; at: string } & (
   | { kind: "user"; text: string }
   | { kind: "assistant"; text: string }
+  | { kind: "thinking"; text: string }
   | {
       kind: "tool";
       tool: AgentTool;

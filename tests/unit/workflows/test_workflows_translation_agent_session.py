@@ -181,3 +181,12 @@ def test_edits_rejected_before_are_not_shown_and_the_model_is_told() -> None:
     tool = next(data for kind, data in events if kind == "tool")
     assert tool["proposed"] == ["0:0"]
     assert "rejected a similar edit of these segments before: 0:1" in client.requests[1].history[-1].content
+
+
+def test_reasoning_is_shown_before_the_answer() -> None:
+    client = ScriptedClient(ChatResponse(content="<think>先查名字</think>\n好的。", usage=TokenUsage()))
+    events, _saved = _turn(_index(1), client, None)
+
+    assert [kind for kind, _data in events if kind in {"thinking", "assistant"}] == ["thinking", "assistant"]
+    assert ("thinking", {"text": "先查名字"}) in events and ("assistant", {"text": "好的。"}) in events
+    assert agent_session.split_reasoning("原生思考", "答案") == ("原生思考", "答案")

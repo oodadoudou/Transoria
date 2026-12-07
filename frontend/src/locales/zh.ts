@@ -1132,6 +1132,11 @@ export const zh: Messages = {
       selected: "已选 {n}",
       expand: "展开",
       addNote: "加入校对要求",
+      quickPrompt: "快捷指令",
+      thought: "思考",
+      steps: "{n} 个步骤",
+      thoughtAndSteps: "思考 · {n} 个步骤",
+      failedSteps: "{n} 个失败",
       noteAdded: "已加入",
       quickPrompts: [
         {

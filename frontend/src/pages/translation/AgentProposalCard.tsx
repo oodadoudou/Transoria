@@ -1,14 +1,14 @@
-import { useState, type MouseEvent } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import type { ReviewSuggestion } from "@/bridge";
-import { Button } from "@/components/Button";
-import { ChevronDownIcon } from "@/components/Icon";
-import { IconButton } from "@/components/IconButton";
+import { CheckIcon, ChevronDownIcon, CloseIcon, EditIcon, UndoIcon } from "@/components/Icon";
 import { useMessages } from "@/locales";
 import { splitDiff } from "./AiReviewPanel";
 import styles from "./AgentPage.module.css";
 
 export type ResolveAction = "accept" | "reject" | "undo";
 export type Resolve = (action: ResolveAction, segmentIds: string[], editedDst?: string) => void;
+
+const CONTEXT_CHARS = 40;
 
 interface SelectableProps {
   selected: boolean;
@@ -25,21 +25,44 @@ function cardClass(selected: boolean, done: boolean): string {
   return [styles.card, done ? styles.cardDone : "", selected ? styles.cardSelected : ""].filter(Boolean).join(" ");
 }
 
-function Diff({ before, after }: { before: string; after: string }) {
+function InlineDiff({ before, after }: { before: string; after: string }) {
   const parts = splitDiff(before, after);
+  const head = parts.before[0];
+  const tail = parts.before[2];
   return (
-    <div className={styles.diff}>
-      <div className={styles.diffBefore}>
-        {parts.before[0]}
-        <del>{parts.before[1]}</del>
-        {parts.before[2]}
-      </div>
-      <div className={styles.diffAfter}>
-        {parts.after[0]}
-        <ins>{parts.after[1]}</ins>
-        {parts.after[2]}
-      </div>
-    </div>
+    <p className={styles.inlineDiff} title={after}>
+      {head.length > CONTEXT_CHARS ? `…${head.slice(-CONTEXT_CHARS)}` : head}
+      {parts.before[1] ? <del>{parts.before[1]}</del> : null}
+      {parts.after[1] ? <ins>{parts.after[1]}</ins> : null}
+      {tail.length > CONTEXT_CHARS ? `${tail.slice(0, CONTEXT_CHARS)}…` : tail}
+    </p>
+  );
+}
+
+export function Action({
+  label,
+  onClick,
+  disabled,
+  primary,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  primary?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={primary ? styles.actionPrimary : styles.action}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </button>
   );
 }
 
@@ -78,11 +101,46 @@ export function ProposalCard({
         >
           {suggestion.segment_id}
         </button>
-        {accepted ? <span className={styles.doneTag}>{m.accepted}</span> : null}
+        {accepted ? <CheckIcon size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
+        <span className={styles.cardActions}>
+          {accepted ? (
+            <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", ids)}>
+              <UndoIcon size={14} />
+            </Action>
+          ) : draft !== null ? (
+            <>
+              <Action label={m.cancel} disabled={busy} onClick={() => setDraft(null)}>
+                <CloseIcon size={14} />
+              </Action>
+              <Action
+                label={m.accept}
+                primary
+                disabled={busy || !draft.trim()}
+                onClick={() => {
+                  onResolve("accept", ids, draft);
+                  setDraft(null);
+                }}
+              >
+                <CheckIcon size={14} />
+              </Action>
+            </>
+          ) : (
+            <>
+              <Action label={`${m.reject} (2)`} disabled={busy} onClick={() => onResolve("reject", ids)}>
+                <CloseIcon size={14} />
+              </Action>
+              <Action label={m.edit} disabled={busy} onClick={() => setDraft(suggestion.suggested_dst)}>
+                <EditIcon size={14} />
+              </Action>
+              <Action label={`${m.accept} (1)`} primary disabled={busy} onClick={() => onResolve("accept", ids)}>
+                <CheckIcon size={14} />
+              </Action>
+            </>
+          )}
+        </span>
       </div>
-      {source ? <p className={styles.source}>{source}</p> : null}
       {draft === null ? (
-        <Diff before={suggestion.original_dst} after={suggestion.suggested_dst} />
+        <InlineDiff before={suggestion.original_dst} after={suggestion.suggested_dst} />
       ) : (
         <textarea
           className={styles.editor}
@@ -92,42 +150,12 @@ export function ProposalCard({
           onChange={(event) => setDraft(event.target.value)}
         />
       )}
+      {source ? (
+        <p className={styles.source} title={source}>
+          {source}
+        </p>
+      ) : null}
       {suggestion.reason ? <p className={styles.reason}>{suggestion.reason}</p> : null}
-      <div className={styles.cardActions}>
-        {accepted ? (
-          <Button size="sm" variant="quiet" disabled={busy} onClick={() => onResolve("undo", ids)}>
-            {m.undo}
-          </Button>
-        ) : draft !== null ? (
-          <>
-            <Button size="sm" variant="quiet" disabled={busy} onClick={() => setDraft(null)}>
-              {m.cancel}
-            </Button>
-            <Button
-              size="sm"
-              disabled={busy || !draft.trim()}
-              onClick={() => {
-                onResolve("accept", ids, draft);
-                setDraft(null);
-              }}
-            >
-              {m.accept}
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button size="sm" variant="quiet" title={`${m.reject} (2)`} disabled={busy} onClick={() => onResolve("reject", ids)}>
-              {m.reject}
-            </Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(suggestion.suggested_dst)}>
-              {m.edit}
-            </Button>
-            <Button size="sm" title={`${m.accept} (1)`} disabled={busy} onClick={() => onResolve("accept", ids)}>
-              {m.accept}
-            </Button>
-          </>
-        )}
-      </div>
     </article>
   );
 }
@@ -151,6 +179,7 @@ export function BatchCard({
 }) {
   const m = useMessages().translation.agentPage;
   const pending = items.filter((item) => item.status === "pending").map((item) => item.segment_id);
+  const done = items.length - pending.length;
   const first = items[0];
 
   return (
@@ -160,31 +189,24 @@ export function BatchCard({
       onClick={(event) => !isControl(event) && onSelect(event)}
     >
       <div className={styles.cardHead}>
-        <span className={styles.batchName}>{name}</span>
-        <span className={styles.count}>
-          {items.length - pending.length > 0 ? `${items.length - pending.length} / ${items.length}` : items.length}
-        </span>
-        <IconButton
-          label={m.expand}
-          className={expanded ? styles.batchToggleOpen : styles.batchToggle}
-          aria-expanded={expanded}
-          onClick={onToggle}
-        >
-          <ChevronDownIcon size={14} />
-        </IconButton>
+        <button type="button" className={styles.batchName} aria-expanded={expanded} onClick={onToggle} title={m.expand}>
+          <ChevronDownIcon size={13} className={expanded ? styles.chevronOpen : styles.chevronRight} />
+          <span>{name}</span>
+          <span className={styles.count}>{done > 0 ? `${done}/${items.length}` : items.length}</span>
+        </button>
+        {pending.length > 0 ? (
+          <span className={styles.cardActions}>
+            <Action label={`${m.rejectAll} (2)`} disabled={busy} onClick={() => onResolve("reject", pending)}>
+              <CloseIcon size={14} />
+            </Action>
+            <Action label={`${m.acceptAll} (1)`} primary disabled={busy} onClick={() => onResolve("accept", pending)}>
+              <CheckIcon size={14} />
+            </Action>
+          </span>
+        ) : null}
       </div>
-      {!expanded && first ? <Diff before={first.original_dst} after={first.suggested_dst} /> : null}
+      {!expanded && first ? <InlineDiff before={first.original_dst} after={first.suggested_dst} /> : null}
       {first?.reason ? <p className={styles.reason}>{first.reason}</p> : null}
-      {pending.length > 0 ? (
-        <div className={styles.cardActions}>
-          <Button size="sm" variant="quiet" title={`${m.rejectAll} (2)`} disabled={busy} onClick={() => onResolve("reject", pending)}>
-            {m.rejectAll}
-          </Button>
-          <Button size="sm" title={`${m.acceptAll} (1)`} disabled={busy} onClick={() => onResolve("accept", pending)}>
-            {m.acceptAll}
-          </Button>
-        </div>
-      ) : null}
     </article>
   );
 }

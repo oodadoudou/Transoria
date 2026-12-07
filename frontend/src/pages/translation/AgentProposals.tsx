@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { ReviewIssue, ReviewSuggestion } from "@/bridge";
 import { Button } from "@/components/Button";
 import { format, useMessages } from "@/locales";
-import { BatchCard, ProposalCard, type Resolve } from "./AgentProposalCard";
+import { CheckIcon, CloseIcon } from "@/components/Icon";
+import { Action, BatchCard, ProposalCard, type Resolve } from "./AgentProposalCard";
 import styles from "./AgentPage.module.css";
 
 interface AgentProposalsProps {
@@ -186,7 +187,9 @@ export function AgentProposals({ suggestions, sourceOf, busy, onResolve, onLocat
             </span>
           </>
         ) : (
-          m.proposals
+          <span>
+            {m.proposals} <span className={styles.count}>{suggestions.filter((item) => item.status === "pending").length || ""}</span>
+          </span>
         )}
       </div>
       <div className={styles.proposalsList} ref={listRef}>
@@ -201,12 +204,12 @@ export function AgentProposals({ suggestions, sourceOf, busy, onResolve, onLocat
                 </span>
                 {pending.length > 1 ? (
                   <span className={styles.groupActions}>
-                    <Button size="sm" variant="quiet" disabled={busy} onClick={() => onResolve("reject", pending)}>
-                      {m.rejectAll}
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => onResolve("accept", pending)}>
-                      {m.acceptAll}
-                    </Button>
+                    <Action label={m.rejectAll} disabled={busy} onClick={() => onResolve("reject", pending)}>
+                      <CloseIcon size={14} />
+                    </Action>
+                    <Action label={m.acceptAll} disabled={busy} onClick={() => onResolve("accept", pending)}>
+                      <CheckIcon size={14} />
+                    </Action>
                   </span>
                 ) : null}
               </div>

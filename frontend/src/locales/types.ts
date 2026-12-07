@@ -697,6 +697,11 @@ export interface Messages {
       expand: string;
       addNote: string;
       noteAdded: string;
+      quickPrompt: string;
+      thought: string;
+      steps: string;
+      thoughtAndSteps: string;
+      failedSteps: string;
     };
     proofreadingPage: {
       aiReviewAction: string;

@@ -159,6 +159,8 @@ class ChatResponse:
     unsupported_parameters: tuple[str, ...] = ()
     tool_calls: tuple[ToolCall, ...] = ()
     native_message: object = None
+    # Reasoning text the provider returned alongside the answer, for display only.
+    reasoning: str = ""
 
     def assistant_message(self) -> ChatMessage:
         return ChatMessage(
@@ -1321,8 +1323,12 @@ class LlmClient:
             value = getattr(request.model, config_name)
             if value is not None:
                 generation_config[field_name] = value
+        budget = request.model.effective_thinking_budget()
+        # Thought summaries are shown to the user on the agent page.
+        show_thoughts = bool(request.tools) and budget != 0
         generation_config["thinkingConfig"] = {
-            "thinkingBudget": request.model.effective_thinking_budget()
+            "thinkingBudget": budget,
+            **({"includeThoughts": True} if show_thoughts else {}),
         }
         if request.max_output_tokens:
             generation_config["maxOutputTokens"] = request.max_output_tokens
@@ -1877,6 +1883,7 @@ def _parse_openai_response(body: Mapping[str, object]) -> ChatResponse:
     )
     finish_reason = first.get("finish_reason")
     tool_calls = openai_tool_calls(message)
+    reasoning = message.get("reasoning_content") or message.get("reasoning")
     return ChatResponse(
         content="" if content is None else str(content),
         usage=usage,
@@ -1884,6 +1891,7 @@ def _parse_openai_response(body: Mapping[str, object]) -> ChatResponse:
         finish_reason=str(finish_reason) if finish_reason else None,
         tool_calls=tool_calls,
         native_message=dict(message) if tool_calls else None,
+        reasoning=reasoning if isinstance(reasoning, str) else "",
     )
 
 
@@ -1903,11 +1911,14 @@ def _parse_anthropic_response(body: Mapping[str, object]) -> ChatResponse:
         code="llm.malformed_response",
     )
     text_parts: list[str] = []
+    thinking_parts: list[str] = []
     for block in blocks:
         if not isinstance(block, Mapping):
             continue
         if block.get("type") == "text":
             text_parts.append(str(block.get("text", "")))
+        elif block.get("type") == "thinking":
+            thinking_parts.append(str(block.get("thinking", "")))
     usage_block = body.get("usage")
     usage = TokenUsage()
     if isinstance(usage_block, Mapping):
@@ -1935,6 +1946,7 @@ def _parse_anthropic_response(body: Mapping[str, object]) -> ChatResponse:
         finish_reason=str(stop_reason) if stop_reason else None,
         tool_calls=tool_calls,
         native_message=list(blocks) if tool_calls else None,
+        reasoning="\n\n".join(part for part in thinking_parts if part),
     )
 
 
@@ -1971,10 +1983,12 @@ def _parse_google_response(body: Mapping[str, object]) -> ChatResponse:
     )
     parts = content.get("parts")
     text_parts: list[str] = []
+    thought_parts: list[str] = []
     if isinstance(parts, list):
         for part in parts:
             if isinstance(part, Mapping):
                 if part.get("thought"):
+                    thought_parts.append(str(part.get("text", "")))
                     continue
                 text_parts.append(str(part.get("text", "")))
     usage_meta = body.get("usageMetadata")
@@ -2002,6 +2016,7 @@ def _parse_google_response(body: Mapping[str, object]) -> ChatResponse:
         finish_reason=str(finish_reason) if finish_reason else None,
         tool_calls=tool_calls,
         native_message=list(parts) if tool_calls else None,
+        reasoning="\n\n".join(part for part in thought_parts if part),
     )
 
 

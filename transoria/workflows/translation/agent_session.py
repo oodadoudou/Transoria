@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -28,6 +29,7 @@ REVIEW_GROUP = 20
 TOOL_RESULT_BUDGET = 120_000
 KEEP_RECENT_RESULTS = 6
 MAX_SHOWN_REJECTIONS = 50
+MAX_REASONING_CHARS = 20_000
 OMITTED_RESULT = "[earlier result omitted to save space; call the tool again if you need it]"
 
 _SYSTEM_PROMPT = """\
@@ -137,8 +139,11 @@ async def run_turn(
                 cached_input_tokens=response.usage.cached_input_tokens,
             ).to_dict(),
         )
-        if response.content.strip():
-            emit("assistant", {"text": response.content.strip()})
+        reasoning, text = split_reasoning(response.reasoning, response.content)
+        if reasoning:
+            emit("thinking", {"text": reasoning[:MAX_REASONING_CHARS]})
+        if text:
+            emit("assistant", {"text": text})
         if not response.tool_calls:
             add(response.assistant_message())
             return
@@ -149,6 +154,18 @@ async def run_turn(
         if any(call.name == "ask_user" for call in response.tool_calls):
             return
     emit("step_limit", {"steps": max_steps})
+
+
+_THINK_TAG = re.compile(r"^\s*<think>(.*?)</think>\s*", re.DOTALL)
+
+
+def split_reasoning(reasoning: str, content: str) -> tuple[str, str]:
+    """Some compatible endpoints put the reasoning inside ``<think>`` tags at the start of the answer."""
+
+    match = _THINK_TAG.match(content)
+    if match is None:
+        return reasoning.strip(), content.strip()
+    return (reasoning.strip() or match.group(1).strip()), content[match.end():].strip()
 
 
 def compact_tool_results(messages: Sequence[ChatMessage]) -> tuple[ChatMessage, ...]:
@@ -378,4 +395,5 @@ __all__ = [
     "message_from_dict",
     "message_to_dict",
     "run_turn",
+    "split_reasoning",
 ]

@@ -1162,6 +1162,11 @@ export const en: Messages = {
       selected: "{n} selected",
       expand: "Expand",
       addNote: "Add to notes",
+      quickPrompt: "Quick prompts",
+      thought: "Thinking",
+      steps: "{n} steps",
+      thoughtAndSteps: "Thinking · {n} steps",
+      failedSteps: "{n} failed",
       noteAdded: "Added",
       quickPrompts: [
         {

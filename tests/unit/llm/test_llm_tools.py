@@ -89,6 +89,7 @@ def test_openai_tool_calls_round_trip_with_reasoning_content() -> None:
         ("c2", "search", {}),
     ]
     assert first.tool_calls[1].invalid_arguments == "not json"
+    assert first.reasoning == "think"
     assert final.content == "done" and final.tool_calls == ()
     first_payload, second_payload = calls[0]["payload"], calls[1]["payload"]
     assert "stream" not in first_payload
@@ -114,7 +115,7 @@ def test_anthropic_tool_use_round_trip_keeps_thinking_signature() -> None:
     )
 
     assert [call.id for call in first.tool_calls] == ["tu1", "tu2"]
-    assert first.content == "Searching."
+    assert first.content == "Searching." and first.reasoning == "plan"
     assert final.content == "done"
     assert calls[0]["payload"]["tools"][0]["input_schema"]["required"] == ["query"]
     sent = calls[1]["payload"]["messages"]
@@ -139,9 +140,10 @@ def test_google_function_call_round_trip_keeps_thought_signature() -> None:
     )
 
     assert [(call.name, dict(call.arguments)) for call in first.tool_calls] == [("search", {"query": "민지"})]
-    assert first.content == ""
+    assert first.content == "" and first.reasoning == "plan"
     assert final.content == "done"
     assert calls[0]["payload"]["tools"][0]["functionDeclarations"][0]["name"] == "search"
+    assert calls[0]["payload"]["generationConfig"]["thinkingConfig"]["includeThoughts"] is True
     sent = calls[1]["payload"]["contents"]
     assert [item["role"] for item in sent] == ["user", "model", "user"]
     assert sent[1]["parts"] == parts
