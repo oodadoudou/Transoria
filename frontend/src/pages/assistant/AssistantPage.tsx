@@ -6,7 +6,7 @@ import {
   type AssistantResolveResult,
   type TextProposal,
 } from "@/bridge";
-import { ListIcon } from "@/components/Icon";
+import { PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
 import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfilesStore";
@@ -67,7 +67,6 @@ export function AssistantPage() {
   const [picker, setPicker] = useState<"assistant" | "review" | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [version, setVersion] = useState(0);
-  const [drawer, setDrawer] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<string | null>(null);
 
@@ -188,27 +187,9 @@ export function AssistantPage() {
   const error = session.error ?? notice;
 
   return (
-    <div className={styles.page} data-drawer={drawer || undefined}>
-      <Sessions
-        sessions={session.sessions}
-        activeId={session.sessionId}
-        onSelect={(id) => {
-          session.selectSession(id);
-          setDrawer(false);
-        }}
-        onNew={() => {
-          session.newSession();
-          setDrawer(false);
-        }}
-        onRename={(id, value) => void session.rename(id, value)}
-        onDelete={(ids) => void session.remove(ids)}
-      />
-      {drawer ? <button type="button" className={styles.scrim} aria-label={m.close} onClick={() => setDrawer(false)} /> : null}
+    <div className={styles.page}>
       <section className={styles.chat}>
         <header className={styles.header}>
-          <button type="button" className={`${styles.action} ${styles.drawerToggle}`} aria-label={m.sessions} title={m.sessions} onClick={() => setDrawer(true)}>
-            <ListIcon size={15} />
-          </button>
           <h2 className={styles.title} title={title}>
             {title}
           </h2>
@@ -238,6 +219,24 @@ export function AssistantPage() {
             >
               {m.proposals}
               {pendingCount > 0 ? <span className={styles.badge}>{pendingCount}</span> : null}
+            </button>
+            <span className={styles.headerDivider} aria-hidden="true" />
+            <Sessions
+              sessions={session.sessions}
+              activeId={session.sessionId}
+              onSelect={session.selectSession}
+              onRename={(id, value) => void session.rename(id, value)}
+              onDelete={(ids) => void session.remove(ids)}
+            />
+            <button
+              type="button"
+              className={styles.headerButton}
+              aria-label={m.newSession}
+              title={m.newSession}
+              disabled={!session.sessionId}
+              onClick={session.newSession}
+            >
+              <PlusIcon size={15} />
             </button>
           </span>
         </header>

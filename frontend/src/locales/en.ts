@@ -1595,7 +1595,8 @@ export const en: Messages = {
     },
   },
   assistant: {
-    sessions: "Chats",
+    sessions: "History",
+    noSessions: "No chats yet",
     newSession: "New chat",
     rename: "Rename",
     deleteSessions: "Delete chats",

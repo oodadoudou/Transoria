@@ -1551,7 +1551,8 @@ export const zh: Messages = {
     },
   },
   assistant: {
-    sessions: "对话",
+    sessions: "历史对话",
+    noSessions: "暂无历史对话",
     newSession: "新对话",
     rename: "重命名",
     deleteSessions: "删除对话",

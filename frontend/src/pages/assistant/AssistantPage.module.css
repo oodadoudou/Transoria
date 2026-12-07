@@ -1,21 +1,42 @@
 .page {
-  position: relative;
-  display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  gap: 12px;
+  display: flex;
   height: 100%;
   min-height: 0;
 }
 
+.page > .chat {
+  flex: 1 1 auto;
+}
+
 /* Sessions */
 
-.sessions {
+.historyMenu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  width: 320px;
+  max-height: min(440px, 70vh);
   border: 1px solid var(--hairline);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--panel);
+  box-shadow: 0 8px 24px rgba(17, 17, 20, 0.12);
+}
+
+.historyEmpty {
+  margin: 0;
+  padding: 14px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.headerDivider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--hairline);
 }
 
 .sessionsHead {
@@ -149,10 +170,6 @@
   animation: pulse 1.2s ease-in-out infinite;
 }
 
-.header .drawerToggle,
-.scrim {
-  display: none;
-}
 
 /* Chat */
 
@@ -1087,44 +1104,6 @@
 }
 
 @media (max-width: 760px) {
-  .page {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .sessions {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 30;
-    width: min(280px, 85%);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
-    transform: translateX(calc(-100% - 12px));
-    transition: transform 160ms ease;
-  }
-
-  .page[data-drawer] .sessions {
-    transform: none;
-  }
-
-  .scrim {
-    position: absolute;
-    inset: 0;
-    z-index: 20;
-    display: block;
-    border: 0;
-    border-radius: 12px;
-    background: rgba(0, 0, 0, 0.2);
-  }
-
-  .header .drawerToggle {
-    display: inline-flex;
-  }
-
-  .header {
-    padding-left: 6px;
-  }
-
   .thread {
     padding: 16px 14px 8px;
   }
@@ -1135,11 +1114,6 @@
 
   .sources {
     padding: 8px 10px;
-  }
-
-  .sessionCheck,
-  .sessionEdit {
-    visibility: visible;
   }
 
   .rewind {

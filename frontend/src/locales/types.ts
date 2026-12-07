@@ -1075,6 +1075,7 @@ export interface Messages {
   };
   assistant: {
     sessions: string;
+    noSessions: string;
     newSession: string;
     rename: string;
     deleteSessions: string;
