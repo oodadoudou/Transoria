@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -11,10 +12,12 @@ from dataclasses import dataclass, replace
 from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
+from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.workflows.assistant.prompt import COMPACT_PROMPT, build_system_prompt
 from transoria.workflows.assistant.tools import (
     MAX_OPTIONS,
+    MAX_RESULT_CHARS,
     TOOL_SPECS,
     Proposal,
     ToolOutcome,
@@ -68,6 +71,7 @@ RecordCoverage = Callable[[str, Sequence[str], str], None]
 
 @dataclass(frozen=True)
 class TurnResult:
+    budget_exceeded: bool = False
     hit_step_limit: bool = False
     asked_user: bool = False
     stopped: bool = False
@@ -80,7 +84,7 @@ class TurnResult:
 class Reviewer:
     """Runs the review model over a few workspace positions; the handler binds model, prompt and client."""
 
-    review: Callable[[Sequence[int]], Awaitable[ReviewBatchOutcome]]
+    review: Callable[[Sequence[int], str, Callable[[TokenUsage], None]], Awaitable[ReviewBatchOutcome]]
     concurrency: int = 4
 
 
@@ -99,7 +103,10 @@ class TurnContext:
     save_uncertainties: SaveUncertainties | None = None
     on_coverage: RecordCoverage | None = None
     check_name: str = "proofread"
+    review_brief: str = ""
+    review_scope: set[str] | None = None
     emit_step_limit: bool = True
+    budget_exhausted: Callable[[], bool] = lambda: False
     max_duplicate_calls: int = 3
     max_no_progress_steps: int = 12
 
@@ -113,6 +120,8 @@ async def run_turn(
     rewrite: Callable[[Sequence[ChatMessage]], None],
     context_tokens: int = 0,
     max_steps: int = MAX_STEPS_PER_TURN,
+    delivered: set[str] | None = None,
+    fragments: dict[str, int] | None = None,
 ) -> TurnResult:
     """``record`` receives each new message once the conversation is valid with it; ``rewrite`` replaces the history after compaction."""
 
@@ -129,18 +138,35 @@ async def run_turn(
         identity=context.identity,
     )
     seen_calls: Counter[tuple[str, str]] = Counter()
-    seen_read_ids: set[str] = set()
+    fragment_offsets = fragments if fragments is not None else {}
+    seen_read_ids = delivered if delivered is not None else set()
     seen_scanned_books: set[str] = set()
     total_progress = 0
     no_progress_streak = 0
     steps_run = 0
+
+    def preview(value: str) -> None:
+        value = value.lstrip()
+        if "<think>".startswith(value) or (value.startswith("<think>") and "</think>" not in value):
+            return
+        _, visible = split_reasoning("", value)
+        lines = visible.splitlines()
+        if context.on_coverage and lines and "REVIEWED".startswith(lines[-1]):
+            visible = "\n".join(lines[:-1])
+        if visible:
+            context.emit("doing", {"what": "reply", "text": visible[-4000:]})
+
     for _step in range(max_steps):
+        if context.budget_exhausted():
+            return TurnResult(budget_exceeded=True, progress=total_progress, steps=steps_run)
         if context.should_stop():
             return TurnResult(stopped=True, progress=total_progress, steps=steps_run)
         if context_tokens > compact_threshold(context.context_window) and _turn_start(messages) > 1:
             messages = await _compact_in_place(context, messages, context_tokens)
             rewrite(messages)
             context_tokens = 0
+            if context.budget_exhausted():
+                return TurnResult(budget_exceeded=True, progress=total_progress, steps=steps_run)
         context.emit("doing", {"what": "thinking"})
         response = await context.client.chat(
             ChatRequest(
@@ -149,6 +175,8 @@ async def run_turn(
                 user_prompt="",
                 history=compact_tool_results(messages),
                 tools=TOOL_SPECS,
+                stream=True,
+                on_partial=preview,
                 log_label="assistant",
             )
         )
@@ -168,12 +196,17 @@ async def run_turn(
         reasoning, text = split_reasoning(response.reasoning, response.content)
         if reasoning:
             context.emit("thinking", {"text": reasoning[:MAX_REASONING_CHARS]})
+        confirmed = bool(context.on_coverage and context.reviewer is None and text.splitlines()[-1:] == ["REVIEWED"])
+        if confirmed:
+            text = text.removesuffix("REVIEWED").rstrip()
         if text:
             context.emit("assistant", {"text": text})
         if not response.tool_calls:
             add(response.assistant_message())
+            if confirmed and context.on_coverage and seen_read_ids:
+                context.on_coverage("review", sorted(seen_read_ids), context.check_name)
             return TurnResult(progress=total_progress, steps=steps_run)
-        results, step_progress = await _run_calls(context, response.tool_calls, seen_calls, seen_read_ids, seen_scanned_books)
+        results, step_progress = await _run_calls(context, response.tool_calls, seen_calls, seen_read_ids, seen_scanned_books, fragment_offsets)
         add(response.assistant_message())
         for result in results:
             add(result)
@@ -284,19 +317,23 @@ def split_reasoning(reasoning: str, content: str) -> tuple[str, str]:
 def compact_tool_results(messages: Sequence[ChatMessage]) -> tuple[ChatMessage, ...]:
     """Request-side only: once tool results grow past the budget, the oldest are stubbed down to half of it."""
 
-    tool_positions = [position for position, message in enumerate(messages) if message.role == "tool"]
-    total = sum(len(messages[position].content) for position in tool_positions)
-    if total <= TOOL_RESULT_BUDGET:
-        return tuple(messages)
     compacted = list(messages)
-    for position in tool_positions[:-KEEP_RECENT_RESULTS]:
-        if total <= TOOL_RESULT_BUDGET // 2:
-            break
-        content = compacted[position].content
-        if len(content) <= len(OMITTED_RESULT):
+    positions: list[int] = []
+    first = total = 0
+    for index, message in enumerate(messages):
+        if message.role != "tool":
             continue
-        total -= len(content) - len(OMITTED_RESULT)
-        compacted[position] = replace(compacted[position], content=OMITTED_RESULT)
+        positions.append(index)
+        total += len(message.content)
+        if total <= TOOL_RESULT_BUDGET:
+            continue
+        while first < len(positions) - KEEP_RECENT_RESULTS and total > TOOL_RESULT_BUDGET // 2:
+            position = positions[first]
+            first += 1
+            old = compacted[position]
+            if len(old.content) > len(OMITTED_RESULT):
+                total -= len(old.content) - len(OMITTED_RESULT)
+                compacted[position] = replace(old, content=OMITTED_RESULT)
     return tuple(compacted)
 
 
@@ -306,7 +343,20 @@ async def _run_calls(
     seen_calls: Counter[tuple[str, str]],
     seen_read_ids: set[str],
     seen_scanned_books: set[str],
+    fragment_offsets: dict[str, int],
 ) -> tuple[list[ChatMessage], int]:
+    # These lookups have no shared write effects. Preserve provider call order in history.
+    independent = {"overview", "search", "read", "term_usage", "table_read", "glossary", "list_flags", "glossary_check", "scan_translation"}
+    if len(calls) > 1 and all(call.name in independent and not call.arguments.get("char_offset") for call in calls):
+        gate = asyncio.Semaphore(4)
+
+        async def lookup(call: ToolCall) -> tuple[list[ChatMessage], int]:
+            async with gate:
+                return await _run_calls(context, [call], seen_calls, seen_read_ids, seen_scanned_books, fragment_offsets)
+
+        outcomes = await asyncio.gather(*(lookup(call) for call in calls))
+        return [messages[0] for messages, _ in outcomes], sum(delta for _, delta in outcomes)
+
     results: list[ChatMessage] = []
     progress = 0
     for call in calls:
@@ -314,7 +364,7 @@ async def _run_calls(
         if context.should_stop():
             results.append(_tool_message(call, "Cancelled by the user."))
             continue
-        sig = (call.name, describe_arguments(call))
+        sig = (call.name, json.dumps(call.arguments, ensure_ascii=False, sort_keys=True))
         seen_calls[sig] += 1
         if context.max_duplicate_calls > 0 and seen_calls[sig] > context.max_duplicate_calls and call.name not in {"update_plan", "propose_edits", "batch_review"}:
             outcome = ToolOutcome(
@@ -326,6 +376,7 @@ async def _run_calls(
                 "tool",
                 {
                     "tool": call.name,
+                    "call_id": call.id,
                     "arguments": describe_arguments(call),
                     "summary": outcome.summary,
                     "ok": False,
@@ -335,17 +386,31 @@ async def _run_calls(
             )
             results.append(_tool_message(call, outcome.text))
             continue
-        context.emit("doing", {"what": "tool", "tool": call.name})
+        context.emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id})
         if call.name == "batch_review":
             outcome = await _batch_review(context, call)
         elif call.name in _USER_TOOLS:
             outcome = _USER_TOOLS[call.name](call, context.emit)
         else:
             outcome = await asyncio.to_thread(run_tool, context.workspace, call)
+            if context.review_scope is not None:
+                proposals = tuple(p for p in outcome.proposals if not isinstance(p, ReviewSuggestion) or p.segment_id in context.review_scope)
+                doubts = tuple(p for p in outcome.uncertainties if p.segment_id in context.review_scope)
+                if proposals != outcome.proposals or doubts != outcome.uncertainties:
+                    outcome = replace(outcome, proposals=proposals, uncertainties=doubts,
+                                      text=outcome.text + "\nEntries outside the current unit were skipped.")
             if outcome.proposals:
                 outcome = _without_rejected(outcome, context.save(outcome.proposals))
             if outcome.uncertainties and context.save_uncertainties is not None:
                 context.save_uncertainties(outcome.uncertainties)
+        fragment_advanced = False
+        if outcome.fragment:
+            sid, start, end, total = outcome.fragment
+            if start == fragment_offsets.get(sid, 0) and end > start:
+                fragment_offsets[sid] = end
+                fragment_advanced = True
+                if end == total:
+                    outcome = replace(outcome, read_ids=(sid,))
         new_reads = [sid for sid in outcome.read_ids if sid not in seen_read_ids]
         seen_read_ids.update(new_reads)
         new_scans = [bid for bid in outcome.scanned_books if bid not in seen_scanned_books]
@@ -355,20 +420,30 @@ async def _run_calls(
                 context.on_coverage("scan", outcome.scanned_books, context.check_name)
             if outcome.read_ids:
                 context.on_coverage("read", outcome.read_ids, context.check_name)
-        if outcome.ok and (outcome.proposals or outcome.uncertainties or new_reads or new_scans or call.name == "batch_review"):
+        if outcome.ok and (outcome.proposals or outcome.uncertainties or new_reads or fragment_advanced or new_scans or call.name == "batch_review"):
             progress += 1
         context.emit(
             "tool",
             {
                 "tool": call.name,
                 "arguments": describe_arguments(call),
+                "call_id": call.id,
+                "evidence": outcome.text[:1600],
+                "samples": [
+                    {"id": sid, "src": segment.src[:450], "dst": segment.dst[:450]}
+                    for sid in (outcome.sample_ids or outcome.read_ids)[:3]
+                    if (segment := context.workspace.get(sid)) is not None
+                ],
                 "summary": outcome.summary,
                 "ok": outcome.ok,
                 "proposed": len(outcome.proposals),
                 "rejected": [rejection.to_dict() for rejection in outcome.rejections[:MAX_SHOWN_REJECTIONS]],
             },
         )
-        results.append(_tool_message(call, outcome.text))
+        response_text = outcome.text
+        if len(response_text) > MAX_RESULT_CHARS:
+            response_text = response_text[:MAX_RESULT_CHARS - 64] + "\n[truncated; request a narrower range]"
+        results.append(_tool_message(call, response_text))
     return results, progress
 
 
@@ -426,7 +501,7 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     reviewer, workspace, emit = context.reviewer, context.workspace, context.emit
     if reviewer is None:
         return ToolOutcome(
-            text="Error: no review model is selected. Ask the user to choose one in the assistant's model menu.",
+            text="Error: no review model is selected. Use read to inspect and assess the requested range yourself.",
             summary="no review model",
             ok=False,
         )
@@ -434,6 +509,10 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
         return run_tool(workspace, call)
     try:
         positions = batch_positions(workspace, call.arguments)
+        if context.review_scope is not None:
+            positions = [pos for pos in positions if workspace.segments[pos].segment_id in context.review_scope]
+            if not positions:
+                raise ValueError("requested segments are outside the current unit")
     except ValueError as exc:
         return ToolOutcome(text=f"Error: {exc}", summary=str(exc), ok=False)
     groups = [
@@ -444,43 +523,45 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     gate = asyncio.Semaphore(max(1, reviewer.concurrency))
     done = reviewed = 0
     failures: list[str] = []
+    errors: list[LlmRequestError] = []
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
     repeated: list[Proposal] = []
-    emit("doing", {"what": "tool", "tool": call.name, "done": 0, "total": len(positions)})
+    emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": 0, "total": len(positions)})
 
     reviewed_ids: list[str] = []
+
+    def record_usage(usage: TokenUsage) -> None:
+        emit("usage", TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict())
 
     async def run(group: Sequence[int]) -> None:
         nonlocal done, reviewed
         async with gate:
-            if context.should_stop():
+            if context.should_stop() or context.budget_exhausted():
                 return
             try:
-                result = await reviewer.review(group)
+                brief = "\n".join(filter(None, (
+                    context.identity, context.instructions, context.review_brief, str(call.arguments.get("focus") or ""),
+                )))
+                result = await reviewer.review(group, brief, record_usage)
             except LlmRequestError as exc:
+                errors.append(exc)
                 failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
             else:
-                reviewed += len(group)
-                reviewed_ids.extend(workspace.segments[pos].segment_id for pos in group)
+                reviewed += len(result.reviewed)
+                reviewed_ids.extend(result.reviewed)
                 skipped = context.save(result.suggestions) if result.suggestions else ()
                 repeated.extend(skipped)
                 suggestions.extend(item for item in result.suggestions if item not in skipped)
                 rejections.extend(result.rejections)
-                emit(
-                    "usage",
-                    TurnUsage(
-                        input_tokens=result.usage.input_tokens,
-                        output_tokens=result.usage.output_tokens,
-                        cached_input_tokens=result.usage.cached_input_tokens,
-                    ).to_dict(),
-                )
             done += len(group)
-            emit("doing", {"what": "tool", "tool": call.name, "done": done, "total": len(positions)})
+            emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": done, "total": len(positions)})
 
     await asyncio.gather(*(run(group) for group in groups))
     if context.on_coverage is not None and reviewed_ids:
         context.on_coverage("review", reviewed_ids, context.check_name)
+    if errors and context.review_scope is not None:
+        raise errors[0]
     by_issue = Counter(suggestion.issue for suggestion in suggestions)
     lines = [
         f"reviewed {reviewed}/{len(positions)} segments "

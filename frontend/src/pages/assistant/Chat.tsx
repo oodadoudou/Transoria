@@ -168,7 +168,7 @@ export function Chat({
         <div className={styles.doing}>
           <span className={styles.pulse} aria-hidden="true" />
           <span className={styles.shimmer}>
-            {doing.what === "job" && doing.label
+            {doing.what === "reply" ? doing.text : doing.what === "job" && doing.label
               ? doing.label
               : doing.what === "tool" && doing.tool
                 ? m.tools[doing.tool]
@@ -476,7 +476,7 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
           .filter(Boolean)
           .join(" · ")
       : step.summary;
-  const expandable = step.rejected.length > 0;
+  const expandable = step.rejected.length > 0 || Boolean(step.evidence || step.samples?.length);
 
   return (
     <>
@@ -495,6 +495,16 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
       </button>
       {open ? (
         <ul className={styles.rejectedList}>
+          {step.evidence && <li className={styles.rejectedText}>{step.evidence}</li>}
+          {step.samples?.map((sample) => (
+            <li key={sample.id}>
+              <details>
+                <summary>{sample.id}</summary>
+                {sample.src && <p>{sample.src}</p>}
+                <p>{sample.dst}</p>
+              </details>
+            </li>
+          ))}
           {step.rejected.map((item) => (
             <li key={item.segment_id}>
               <span className={styles.rejectedId}>{item.segment_id}</span>

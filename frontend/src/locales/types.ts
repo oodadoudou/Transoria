@@ -1092,7 +1092,7 @@ export interface Messages {
     loading: string;
     compacting: string;
     compacted: string;
-    tools: Record<"overview" | "search" | "read" | "list_flags" | "glossary" | "term_usage" | "glossary_check" | "batch_review" | "propose_edits" | "replace_text" | "table_read" | "table_edit" | "epub_check" | "epub_fix" | "update_plan" | "ask_user" | "propose_note" | "record_uncertainty", string>;
+    tools: Record<"overview" | "search" | "read" | "list_flags" | "glossary" | "term_usage" | "scan_translation" | "glossary_check" | "batch_review" | "propose_edits" | "replace_text" | "table_read" | "table_edit" | "epub_check" | "epub_fix" | "update_plan" | "ask_user" | "propose_note" | "record_uncertainty", string>;
     roles: Record<"target" | "bilingual_ref" | "source_ref" | "glossary" | "reference", string>;
     operations: Record<"chinese_script" | "clean_spans" | "cleanup_css" | "remove_bilingual" | "swap_bilingual", string>;
     sourceKinds: Record<"task" | "epub" | "txt" | "xlsx" | "glossary", string>;
@@ -1182,6 +1182,8 @@ export interface Messages {
     jobPendingConfirm: string;
     jobCancelled: string;
     jobPause: string;
+    wholeBookJob: string;
+    jobBudget: string;
     jobResume: string;
     jobRetryFailed: string;
     jobUnits: string;

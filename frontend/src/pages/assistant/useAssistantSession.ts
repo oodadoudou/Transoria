@@ -172,10 +172,10 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   }, [sessionId, applyPoll]);
 
   const send = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, budget: number, wholeBook: boolean): Promise<boolean> => {
       setError(null);
       try {
-        const started = await assistantBridge.send(text, sessionId, sources, identity);
+        const started = await assistantBridge.send(text, sessionId, sources, identity, budget, wholeBook);
         if (started.session_id !== sessionId) {
           setSessionId(started.session_id);
           void refreshSessions();
@@ -233,7 +233,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   const runJobAction = useCallback(
     async (
       action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets" | "confirm_version_change",
-      extra?: { target_ids?: string[] },
+      extra?: { target_ids?: string[]; budget_tokens?: number },
     ) => {
       if (!sessionId) return;
       const result = await run(() => assistantBridge.jobAction(sessionId, action, extra));

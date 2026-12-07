@@ -82,6 +82,8 @@ class ToolOutcome:
     uncertainties: tuple[UncertaintyProposal, ...] = ()
     read_ids: tuple[str, ...] = ()
     scanned_books: tuple[str, ...] = ()
+    sample_ids: tuple[str, ...] = ()
+    fragment: tuple[str, int, int, int] | None = None
 
 
 def _object(properties: Mapping[str, object], required: Sequence[str] = ()) -> dict[str, object]:
@@ -124,11 +126,12 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         name="read",
         description=(
             "Read full original and translation of segments, with neighbours from the same chapter. "
-            "Give segment_id with before/after, a list of segment_ids, or a range (start_id and end_id)."
+            "Give book + chapter, segment_id with neighbours, segment_ids, or start_id and end_id. Follow next start_id or char_offset when paginated."
         ),
         parameters=_object(
             {
                 "segment_id": _STR,
+                "book": _BOOK, "chapter": _STR, "char_offset": _INT,
                 "before": {**_INT, "description": f"Neighbours before, at most {MAX_READ_AROUND}. Default 3."},
                 "after": {**_INT, "description": f"Neighbours after, at most {MAX_READ_AROUND}. Default 3."},
                 "segment_ids": {"type": "array", "items": _STR},
@@ -156,6 +159,11 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         parameters=_object({"src": _STR, "variants": {"type": "array", "items": _STR}, "book": _BOOK}, ["src"]),
     ),
     ToolSpec(
+        name="scan_translation",
+        description="Scan one translation locally for repeated paragraphs, foreign-script fragments, and likely spelling variants near dialogue or address markers. A supplied name also searches unanchored spellings. Findings are candidates; read their context.",
+        parameters=_object({"book": _BOOK, "name": _STR, "offset": _INT}, ["book"]),
+    ),
+    ToolSpec(
         name="glossary_check",
         description=(
             "Check every glossary term across books that have the original text: for each term, how many "
@@ -178,6 +186,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "start_id": _STR,
                 "end_id": _STR,
                 "segment_ids": {"type": "array", "items": _STR},
+                "focus": _STR,
                 "only_flagged": {"type": "boolean"},
             }
         ),
@@ -222,6 +231,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "segment_ids": {"type": "array", "items": _STR},
                 "issue": _ISSUE,
                 "reason": _STR,
+                "exclude_segment_ids": {"type": "array", "items": _STR},
                 "preview": {"type": "boolean"},
             },
             ["find", "replace", "issue", "reason"],
@@ -422,8 +432,9 @@ def _with_book_ids(workspace: Workspace, arguments: Mapping[str, object]) -> dic
     for key in ("segment_id", "start_id", "end_id"):
         if key in fixed:
             fixed[key] = _segment_id(workspace, fixed[key])
-    if isinstance(fixed.get("segment_ids"), list):
-        fixed["segment_ids"] = [_segment_id(workspace, item) for item in fixed["segment_ids"]]
+    for key in ("segment_ids", "exclude_segment_ids"):
+        if isinstance(fixed.get(key), list):
+            fixed[key] = [_segment_id(workspace, item) for item in fixed[key]]
     if isinstance(fixed.get("edits"), list):
         fixed["edits"] = [
             {**item, "segment_id": _segment_id(workspace, item.get("segment_id"))} if isinstance(item, Mapping) else item
@@ -508,7 +519,7 @@ def _search(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcom
     page = hits[offset : offset + limit]
     tail = f"total {len(hits)}, showing {offset + 1 if page else 0}-{offset + len(page)}"
     scanned = (book_arg,) if book_arg else tuple(workspace.books.keys())
-    return ToolOutcome(text=_bounded([_line(segment) for segment in page], tail), summary=f"{len(hits)}", scanned_books=scanned)
+    return ToolOutcome(text=_bounded([_line(segment) for segment in page], tail), summary=f"{len(hits)}", scanned_books=scanned, sample_ids=tuple(s.segment_id for s in page[:3]))
 
 
 def _known_ids(workspace: Workspace, raw_ids: list[object]) -> list[int]:
@@ -523,14 +534,23 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     start_id = str(arguments.get("start_id") or "")
     end_id = str(arguments.get("end_id") or "")
     if isinstance(raw_ids, list) and raw_ids:
-        picked = _known_ids(workspace, raw_ids[:MAX_LIST])
+        picked = _known_ids(workspace, raw_ids)
+    elif "chapter" in arguments:
+        book = str(arguments.get("book") or "")
+        if not book:
+            raise ValueError("give book and chapter together")
+        picked = [workspace.position[s.segment_id] for s in workspace.book_segments(book) if s.chapter == str(arguments["chapter"])]
+        if not picked:
+            raise ValueError("unknown or empty chapter")
     elif start_id:
         end_target = end_id or start_id
         for sid in (start_id, end_target):
             if sid not in workspace.position:
                 raise ValueError(_unknown_id(workspace, sid))
+        if start_id.split("/", 1)[0] != end_target.split("/", 1)[0]:
+            raise ValueError("range endpoints must belong to the same book")
         lo, hi = sorted((workspace.position[start_id], workspace.position[end_target]))
-        picked = list(range(lo, min(hi + 1, lo + MAX_LIST)))
+        picked = range(lo, hi + 1)
     else:
         segment_id = str(arguments.get("segment_id", ""))
         center = workspace.position.get(segment_id)
@@ -545,20 +565,42 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
             if 0 <= position < len(workspace.segments)
             and _chapter_of(workspace.segments[position].segment_id) == chapter
         ]
+    char_offset = _int(arguments, "char_offset", 0, low=0, high=2**31 - 1)
+    if char_offset:
+        sid = str(arguments.get("segment_id", ""))
+        if sid not in workspace.position:
+            raise ValueError("char_offset requires segment_id")
+        picked = [workspace.position[sid]]
     lines = []
+    remaining = MAX_RESULT_CHARS - 200
+    fragment = None
     read_ids: list[str] = []
     for position in picked:
         segment = workspace.segments[position]
-        read_ids.append(segment.segment_id)
         ref_note = f" ref={segment.ref_segment_id}" if segment.ref_segment_id else ""
         unreliable_note = " [alignment unreliable]" if not segment.alignment_reliable else ""
         header = f"[{segment.segment_id}{ref_note}{unreliable_note}]"
-        lines.append(
-            f"{header}\nsrc: {segment.src}\ndst: {segment.dst}"
-            if segment.src
-            else f"{header}\n{segment.dst}"
-        )
-    return ToolOutcome(text=_bounded(lines), summary=f"{len(picked)}", read_ids=tuple(read_ids))
+        body = f"src: {segment.src}\ndst: {segment.dst}" if segment.src else segment.dst
+        if char_offset > len(body):
+            raise ValueError("offset exceeds segment length")
+        entry = f"{header}\n{body[char_offset:]}"
+        if len(lines) >= MAX_LIST or (len(entry) > remaining and lines):
+            if isinstance(raw_ids, list) and raw_ids:
+                lines.append(f"[continue with the remaining requested segment_ids starting at {segment.segment_id}]")
+            else:
+                lines.append(f"[next start_id={segment.segment_id} end_id={workspace.segments[picked[-1]].segment_id}]")
+            break
+        if char_offset or len(entry) > remaining:
+            end = min(len(body), char_offset + remaining - len(header) - 1)
+            lines.append(f"{header}\n{body[char_offset:end]}")
+            fragment = (segment.segment_id, char_offset, end, len(body))
+            if end < len(body):
+                lines.append(f"[next segment_id={segment.segment_id} char_offset={end}]")
+            break
+        lines.append(entry)
+        read_ids.append(segment.segment_id)
+        remaining -= len(entry) + 1
+    return ToolOutcome(text="\n".join(lines), summary=str(len(read_ids)), read_ids=tuple(read_ids), fragment=fragment)
 
 
 def _list_flags(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
@@ -615,7 +657,8 @@ def _term_usage(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
         if near:
             lines.append("near variants: " + ", ".join(f"{text} ×{count}" for text, count in near.most_common(10)))
         lines.extend(_line(segment) for segment in none[:30])
-    return ToolOutcome(text=_bounded(lines), summary=f"{len(hits)}")
+    return ToolOutcome(text=_bounded(lines), summary=str(len(hits)),
+                       sample_ids=tuple(seg.segment_id for seg in (none or hits)[:3]))
 
 
 def _gated(
@@ -667,7 +710,7 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
             text = apply_fragment(text, str(raw.get("old", "")), str(raw.get("new", "")))
         except ValueError as exc:
             problem = (
-                "old occurs more than once; add neighbouring characters"
+                f"old occurs more than once ({text.count(str(raw.get('old', '')))} matches); add neighbouring characters"
                 if str(exc) == "fragment_ambiguous"
                 else "old is not in the current translation"
             )
@@ -739,6 +782,11 @@ def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> Tool
             scope = [seg for seg in workspace.segments if seg.book in editable]
             if not scope and workspace.books:
                 raise ValueError("no editable target book in workspace")
+    excluded = arguments.get("exclude_segment_ids") or []
+    if not isinstance(excluded, list):
+        raise ValueError("exclude_segment_ids must be a list")
+    excluded_ids = {workspace.segments[pos].segment_id for pos in _known_ids(workspace, excluded)}
+    scope = [segment for segment in scope if segment.segment_id not in excluded_ids]
     src_contains = str(arguments.get("src_contains") or "")
     if src_contains:
         scope = [segment for segment in scope if src_contains in segment.src]
@@ -757,7 +805,7 @@ def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> Tool
     samples = [f"{segment.segment_id}: {_change_snippet(segment.dst, text)}" for segment, text in changes[:MAX_SAMPLES]]
     if arguments.get("preview"):
         lines = [f"{len(changes)} of {len(scope)} segments in scope would change; samples:", *samples]
-        return ToolOutcome(text=_bounded(lines), summary=f"{len(changes)}")
+        return ToolOutcome(text=_bounded(lines), summary=f"{len(changes)}", sample_ids=tuple(s.segment_id for s, _ in changes[:3]))
     group = f"{find} → {substitute}"
     issue = str(arguments.get("issue") or "other")
     reason = str(arguments.get("reason", ""))
@@ -830,6 +878,77 @@ class _TermGaps:
         return sum(self.variants.values()) + self.kept_source
 
 
+# Dialogue attribution and forms of address provide conservative anchors in unsegmented Chinese.
+_NAME_ANCHOR = re.compile(
+    r"([金李朴崔郑姜赵尹张林韩吴徐申柳权黄安宋洪梁孙裴白许文池车高沈刘陈王苏周江陆谢顾叶唐方温萧许严贺段][\u4e00-\u9fff]{1,3}?)"
+    r"(?=低声说|轻声说|回答道|说道|问道|喊道|先生|女士|小姐|前辈|老师)"
+)
+
+
+def _name_candidates(segments: Sequence[Segment]) -> list[tuple[str, str]]:
+    counts: Counter[str] = Counter()
+    first: dict[str, str] = {}
+    for segment in segments:
+        for name in _NAME_ANCHOR.findall(segment.dst):
+            counts[name] += 1
+            first.setdefault(name, segment.segment_id)
+    # Index the more frequent spelling once per masked character. Frequencies are anchored occurrences.
+    buckets: dict[str, str] = {}
+    hits: list[tuple[str, str]] = []
+    for name, count in counts.most_common():
+        for index in range(1, len(name)):
+            key = name[:index] + "*" + name[index + 1:]
+            common = buckets.setdefault(key, name)
+            if common != name and counts[common] >= max(3, count * 2):
+                hits.append((first[name], f"possible name variant {name} ×{count} / {common} ×{counts[common]} [{first[common]}]"))
+    return hits
+
+
+def _scan_translation(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    book = str(arguments.get("book") or "")
+    if book not in workspace.books:
+        raise ValueError("choose a book from overview")
+    name = str(arguments.get("name") or "")
+    seen: dict[str, str] = {}
+    segments = workspace.book_segments(book)
+    hits = [] if name else _name_candidates(segments)
+    open_quotes: list[tuple[str, str]] = []
+    quote_pairs = {"“": "”", "‘": "’", "「": "」", "『": "』"}
+    chapter = None
+    for segment in segments:
+        if segment.chapter != chapter:
+            hits.extend((sid, "unclosed quotation " + quote) for quote, sid in open_quotes)
+            open_quotes.clear()
+            chapter = segment.chapter
+        text = segment.dst.strip()
+        for quote in re.findall("[“”‘’「」『』]", text):
+            if quote in quote_pairs:
+                open_quotes.append((quote, segment.segment_id))
+            elif open_quotes and quote_pairs[open_quotes[-1][0]] == quote:
+                open_quotes.pop()
+            elif quote != "’":
+                hits.append((segment.segment_id, "unmatched closing quotation " + quote))
+        if not text:
+            hits.append((segment.segment_id, "empty translation"))
+            continue
+        if len(text) >= 12:
+            first = seen.setdefault(text, segment.segment_id)
+            if first != segment.segment_id:
+                hits.append((segment.segment_id, f"duplicate of {first}"))
+        for token in dict.fromkeys(re.findall(r"[가-힣ぁ-ヿ]+|[A-Za-z]{2,}", text)):
+            hits.append((segment.segment_id, f"foreign text {token[:60]}"))
+        if name:
+            for variant, count in near_variants(text, name).items():
+                hits.append((segment.segment_id, f"{variant} ×{count} (compare {name})"))
+    hits.extend((sid, "unclosed quotation " + quote) for quote, sid in open_quotes)
+    offset = _int(arguments, "offset", 0, low=0, high=len(hits))
+    page = hits[offset:offset + MAX_LIST]
+    return ToolOutcome(
+        text=_bounded([f"[{sid}] {reason}" for sid, reason in page], f"total {len(hits)}, offset {offset}"),
+        summary=str(len(hits)), scanned_books=(book,), sample_ids=tuple(dict.fromkeys(sid for sid, _ in page))[:3],
+    )
+
+
 def _term_gaps(segments: Sequence[Segment], src: str, dst: str) -> _TermGaps:
     gaps = _TermGaps()
     halves = {dst[index : index + 2] for index in range(len(dst) - 1)} if len(dst) >= 3 else set()
@@ -892,7 +1011,8 @@ def _glossary_check(workspace: Workspace, arguments: Mapping[str, object]) -> To
         for (src, dst, info), gaps in ranked[:limit]
     ]
     tail = f"terms found in the books: {len(report)}, with gaps: {len(ranked)}"
-    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(report)}", scanned_books=scanned)
+    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(report)}", scanned_books=scanned,
+                       sample_ids=tuple(gaps.missing[0] for _, gaps in ranked[:3]))
 
 
 def batch_positions(workspace: Workspace, arguments: Mapping[str, object]) -> list[int]:
@@ -1061,6 +1181,7 @@ def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -
 
 
 _HANDLERS = {
+    "scan_translation": _scan_translation,
     "overview": _overview,
     "search": _search,
     "read": _read,

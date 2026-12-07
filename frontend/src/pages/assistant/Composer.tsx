@@ -8,6 +8,10 @@ const MAX_INPUT_HEIGHT = 220;
 interface ComposerProps {
   draft: string;
   onDraft: (text: string) => void;
+  budget: string;
+  onBudget: (value: string) => void;
+  wholeBook: boolean;
+  onWholeBook: (value: boolean) => void;
   onSubmit: () => void;
   onStop: () => void;
   running: boolean;
@@ -25,6 +29,10 @@ interface ComposerProps {
 export function Composer({
   draft,
   onDraft,
+  budget,
+  onBudget,
+  wholeBook,
+  onWholeBook,
   onSubmit,
   onStop,
   running,
@@ -167,6 +175,15 @@ export function Composer({
                     <span className={name ? styles.menuText : styles.modelMissing}>{name ?? m.noModel}</span>
                   </button>
                 ))}
+                <label className={styles.menuItem}>
+                  {m.wholeBookJob}
+                  <input type="checkbox" checked={wholeBook} onChange={(event) => onWholeBook(event.target.checked)} />
+                </label>
+                <label className={styles.menuItem}>
+                  {m.jobBudget}
+                  <input aria-label={m.jobBudget} type="number" min="0" value={budget}
+                    onChange={(event) => onBudget(event.target.value)} />
+                </label>
               </div>
             ) : null}
           </div>

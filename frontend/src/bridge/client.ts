@@ -529,6 +529,7 @@ export type AssistantTool =
   | "list_flags"
   | "glossary"
   | "term_usage"
+  | "scan_translation"
   | "glossary_check"
   | "batch_review"
   | "propose_edits"
@@ -632,6 +633,9 @@ export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "thinking"; text: string }
   | {
       kind: "tool";
+      call_id?: string;
+      evidence?: string;
+      samples?: { id: string; src: string; dst: string }[];
       tool: AssistantTool;
       arguments: string;
       summary: string;
@@ -700,7 +704,8 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
   events: AssistantEvent[];
   cursor: number;
   doing: {
-    what?: "thinking" | "tool" | "loading" | "compacting" | "job";
+    text?: string;
+    what?: "reply" | "thinking" | "tool" | "loading" | "compacting" | "job";
     tool?: AssistantTool;
     unit?: string;
     label?: string;
@@ -797,8 +802,8 @@ export interface AssistantContext {
 }
 
 export const assistantBridge = {
-  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity = ""): Promise<AssistantSessionSummary> {
-    return call("assistant.send", sessionId ? { message, session_id: sessionId } : { message, sources, identity });
+  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity = "", budget = 0, wholeBook = false): Promise<AssistantSessionSummary> {
+    return call("assistant.send", { message, budget_tokens: budget, ...(wholeBook ? { mode: "job" } : {}), ...(sessionId ? { session_id: sessionId } : { sources, identity }) });
   },
   poll(sessionId: string, cursor: number): Promise<AssistantPoll> {
     return call("assistant.poll", { session_id: sessionId, cursor });
@@ -880,7 +885,7 @@ export const assistantBridge = {
   jobAction(
     sessionId: string,
     action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets" | "confirm_version_change",
-    extra?: { target_ids?: string[] },
+    extra?: { target_ids?: string[]; budget_tokens?: number },
   ): Promise<{ job: AssistantJobSnapshot | null; sources?: AssistantSource[] }> {
     return call("assistant.job_action", { session_id: sessionId, action, ...(extra ?? {}) });
   },

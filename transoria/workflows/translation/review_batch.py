@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from transoria.domain import Language
-from transoria.llm.client import ChatRequest, LlmClient
+from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig
 from transoria.llm.usage import TokenUsage
 from transoria.workflows.translation.review import (
@@ -71,23 +71,38 @@ async def review_positions(
     source_language: Language,
     target_language: Language,
     log_label: str = "",
+    review_brief: str = "",
+    strict_reply: bool = False,
+    on_usage: Callable[[TokenUsage], None] | None = None,
 ) -> ReviewBatchOutcome:
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
     context = context_items(book, positions, reviewed)
     terms = matched_terms(glossary, [*items, *context])
+    if strict_reply:
+        system_prompt += "\nIf the entire batch has no corrections, reply exactly OK."
+    user_prompt = build_review_user_prompt(items, context=context, glossary=terms)
+    if review_brief:
+        user_prompt = f"[Review instructions]\n{review_brief}\n\n{user_prompt}"
     response = await client.chat(
         ChatRequest(
             model=model,
             system_prompt=system_prompt,
-            user_prompt=build_review_user_prompt(items, context=context, glossary=terms),
+            user_prompt=user_prompt,
             log_label=log_label,
         )
     )
+    if on_usage is not None:
+        on_usage(response.usage)
     by_id = {item.segment_id: item for item in items}
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
-    for proposal in parse_review_reply(response.content, items={key: item.dst for key, item in by_id.items()}):
+    translations = {key: item.dst for key, item in by_id.items()}
+    if strict_reply and response.content.strip() != "OK":
+        lines = [line for line in response.content.splitlines() if line.strip()]
+        if not lines or any(not parse_review_reply(line, items=translations) for line in lines):
+            raise LlmRequestError("Invalid review reply: expected edit records or OK; retry this range")
+    for proposal in parse_review_reply(response.content, items=translations):
         outcome = gate_proposal(
             proposal,
             by_id[proposal.segment_id],

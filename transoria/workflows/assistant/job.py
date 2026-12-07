@@ -17,7 +17,8 @@ from transoria.workflows.assistant.session import (
     TurnResult,
     run_turn,
 )
-from transoria.workflows.assistant.tools import UncertaintyProposal
+from transoria.workflows.assistant.tools import OpProposal, UncertaintyProposal
+from transoria.workflows.translation.review import ReviewSuggestion
 from transoria.workflows.assistant.workspace import Workspace
 
 MAX_UNIT_SEGMENTS = 400
@@ -30,7 +31,7 @@ MAX_BACKOFF_SECONDS = 15.0
 _JOB_INTENT_RE = re.compile(
     r"(整本书|整本|全书|全部章节|所有章节|逐章|每一章|所有卷|这几个文件夹|整个文件夹|多个文件夹|"
     r"批量校对|校对小说|校对这本|全面校对|全面检查|通读校对|全本|扫描全书|扫描这|"
-    r"whole\s+book|all\s+chapters|all\s+volumes|every\s+chapter|proofread\s+(the\s+)?book|scan\s+(the\s+)?folder)",
+    r"whole\s+book|throughout\s+the\s+book|all\s+chapters|all\s+volumes|every\s+chapter|proofread\s+(the\s+)?(?:book|novel)|scan\s+(the\s+)?folder)",
     re.IGNORECASE,
 )
 _QUICK_QA_RE = re.compile(
@@ -45,12 +46,39 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def should_create_job(text: str, workspace: Workspace, *, explicit_mode: str = "") -> bool:
+_CHAPTER_NUM = r"(?:[0-9]{1,6}|[零〇一二两三四五六七八九十百千]{1,12})"
+_CHAPTER_SCOPE = re.compile(
+    rf"(?:只(?:处理|查|看|审|读)?|校对|核查|扫描|精校|范围[：:为]?)\s*第\s*({_CHAPTER_NUM})"
+    rf"(?:\s*章?\s*[-–—~～到至]\s*第?\s*({_CHAPTER_NUM}))?\s*章"
+)
+_CHAPTER_TITLE = re.compile(rf"^(?:#{{1,6}}\s*)?第\s*({_CHAPTER_NUM})\s*章(?:$|[\s：:·、.．-])")
+
+
+def _chapter_number(value: str) -> int:
+    if value.isdecimal():
+        return int(value)
+    digits = "零一二三四五六七八九"
+    value = value.replace("两", "二").replace("〇", "零")
+    if all(char in digits for char in value):
+        return int("".join(str(digits.index(char)) for char in value))
+    total = current = 0
+    for char in value:
+        if char in digits:
+            current = digits.index(char)
+        elif char in "十百千":
+            total += (current or 1) * {"十": 10, "百": 100, "千": 1000}[char]
+            current = 0
+        else:
+            raise ValueError(f"无法识别章节号 {value}")
+    return total + current
+
+
+def should_create_job(text: str, workspace: Workspace, *, explicit_mode: str = "", has_book_sources: bool = False) -> bool:
     """Distinguishes quick Q&A from whole-book/multi-folder persistent jobs."""
 
     if explicit_mode == "chat":
         return False
-    if not workspace.books:
+    if not workspace.books and not has_book_sources:
         return False
     if explicit_mode == "job":
         return True
@@ -59,7 +87,7 @@ def should_create_job(text: str, workspace: Workspace, *, explicit_mode: str = "
         return False
     if _QUICK_QA_RE.search(cleaned) and not _JOB_INTENT_RE.search(cleaned):
         return False
-    return bool(_JOB_INTENT_RE.search(cleaned))
+    return bool(_JOB_INTENT_RE.search(cleaned) or _CHAPTER_SCOPE.search(cleaned))
 
 
 def extract_focus(text: str) -> str:
@@ -181,6 +209,8 @@ class WorkUnit:
     uncovered_ranges: list[dict[str, object]] = field(default_factory=list)
 
     def label(self) -> str:
+        if not self.start_id:
+            return self.target_label or self.work or "工作区"
         prefix = f"{self.work} · " if self.work else ""
         return f"{prefix}第 {self.chapter} 章（{self.segment_count} 段）"
 
@@ -243,6 +273,7 @@ class JobState:
     coverage: CoverageLedger = field(default_factory=CoverageLedger)
     budget_tokens: int = 0
     tokens_used: int = 0
+    metrics: dict[str, int] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
@@ -264,20 +295,26 @@ class JobState:
             steps.append({"text": f"{unit.label()}{suffix}", "status": mapped})
         return steps
 
-    def invalidate_book(self, book_id: str, new_hash: str) -> None:
+    def invalidate_book(self, book_id: str, new_hash: str, workspace: Workspace) -> None:
         """Resets only the affected book's units and coverage when its file version changes."""
 
         self.coverage.clear_book(book_id)
         if new_hash:
             self.pinned_hashes[book_id] = new_hash
         self.alignment_recorded_books = [bid for bid in self.alignment_recorded_books if bid != book_id]
-        for unit in self.units:
-            if unit.book_id == book_id:
-                unit.status = "pending"
-                unit.attempts = 0
-                unit.relays = 0
-                unit.error = ""
-                unit.uncovered_ranges = []
+        # Chapter boundaries and segment IDs belong to a specific edition.
+        fresh = build_job(workspace, goal=self.goal, focus=self.focus)
+        replacement = [unit for unit in fresh.units if unit.book_id == book_id]
+        other_units = [unit for unit in self.units if unit.book_id != book_id]
+        for unit in replacement:
+            unit.id = uuid.uuid4().hex[:12]
+        if replacement:
+            self.units = other_units + replacement
+        else:
+            for unit in self.units:
+                if unit.book_id == book_id:
+                    unit.status = "failed"
+                    unit.error = "目标文件无法读取，请重新定位后重试。"
         self.changed_sources = [sid for sid in self.changed_sources if sid != book_id]
         self.updated_at = _now()
 
@@ -315,6 +352,7 @@ class JobState:
             "coverage": self.coverage.summary(workspace),
             "budget_tokens": self.budget_tokens,
             "tokens_used": self.tokens_used,
+            "metrics": dict(self.metrics),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -336,6 +374,7 @@ class JobState:
             "coverage": self.coverage.to_dict(),
             "budget_tokens": self.budget_tokens,
             "tokens_used": self.tokens_used,
+            "metrics": dict(self.metrics),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -359,6 +398,7 @@ class JobState:
             coverage=CoverageLedger.from_dict(data.get("coverage") if isinstance(data.get("coverage"), Mapping) else None),
             budget_tokens=int(data.get("budget_tokens") or 0),
             tokens_used=int(data.get("tokens_used") or 0),
+            metrics=dict(data.get("metrics") or {}),
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
         )
@@ -372,6 +412,7 @@ def build_job(
     max_steps_per_round: int = MAX_STEPS_PER_TURN,
     budget_tokens: int = 0,
     max_unit_segments: int = MAX_UNIT_SEGMENTS,
+    sources: Sequence[Mapping[str, object]] = (),
 ) -> JobState:
     """Builds an ordered work-unit queue: work -> target book -> chapter/segment range."""
 
@@ -379,13 +420,58 @@ def build_job(
     units: list[WorkUnit] = []
     pinned: dict[str, str] = {}
     counter = 1
-    for info in workspace.target_books():
+    scope = _CHAPTER_SCOPE.search(goal)
+    first = _chapter_number(scope[1]) if scope else 0
+    last = _chapter_number(scope[2] or scope[1]) if scope else 0
+
+    def add_gap(book_id: str, label: str, work: str, error: str) -> None:
+        units.append(WorkUnit(
+            id=f"gap-{book_id}", book_id=book_id, work=work, target_label=label,
+            check=check, chapter="?", start_id="", end_id="", segment_count=0, status="failed", error=error,
+        ))
+
+    for source in sources:
+        sid = str(source.get("id") or "")
+        if source.get("kind") in {"epub", "txt", "task"} and source.get("role", "target") == "target" and sid not in workspace.books:
+            add_gap(sid, str(source.get("label") or sid), str(source.get("work") or ""), "目标文件无法读取，请重新定位后重试。")
+    for info in workspace.books.values():
+        if info.role != "target":
+            continue
         if info.content_hash:
             pinned[info.id] = info.content_hash
+        ref = workspace.books.get(info.pair_with)
+        if ref and ref.role == "bilingual_ref" and ref.content_hash:
+            pinned[ref.id] = ref.content_hash
         book_segs = workspace.book_segments(info.id)
         by_chapter: dict[str, list[str]] = {}
+        active = None
+        seen_chapters: set[int] = set()
+        previous_file = ""
+        heading_numbers: set[int] = set()
+        duplicated = False
         for seg in book_segs:
-            by_chapter.setdefault(seg.chapter, []).append(seg.segment_id)
+            chapter = seg.chapter
+            if scope:
+                if previous_file != chapter:
+                    active = None
+                previous_file = chapter
+                match = _CHAPTER_TITLE.match(seg.dst.strip()) if len(seg.dst.strip()) <= 100 else None
+                if match:
+                    active = _chapter_number(match[1])
+                    if first <= active <= last and active in heading_numbers:
+                        duplicated = True
+                    heading_numbers.add(active)
+                if active is None or not first <= active <= last:
+                    continue
+                seen_chapters.add(active)
+                chapter = str(active)
+            by_chapter.setdefault(chapter, []).append(seg.segment_id)
+        if scope and (duplicated or last < first or len(seen_chapters) != last - first + 1):
+            add_gap(info.id, info.label, info.work, f"无法从正文标题完整定位第 {first} 至 {last} 章，请核对章节范围。")
+            continue
+        if not by_chapter:
+            add_gap(info.id, info.label, info.work, "目标文件没有可审段落。")
+            continue
         for chap, seg_ids in by_chapter.items():
             for offset in range(0, len(seg_ids), max_unit_segments):
                 chunk = seg_ids[offset : offset + max_unit_segments]
@@ -404,6 +490,8 @@ def build_job(
                     )
                 )
                 counter += 1
+    if not units:
+        add_gap("", "", "", "工作区内缺少修改目标，请选择要校对的文件。")
     return JobState(
         id=uuid.uuid4().hex[:12],
         goal=goal,
@@ -503,10 +591,10 @@ def _applicable_term_decisions(
     return out
 
 
-def _unreliable_alignment_proposals(workspace: Workspace, book_id: str) -> list[UncertaintyProposal]:
+def _unreliable_alignment_proposals(workspace: Workspace, book_id: str, allowed: set[str]) -> list[UncertaintyProposal]:
     """Builds complete, untruncated alignment-gap uncertainties for ``book_id`` (grouping contiguous runs)."""
 
-    bad = [seg for seg in workspace.book_segments(book_id) if not seg.alignment_reliable]
+    bad = [seg for seg in workspace.book_segments(book_id) if not seg.alignment_reliable and seg.segment_id in allowed]
     if not bad:
         return []
     spans = _contiguous_ranges([seg.segment_id for seg in bad], workspace)
@@ -573,17 +661,6 @@ def _unit_prompt(
     return "\n".join(lines)
 
 
-def _sync_single_model_coverage(job: JobState, unit: WorkUnit, unit_ids: Sequence[str], has_reviewer: bool) -> None:
-    """When no dedicated review model exists, only segments actually read inside this unit count as reviewed."""
-
-    if has_reviewer:
-        return
-    read_set = job.coverage.read_for(unit.book_id)
-    verified = [sid for sid in unit_ids if sid in read_set]
-    if verified:
-        job.coverage.record("review", verified, unit.check)
-
-
 def _uncovered_ids(job: JobState, unit: WorkUnit, unit_ids: Sequence[str]) -> list[str]:
     reviewed = job.coverage.reviewed_for(unit.check, unit.book_id)
     return [sid for sid in unit_ids if sid not in reviewed]
@@ -634,13 +711,15 @@ async def run_job(
         for info in context.workspace.target_books():
             if info.id in job.alignment_recorded_books:
                 continue
-            unreliable = _unreliable_alignment_proposals(context.workspace, info.id)
+            selected = {
+                sid for unit in job.units if unit.book_id == info.id
+                for sid in _unit_segment_ids(unit, context.workspace)
+            }
+            unreliable = _unreliable_alignment_proposals(context.workspace, info.id, selected)
             if unreliable:
                 context.save_uncertainties(unreliable)
             job.alignment_recorded_books.append(info.id)
         persist_job(job)
-
-    has_reviewer = context.reviewer is not None
 
     while True:
         if context.should_stop():
@@ -655,6 +734,10 @@ async def run_job(
             context.emit("plan", {"steps": job.plan_steps()})
             return job
 
+        unit = job.next_pending()
+        if unit is None:
+            break
+
         if _check_budget(job, get_tokens_used):
             job.status = "paused"
             job.pause_reason = "budget_exceeded"
@@ -663,11 +746,13 @@ async def run_job(
             persist_job(job)
             return job
 
-        unit = job.next_pending()
-        if unit is None:
-            break
-
         unit_ids = _unit_segment_ids(unit, context.workspace)
+        if not unit_ids:
+            unit.status = "failed"
+            unit.error = "目标文件或原段落区间不可用，请重新定位目标文件后重试。"
+            unit.uncovered_ranges = [{"start_id": unit.start_id, "end_id": unit.end_id, "count": unit.segment_count}]
+            persist_job(job)
+            continue
         unit.status = "running"
         unit.error = ""
         unit.uncovered_ranges = []
@@ -686,14 +771,31 @@ async def run_job(
             },
         )
 
+        unit_id_set = set(unit_ids)
+
         def on_coverage(kind: str, ids: Sequence[str], check: str) -> None:
+            if kind == "review":
+                ids = [sid for sid in ids if sid in unit_id_set]
             job.coverage.record(kind, ids, check)
             if context.on_coverage is not None:
                 context.on_coverage(kind, ids, check)
 
+        proposal_targets: set[tuple[str, ...]] = set()
+
         def save_proposals(proposals):
             skipped = context.save(proposals)
-            unit.proposals += max(0, len(proposals) - len(skipped))
+            for proposal in proposals:
+                if proposal in skipped:
+                    continue
+                if isinstance(proposal, ReviewSuggestion):
+                    key = ("text", proposal.segment_id)
+                elif isinstance(proposal, OpProposal):
+                    key = ("op", proposal.book, proposal.operation)
+                else:
+                    key = ("row", proposal.table, *(proposal.before or proposal.after or ()))
+                if key not in proposal_targets:
+                    unit.proposals += 1
+                    proposal_targets.add(key)
             return skipped
 
         def save_uncertainties(items):
@@ -715,9 +817,18 @@ async def run_job(
             save_uncertainties=save_uncertainties,
             on_coverage=on_coverage,
             check_name=unit.check,
+            review_scope=unit_id_set,
+            review_brief="\n".join([job.goal, unit.check, *[
+                f"{item.get('src', '')} → {item.get('dst', '')} {item.get('note', '')}"
+                for item in _applicable_term_decisions(term_decisions, unit.work)
+            ]]),
+            budget_exhausted=lambda: _check_budget(job, get_tokens_used),
             emit_step_limit=False,
         )
 
+        previous_round: list[ChatMessage] = []
+        delivered: set[str] = set()
+        fragments: dict[str, int] = {}
         relay_note = ""
         unit_finished = False
         consecutive_no_progress = 0
@@ -741,7 +852,6 @@ async def run_job(
                 persist_job(job)
                 return job
 
-            _sync_single_model_coverage(job, unit, unit_ids, has_reviewer)
             missing_before = _uncovered_ids(job, unit, unit_ids)
             if not missing_before:
                 unit.uncovered_ranges = []
@@ -754,11 +864,12 @@ async def run_job(
 
             remaining_ranges = _contiguous_ranges(missing_before, context.workspace)
             reviewed_before = len(unit_ids) - len(missing_before)
-            read_before = len(job.coverage.read_for(unit.book_id) & set(unit_ids))
+            fragment_before = sum(fragments.values())
+            read_before = len(job.coverage.read_for(unit.book_id) & unit_id_set)
             props_before = unit.proposals
             uncs_before = unit.uncertainties
 
-            round_messages: list[ChatMessage] = []
+            round_messages = list(previous_round)
             prompt = _unit_prompt(
                 job,
                 unit,
@@ -767,10 +878,14 @@ async def run_job(
                 remaining_ranges,
                 relay_note=relay_note,
             )
+            if context.reviewer is None:
+                prompt += "\n阅读工具返回的正文并完成本专项判断后，在结果末尾独占一行写 REVIEWED。无法完成判断时只说明原因。"
             try:
                 result: TurnResult = await run_turn(
                     unit_context,
-                    history=(),
+                    history=previous_round,
+                    delivered=delivered,
+                    fragments=fragments,
                     user_text=prompt,
                     record=round_messages.append,
                     rewrite=lambda msgs: (round_messages.clear(), round_messages.extend(msgs)),
@@ -786,6 +901,10 @@ async def run_job(
                     persist_job(job)
                     return job
                 if _is_transient_error(exc) and unit.attempts < MAX_UNIT_RETRIES:
+                    previous_round = []
+                    delivered.clear()
+                    fragments.clear()
+                    job.metrics["retries"] = job.metrics.get("retries", 0) + 1
                     unit.attempts += 1
                     job.updated_at = _now()
                     persist_job(job)
@@ -800,7 +919,15 @@ async def run_job(
                 unit_finished = True
                 continue
 
+            if result.hit_step_limit and context.reviewer is None:
+                previous_round = round_messages
+            else:
+                previous_round = []
+                fragments.clear()
+                delivered.clear()
             job.rounds += 1
+            if result.budget_exceeded:
+                continue  # The round budget guard persists the paused checkpoint.
             if result.stopped:
                 unit.status = "pending"
                 job.status = "paused"
@@ -810,12 +937,12 @@ async def run_job(
                 persist_job(job)
                 return job
 
-            _sync_single_model_coverage(job, unit, unit_ids, has_reviewer)
             missing_after = _uncovered_ids(job, unit, unit_ids)
             reviewed_after = len(unit_ids) - len(missing_after)
-            read_after = len(job.coverage.read_for(unit.book_id) & set(unit_ids))
+            read_after = len(job.coverage.read_for(unit.book_id) & unit_id_set)
             net_delta = (
                 (reviewed_after - reviewed_before)
+                + max(0, sum(fragments.values()) - fragment_before)
                 + (read_after - read_before)
                 + (unit.proposals - props_before)
                 + (unit.uncertainties - uncs_before)
@@ -841,7 +968,8 @@ async def run_job(
             job.updated_at = _now()
             persist_job(job)
 
-            if result.stalled or consecutive_no_progress >= MAX_NO_PROGRESS_ROUNDS or unit.relays >= MAX_RELAYS_PER_UNIT:
+            relay_limit = 2 * unit.segment_count + MAX_RELAYS_PER_UNIT
+            if result.stalled or consecutive_no_progress >= MAX_NO_PROGRESS_ROUNDS or unit.relays >= relay_limit:
                 unit.status = "failed"
                 unit.error = f"仍有 {len(missing_after)} 段未完成审校（{_format_ranges(next_ranges)}）"
                 job.updated_at = _now()
@@ -879,6 +1007,7 @@ async def run_job(
             "job_id": job.id,
             "status": job.status,
             "rounds": job.rounds,
+            "metrics": dict(job.metrics),
             "done": counts["done"],
             "failed": counts["failed"],
             "total": counts["total"],

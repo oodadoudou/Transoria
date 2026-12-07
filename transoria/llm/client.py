@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
-from typing import Mapping, Protocol
+from typing import Callable, Mapping, Protocol
 
 import httpx
 
@@ -148,6 +148,7 @@ class ChatRequest:
     # Explicit per-request output cap; None keeps each provider's own default.
     max_output_tokens: int | None = None
     tools: tuple[ToolSpec, ...] = ()
+    on_partial: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -257,6 +258,7 @@ class HttpxChatTransport:
         timeout: float,
         request_log: RequestLogHandle | None,
         detect_stream_repetition: bool = False,
+        on_partial: Callable[[str], None] | None = None,
     ) -> TransportResult:
         if bool(payload.get("stream")):
             return await self._execute_streaming(
@@ -266,6 +268,7 @@ class HttpxChatTransport:
                 timeout,
                 request_log=request_log,
                 detect_stream_repetition=detect_stream_repetition,
+                on_partial=on_partial,
             )
         response = await self._get_client().post(
             url,
@@ -288,10 +291,15 @@ class HttpxChatTransport:
         *,
         request_log: RequestLogHandle | None = None,
         detect_stream_repetition: bool = False,
+        on_partial: Callable[[str], None] | None = None,
     ) -> TransportResult:
         import json
 
         chunks: list[str] = []
+        stream_done = False
+        calls: dict[int, dict] = {}
+        reasoning: list[str] = []
+        last_preview = 0.0
         usage: Mapping[str, object] | None = None
         finish_reason: str | None = None
         status_code = 0
@@ -322,6 +330,9 @@ class HttpxChatTransport:
                     status_code=status_code,
                     body={"raw_text": body_text.decode("utf-8", "replace")},
                 )
+            if "application/json" in response.headers.get("content-type", ""):
+                await response.aread()
+                return TransportResult(status_code=status_code, body=response.json())
             async for line in response.aiter_lines():
                 if not line:
                     continue
@@ -331,6 +342,7 @@ class HttpxChatTransport:
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
+                    stream_done = True
                     break
                 try:
                     event = json.loads(data)
@@ -340,11 +352,27 @@ class HttpxChatTransport:
                 # OpenAI / Volcengine: ``choices[*].delta.content``
                 choices = event.get("choices") or []
                 for choice in choices:
+                    if choice.get("index", 0) != 0:
+                        continue
                     delta = choice.get("delta") or {}
+                    if payload.get("tools"):
+                        thought = delta.get("reasoning_content") or delta.get("reasoning")
+                        if isinstance(thought, str):
+                            reasoning.append(thought)
+                        for part in delta.get("tool_calls") or ():
+                            index = int(part.get("index", 0))
+                            call = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                            if part.get("id"):
+                                call["id"] = part["id"]
+                            for key in ("name", "arguments"):
+                                call["function"][key] += (part.get("function") or {}).get(key) or ""
                     text = delta.get("content")
                     if isinstance(text, str):
                         chunks.append(text)
                         current_chars += len(text)
+                        if on_partial and time.monotonic() - last_preview >= 0.12:
+                            on_partial("".join(chunks))
+                            last_preview = time.monotonic()
                     fr = choice.get("finish_reason")
                     if isinstance(fr, str) and fr:
                         finish_reason = fr
@@ -430,13 +458,17 @@ class HttpxChatTransport:
                 if "usage" in event and isinstance(event["usage"], Mapping):
                     usage = {**(usage or {}), **dict(event["usage"])}
 
+        if payload.get("tools") and not (stream_done or finish_reason):
+            raise httpx.ReadError("Connection closed before the assistant response finished")
         accumulated = "".join(chunks)
-        if accumulated and (
+        call_text = "".join(call["function"]["name"] + call["function"]["arguments"] for call in calls.values())
+        usage_text = accumulated + "".join(reasoning) + call_text
+        if usage_text and (
             usage is None or not _usage_has_token_counts(usage)
         ):
             usage = {
                 **dict(usage or {}),
-                **_estimate_stream_usage(payload, accumulated),
+                **_estimate_stream_usage(payload, usage_text),
             }
         # Synthesize a body that satisfies all three provider parsers — the
         # streaming transport doesn't know which provider it served, but the
@@ -445,7 +477,11 @@ class HttpxChatTransport:
             # OpenAI / Sakura / Custom
             "choices": [
                 {
-                    "message": {"role": "assistant", "content": accumulated},
+                    "message": {
+                        "role": "assistant", "content": accumulated,
+                        **({"tool_calls": [calls[i] for i in sorted(calls)]} if calls else {}),
+                        **({"reasoning_content": "".join(reasoning)} if reasoning else {}),
+                    },
                     **({"finish_reason": finish_reason} if finish_reason else {}),
                 }
             ],
@@ -1120,6 +1156,7 @@ class LlmClient:
         detect_stream_repetition: bool = False,
         *,
         model: ModelConfig,
+        on_partial: Callable[[str], None] | None = None,
     ) -> TransportResult:
         check_request_stop()
         handles_rpm = getattr(self.transport, "handles_rpm", False)
@@ -1128,9 +1165,8 @@ class LlmClient:
         check_request_stop()
         observed = getattr(self.transport, "execute_observed", None)
         if callable(observed):
-            operation = observed(
-                url, headers, payload, timeout, request_log, detect_stream_repetition
-            )
+            extra = {"on_partial": on_partial} if on_partial and isinstance(self.transport, HttpxChatTransport) else {}
+            operation = observed(url, headers, payload, timeout, request_log, detect_stream_repetition, **extra)
         else:
             operation = self.transport.execute(url, headers, payload, timeout)
         if handles_rpm:
@@ -1138,8 +1174,10 @@ class LlmClient:
         return await asyncio.wait_for(operation, timeout=timeout)
 
     async def chat(self, request: ChatRequest) -> ChatResponse:
-        if request.tools and request.stream:
-            # The streaming transport keeps text only; tool calls need the whole body.
+        if request.tools and request.stream and (
+            request.on_partial is None or request.model.provider_format not in {ProviderFormat.OPENAI, ProviderFormat.CUSTOM}
+        ):
+            # Other providers need their complete native message for tool replay.
             request = replace(request, stream=False)
         provider = request.model.provider_format
         if provider in (
@@ -1420,6 +1458,7 @@ class LlmClient:
                 fallback_log,
                 request.detect_stream_repetition,
                 model=request.model,
+                on_partial=request.on_partial,
             )
         except LlmDegenerateOutputError:
             raise
@@ -1566,6 +1605,7 @@ class LlmClient:
                     request_log,
                     request.detect_stream_repetition,
                     model=request.model,
+                    on_partial=request.on_partial,
                 )
             except LlmDegenerateOutputError:
                 raise
@@ -1738,6 +1778,7 @@ class LlmClient:
                     request_log,
                     request.detect_stream_repetition,
                     model=request.model,
+                    on_partial=request.on_partial,
                 )
             except LlmDegenerateOutputError:
                 raise

@@ -34,7 +34,7 @@ from transoria.workflows.assistant.align import (
     inspect_file_source,
     suggest_workspace_roles,
 )
-from transoria.workflows.assistant.books import BOOK_SUFFIXES, find_books
+from transoria.workflows.assistant.books import BOOK_SUFFIXES
 from transoria.workflows.assistant.job import (
     JobState,
     build_job,
@@ -67,7 +67,6 @@ MAX_IDENTITY_CHARS = 4_000
 MAX_REVIEW_CONCURRENCY = 4
 MAX_REPORTED = 30
 SHORT_CHARS = 80
-MAX_FOLDER_FILES = 300
 TABLE_SUFFIXES = (".xlsx",)
 
 Handler = Callable[[Mapping[str, object]], dict[str, object]]
@@ -92,12 +91,12 @@ def resolve_paths(paths: Sequence[str]) -> tuple[list[dict[str, object]], list[s
     for raw in paths:
         path = Path(raw).expanduser()
         if path.is_dir():
-            found = [
-                item
-                for item in find_books(path, MAX_FOLDER_FILES)
-                + sorted(path.rglob("*.xlsx"))[:MAX_FOLDER_FILES]
-                if not item.name.startswith((".", "~$")) and ".backup" not in item.stem
-            ]
+            found = sorted(
+                item for item in path.rglob("*")
+                if item.suffix.lower() in (*BOOK_SUFFIXES, *TABLE_SUFFIXES)
+                and not any(part.startswith((".", "~$")) for part in item.relative_to(path).parts)
+                and ".backup" not in item.stem and item.is_file()
+            )
             if not found:
                 errors.append(f"{path.name}: no EPUB, TXT or XLSX files")
                 continue
@@ -352,12 +351,15 @@ def build_assistant_handlers(
         review_model, preset = review
         settings = service.settings_store.load_all()
         fallback = (language(settings.translation.source_language), language(settings.translation.target_language))
-        by_book: dict[str, list[int]] = {}
+        by_book: dict[str, list[ReviewItem]] = {}
+        local_positions: dict[int, int] = {}
         for position, segment in enumerate(workspace.segments):
-            by_book.setdefault(segment.book, []).append(position)
+            book_items = by_book.setdefault(segment.book, [])
+            local_positions[position] = len(book_items)
+            book_items.append(ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst))
         prompts: dict[tuple[object, object], str] = {}
 
-        async def review_group(positions: Sequence[int]) -> ReviewBatchOutcome:
+        async def review_group(positions: Sequence[int], brief: str, on_usage) -> ReviewBatchOutcome:
             first = workspace.segments[positions[0]]
             source_language, target_language = workspace.languages(first)
             source_language, target_language = source_language or fallback[0], target_language or fallback[1]
@@ -368,18 +370,15 @@ def build_assistant_handlers(
                 prompts[key] = build_review_system_prompt(
                     preset, source_language=source_language, target_language=target_language
                 )
-            members = by_book[first.book]
-            local = {position: index for index, position in enumerate(members)}
-            book = [
-                ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst)
-                for segment in (workspace.segments[position] for position in members)
-            ]
             return await review_positions(
                 client=client,
                 model=review_model,
                 system_prompt=prompts[key],
-                book=book,
-                positions=[local[position] for position in positions],
+                review_brief=brief,
+                strict_reply=True,
+                on_usage=on_usage,
+                book=by_book[first.book],
+                positions=[local_positions[position] for position in positions],
                 glossary=workspace.glossary,
                 source_language=source_language,
                 target_language=target_language,
@@ -504,9 +503,14 @@ def build_assistant_handlers(
             with session.store_lock:
                 store.write_job(session, state)
 
-        def tokens_used() -> int:
-            with session.lock:
-                return session.usage.input_tokens + session.usage.output_tokens
+        def job_event(kind: str, data: Mapping[str, object]) -> None:
+            emit(session, kind, data)
+            if kind == "usage":
+                job.tokens_used += int(data.get("input_tokens") or 0) + int(data.get("output_tokens") or 0)
+                for key in ("input_tokens", "output_tokens", "cached_input_tokens"):
+                    job.metrics[key] = job.metrics.get(key, 0) + int(data.get(key) or 0)
+                job.metrics["model_responses"] = job.metrics.get("model_responses", 0) + 1
+                persist_job(job)
 
         async def main() -> None:
             try:
@@ -516,7 +520,7 @@ def build_assistant_handlers(
                         client=client,
                         model=model,
                         workspace=workspace,
-                        emit=lambda kind, data: emit(session, kind, data),
+                        emit=job_event,
                         save=lambda proposals: save(session, workspace, proposals),
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
@@ -527,7 +531,7 @@ def build_assistant_handlers(
                     ),
                     persist_job=persist_job,
                     term_decisions=decisions,
-                    get_tokens_used=tokens_used,
+                    get_tokens_used=lambda: job.tokens_used,
                     pending_counts=lambda: _pending_counts(session),
                     backoff_base=backoff_base,
                 )
@@ -571,14 +575,15 @@ def build_assistant_handlers(
         if errors:
             emit(session, "warning", {"messages": errors})
 
-        if should_create_job(text, workspace, explicit_mode=explicit_mode):
+        book_sources = any(src.get("kind") in {"epub", "txt", "task"} for src in sources)
+        if should_create_job(text, workspace, explicit_mode=explicit_mode, has_book_sources=book_sources):
             with session.lock:
                 updated_sources, ambiguous = suggest_workspace_roles(session.sources)
                 session.sources = updated_sources
             store.persist(session)
             if ambiguous:
                 pending_job = build_job(
-                    workspace,
+                    workspace, sources=updated_sources,
                     goal=text,
                     max_steps_per_round=max_steps_per_round,
                     budget_tokens=budget_tokens,
@@ -591,7 +596,7 @@ def build_assistant_handlers(
                 emit(session, "job_confirm", {"job_id": pending_job.id, "ambiguous_works": ambiguous})
                 return
             job = build_job(
-                workspace,
+                workspace, sources=updated_sources,
                 goal=text,
                 max_steps_per_round=max_steps_per_round,
                 budget_tokens=budget_tokens,
@@ -618,6 +623,7 @@ def build_assistant_handlers(
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
                         reviewer=reviewer(workspace, review, review_client),
+                        review_brief=text,
                         instructions=settings.assistant.instructions,
                         identity=identity,
                         context_window=window,
@@ -812,18 +818,24 @@ def build_assistant_handlers(
         with session.lock:
             sources = [dict(item) for item in session.sources]
         workspace, _ = load_workspace(service, sources, tasks)
+        affected = {source_id} | {info.id for info in workspace.target_books() if info.pair_with == source_id}
         with session.store_lock:
             job = store.read_job(session)
             if job is not None:
-                job.invalidate_book(source_id, new_hash)
+                for bid in affected:
+                    info = workspace.books.get(bid)
+                    if any(unit.book_id == bid for unit in job.units):
+                        job.invalidate_book(bid, info.content_hash if info else "", workspace)
+                if source_id in job.pinned_hashes and new_hash:
+                    job.pinned_hashes[source_id] = new_hash
                 store.write_job(session, job)
             items, rejected = store.read_proposals(session)
             changed = False
             for item in items:
-                if item.get("status") != "pending" or item.get("source") != source_id or item.get("kind") != "text":
+                if item.get("status") != "pending" or item.get("source") not in affected or item.get("kind") != "text":
                     continue
                 seg = workspace.get(str(item.get("segment_id", "")))
-                if seg is None or seg.dst != str(item.get("original_dst", "")):
+                if seg is None or seg.dst != str(item.get("original_dst", "")) or seg.src != str(item.get("src", "")):
                     item["stale"] = True
                     stale_count += 1
                     changed = True
@@ -856,6 +868,12 @@ def build_assistant_handlers(
                     "candidate_path": str(new_path),
                     "candidate_hash": new_hash,
                 }
+            candidate = {**src, "path": str(new_path), "label": new_path.name}
+            if new_path.suffix.lower() != "." + str(src.get("kind")):
+                raise BridgeError.invalid_argument("replacement file type differs from source", field="path")
+            loaded, errors = load_workspace(service, [candidate], tasks)
+            if source_id not in loaded.books and source_id not in loaded.tables:
+                raise BridgeError.invalid_argument("；".join(errors) or "文件无法读取", field="path")
             src["path"] = str(new_path)
             src["label"] = new_path.name
             src["content_hash"] = new_hash
@@ -1020,15 +1038,16 @@ def build_assistant_handlers(
                 raise BridgeError.invalid_argument("target_ids must be a list of source ids.", field="target_ids")
             chosen = set(chosen_ids)
             with session.lock:
+                _, ambiguous = suggest_workspace_roles(session.sources)
+                groups = [set(work["candidate_ids"]) for work in ambiguous]
+                candidates = set().union(*groups)
+                if not groups or chosen - candidates or any(len(chosen & group) != 1 for group in groups):
+                    raise BridgeError.invalid_argument("select one target per ambiguous work", field="target_ids")
                 for src in session.sources:
-                    if src.get("kind") in {"epub", "txt", "task"}:
-                        sid = str(src.get("id") or "")
-                        if sid in chosen:
-                            src["role"] = "target"
-                            src["role_confirmed"] = True
-                        elif src.get("role") == "target":
-                            src["role"] = "bilingual_ref" if src.get("bilingual") else "reference"
-                            src["role_confirmed"] = True
+                    sid = str(src.get("id") or "")
+                    if sid in candidates:
+                        src["role"] = "target" if sid in chosen else ("bilingual_ref" if src.get("bilingual") else "reference")
+                        src["role_confirmed"] = True
                 session.sources, _ = suggest_workspace_roles(session.sources)
                 sources = [dict(item) for item in session.sources]
             store.persist(session)
@@ -1038,7 +1057,7 @@ def build_assistant_handlers(
                 return {"job": None, "sources": sources}
             workspace, _errors = load_workspace(service, sources, tasks)
             rebuilt = build_job(
-                workspace,
+                workspace, sources=sources,
                 goal=job.goal,
                 focus=job.focus,
                 max_steps_per_round=job.max_steps_per_round,
@@ -1053,9 +1072,21 @@ def build_assistant_handlers(
             job = store.read_job(session)
             if job is None:
                 raise BridgeError.not_found("no job exists for this session.", details={"session_id": session.id})
+            if action == "resume" and "budget_tokens" in payload:
+                limit = payload["budget_tokens"]
+                if type(limit) is not int or (limit != 0 and limit <= job.tokens_used):
+                    raise BridgeError.invalid_argument("budget must exceed consumed tokens, or be zero", field="budget_tokens")
+                job.budget_tokens = limit
+                store.write_job(session, job)
             if action == "retry_failed":
+                with session.lock:
+                    sources = [dict(src) for src in session.sources]
+                workspace, _ = load_workspace(service, sources, tasks)
+                for bid in {unit.book_id for unit in job.units if unit.status == "failed" and not unit.start_id}:
+                    if bid in workspace.books:
+                        job.invalidate_book(bid, workspace.books[bid].content_hash, workspace)
                 for unit in job.units:
-                    if unit.status == "failed":
+                    if unit.status == "failed" and unit.start_id:
                         unit.status = "pending"
                         unit.attempts = 0
                         unit.relays = 0

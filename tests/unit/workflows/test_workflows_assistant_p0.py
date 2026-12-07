@@ -496,6 +496,7 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
                     {"edits": [{"segment_id": "1/0:0", "old": "李智雄", "new": "李治雄", "issue": "name", "reason": "人名统一"}]},
                 ),
             ),
+            _text_reply("第一章审校完成，已提出人名修改。\nREVIEWED"),
             # Ch 2: read + record_uncertainty -> done!
             _tool_reply(
                 ("read", {"segment_id": "1/1:1", "before": 0, "after": 0}),
@@ -504,6 +505,7 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
                     {"segment_id": "1/1:1", "question": "崔有京是否改名？", "reason": "缺少原文"},
                 ),
             ),
+            _text_reply("第二章已核对，称呼缺少依据。\nREVIEWED"),
         ]
     )
     env = _env(tmp_path, transport)
@@ -532,7 +534,7 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
     job.coverage.read_by_book["1"].discard("1/1:1")
     store.write_job(sess, job)
 
-    transport2 = QueuedTransport(responses=[_tool_reply(("read", {"segment_id": "1/1:1", "before": 0, "after": 0})), _text_reply("恢复完成。")])
+    transport2 = QueuedTransport(responses=[_tool_reply(("read", {"segment_id": "1/1:1", "before": 0, "after": 0})), _text_reply("恢复完成。\nREVIEWED")])
     restarted_service = TaskService(
         cache=TaskCache(root=cache_root / "tasks"),
         registry=TaskRegistry(),
@@ -561,5 +563,142 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
             break
         time.sleep(0.02)
     assert recovered["job"]["status"] == "completed"
-    assert len(transport2.captured) == 1  # only unit 2 ran, and finished in 1 step once read covered 1/1:1!
+    assert len(transport2.captured) == 2  # one read, followed by its assessment; only unit 2 resumed
     assert len(fresh["assistant.proposals"]({"session_id": session_id})["proposals"]) == 1  # zero duplicate proposals!
+
+
+def test_paged_read_never_credits_text_that_did_not_fit():
+    from transoria.workflows.assistant.tools import MAX_RESULT_CHARS
+
+    book = BookInfo("1", "target", "epub", None, None)
+    workspace = Workspace.build([(book, [
+        {"segment_id": "0:0", "dst": "短段落"},
+        {"segment_id": "0:1", "dst": "文" * (MAX_RESULT_CHARS + 500)},
+    ])])
+
+    page = run_tool(workspace, ToolCall("a", "read", {"book": "1", "chapter": "0"}))
+    assert page.read_ids == ("1/0:0",)
+    assert "next start_id=1/0:1" in page.text
+    first = run_tool(workspace, ToolCall("b", "read", {"start_id": "1/0:1"}))
+    assert first.read_ids == () and first.fragment
+    sid, start, end, total = first.fragment
+    assert start == 0 and end < total and len(first.text) <= MAX_RESULT_CHARS
+    last = run_tool(workspace, ToolCall("c", "read", {"segment_id": sid, "char_offset": end}))
+    assert last.fragment == (sid, end, total, total)
+
+
+def test_changed_edition_rebuilds_chapters_while_preserving_other_books():
+    from transoria.workflows.assistant.job import build_job
+
+    book = BookInfo("1", "edition", "epub", None, None)
+    other = BookInfo("2", "other", "epub", None, None)
+    original = [{"segment_id": "0:0", "dst": "原有章节"}]
+    old = Workspace.build([(book, original), (other, original)])
+    job = build_job(old, goal="校对全书")
+    job.units[1].status = "done"
+    new = Workspace.build([(book, [*original, {"segment_id": "1:0", "dst": "新增章节"}]), (other, original)])
+    job.invalidate_book("1", "new", new)
+    assert {(unit.book_id, unit.start_id, unit.status) for unit in job.units} == {
+        ("1", "1/0:0", "pending"), ("1", "1/1:0", "pending"), ("2", "2/0:0", "done"),
+    }
+
+
+def test_missing_target_stays_in_final_gaps(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>未完成。</p>"])], title="书")
+    records, _ = resolve_paths([str(path)])
+    env = _env(tmp_path, QueuedTransport(responses=[_text_reply("提前结束") for _ in range(10)]))
+    sid = env.send("校对全书", sources=records)
+    path.rename(tmp_path / "moved.epub")
+    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    state = env.wait(sid)["job"]
+    assert state["status"] == "partial"
+    assert all(unit["uncovered_ranges"] for unit in state["units"])
+
+
+@pytest.mark.parametrize(("reply", "reviewed"), [("provider returned no JSON", 0), ("OK", 1)])
+def test_batch_requires_valid_receipt_and_inherits_focus(tmp_path, reply, reviewed):
+    path = _make_epub(tmp_path / "校对.epub", [("ch.xhtml", ["<p>他低下了头。</p>"])], title="校对")
+    records, _ = resolve_paths([str(path)])
+    call = _tool_reply(("batch_review", {"segment_ids": ["1/0:0"], "focus": "保留旧称呼"}))
+    transport = QueuedTransport(responses=[call, _text_reply(reply), _text_reply("结束")] * 5)
+    env = _env(tmp_path, transport)
+    sid = env.send_with("校对全书，仅查敬语", sources=records, identity="小说责编")
+    job = env.wait(sid)["job"]
+    assert job["coverage"]["reviewed_total"] == reviewed
+    assert job["status"] == ("completed" if reviewed else "partial")
+    prompts = [request["payload"]["messages"] for request in transport.captured if not request["payload"].get("tools")]
+    assert prompts and all(all(s in str(messages) for s in ("保留旧称呼", "小说责编", "仅查敬语")) for messages in prompts)
+
+
+def test_old_chat_usage_is_not_charged_to_new_job(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>原稿。</p>"])], title="书")
+    records, _ = resolve_paths([str(path)])
+    transport = QueuedTransport(responses=[
+        _text_reply("上轮", prompt_tokens=8000),
+        _tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})),
+        _text_reply("OK"), _text_reply("审完"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("你好", sources=records)
+    env.call("send", {"session_id": sid, "message": "校对全书", "budget_tokens": 4000})
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed" and 0 < job["tokens_used"] < 4000
+
+
+def test_missing_before_first_run_recovers_after_file_returns(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>未完成。</p>"])])
+    records, _ = resolve_paths([str(path)])
+    moved = path.rename(tmp_path / "moved.epub")
+    transport = QueuedTransport(responses=[
+        _tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})), _text_reply("OK"), _text_reply("完成"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("校对全书", sources=records)
+    state = env.wait(sid)["job"]
+    assert state["status"] == "partial" and not transport.captured
+    moved.rename(path)
+    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    state = env.wait(sid)["job"]
+    assert state["status"] == "completed" and state["coverage"]["reviewed_total"] == 1
+
+
+def test_chapter_scope_uses_printed_headings_not_file_numbers():
+    from transoria.workflows.assistant.job import build_job
+
+    book = BookInfo("1", "target", "txt", None, None)
+    titles = ["目录", "第一章", "甲", "第二章", "乙", "第三章", "丙", "第四章", "丁"]
+    workspace = Workspace.build([(book, [{"segment_id": f"0:{i}", "dst": t} for i, t in enumerate(titles)])])
+    job = build_job(workspace, goal="只校对第 2 至 3 章")
+    assert [(u.start_id, u.end_id) for u in job.units] == [("1/0:3", "1/0:4"), ("1/0:5", "1/0:6")]
+    assert should_create_job("只查第二章至第三章", workspace)
+    unresolved = build_job(workspace, goal="只校对第3至5章")
+    assert len(unresolved.units) == 1 and unresolved.units[0].status == "failed"
+
+
+def test_monolingual_scan_and_excluded_replacement():
+    book = BookInfo("b", "译文", "epub", None, None)
+    lines = ["文彩赫说道：“请坐。”"] * 4 + ["文采赫问道：“OK 吗？”", "这段完整的正文在两个段落中重复。"] * 2
+    ws = Workspace.build([(book, [{"segment_id": f"0:{i}", "dst": t} for i, t in enumerate(lines)])])
+    report = run_tool(ws, ToolCall("scan", "scan_translation", {"book": "b"}))
+    assert report.ok and "文采赫 ×2 / 文彩赫 ×4" in report.text
+    assert "foreign text OK" in report.text and "duplicate of" in report.text and not report.read_ids
+    args = {"find": "文彩赫", "replace": "文采赫", "exclude_segment_ids": ["译文/0:1"]}
+    preview = run_tool(ws, ToolCall("preview", "replace_text", {**args, "preview": True}))
+    edited = run_tool(ws, ToolCall("edit", "replace_text", args))
+    assert "3 of" in preview.text and {p.segment_id for p in edited.proposals} == {"b/0:0", "b/0:2", "b/0:3"}
+    assert not run_tool(ws, ToolCall("invalid", "replace_text", {**args, "exclude_segment_ids": ["unknown"]})).ok
+
+
+def test_confirming_one_ambiguous_work_preserves_other_targets(tmp_path):
+    paths = [
+        _make_epub(tmp_path / f"{n}.epub", [("ch.xhtml", [f"<p>译文{n}。</p>"])], title=title)
+        for n, title in enumerate(("作品甲", "作品甲", "作品乙"))
+    ]
+    records, _ = resolve_paths([str(p) for p in paths])
+    transport = QueuedTransport(responses=[_text_reply("未审") for _ in range(10)])
+    env = _env(tmp_path, transport)
+    sid = env.send("校对全书", sources=records)
+    assert env.wait(sid)["job"]["status"] == "pending_confirm"
+    env.call("job_action", {"session_id": sid, "action": "confirm_targets", "target_ids": ["2"]})
+    state = env.wait(sid)
+    assert {u["book_id"] for u in state["job"]["units"]} == {"2", "3"}

@@ -599,3 +599,60 @@ def test_httpx_streaming_transport_estimates_usage_when_stream_omits_usage() -> 
     assert usage.get("prompt_tokens", 0) > 0
     assert usage.get("completion_tokens", 0) > 0
     assert result.body.get("usageMetadata", {}).get("transoriaEstimated") is True
+
+
+def test_assistant_stream_keeps_interleaved_tool_calls_and_emits_text():
+    import httpx
+    from transoria.llm.client import HttpxChatTransport
+    from transoria.llm.tools import ToolSpec
+
+    def fragment(index, args, name=None):
+        call = {"index": index, "function": {"arguments": args}}
+        if name:
+            call.update(id=f"call-{index}")
+            call["function"]["name"] = name
+        return call
+
+    deltas = [
+        {"content": "Reading"},
+        {"tool_calls": [fragment(1, '{"book":', "read"), fragment(0, '{"query":', "search")]},
+        {"tool_calls": [fragment(0, '"name"}'), fragment(1, '"2"}')]},
+    ]
+    wire = "".join("data: " + json.dumps({"choices": [{"delta": d}]}) + "\n" for d in deltas) + "data: [DONE]\n"
+    previews = []
+
+    async def run():
+        transport = HttpxChatTransport()
+        transport._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, text=wire)))
+        try:
+            return await LlmClient(transport).chat(ChatRequest(
+                model=_model(provider_format=ProviderFormat.OPENAI), system_prompt="", user_prompt="Read",
+                tools=(ToolSpec("read", "read book", {}),), stream=True, on_partial=previews.append,
+            ))
+        finally:
+            await transport.aclose()
+
+    result = asyncio.run(run())
+    assert previews == ["Reading"]
+    assert [(c.id, c.name, c.arguments) for c in result.tool_calls] == [
+        ("call-0", "search", {"query": "name"}), ("call-1", "read", {"book": "2"}),
+    ]
+
+
+def test_unterminated_assistant_tool_stream_is_not_dispatched():
+    import httpx
+    from transoria.llm.client import HttpxChatTransport
+
+    delta = {"tool_calls": [{"index": 0, "function": {"name": "read", "arguments": "{}"}}]}
+    wire = "data: " + json.dumps({"choices": [{"delta": delta}]}) + "\n"
+
+    async def run():
+        transport = HttpxChatTransport()
+        transport._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, text=wire)))
+        try:
+            with pytest.raises(httpx.ReadError):
+                await transport.execute("http://test.local", {}, {"stream": True, "tools": [{"type": "function"}]}, 3)
+        finally:
+            await transport.aclose()
+
+    asyncio.run(run())

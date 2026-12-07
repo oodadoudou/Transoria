@@ -66,6 +66,9 @@ export function AssistantPage() {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [wholeBook, setWholeBook] = useState(false);
+  const [taskBudget, setTaskBudget] = useState("");
+  const [resumeBudget, setResumeBudget] = useState("");
   const [draft, setDraft] = useState("");
   const [dialog, setDialog] = useState<Dialog>(null);
   const [picker, setPicker] = useState<"assistant" | "review" | null>(null);
@@ -194,7 +197,11 @@ export function AssistantPage() {
 
   const send = async (text: string) => {
     if (!text.trim() || session.running || !model) return false;
-    return session.send(text.trim());
+    const limit = Number(taskBudget);
+    if (!Number.isSafeInteger(limit) || limit < 0) return false;
+    const sent = await session.send(text.trim(), limit, wholeBook);
+    if (sent) setWholeBook(false);
+    return sent;
   };
 
   const resolveUncertainty = async (
@@ -394,6 +401,9 @@ export function AssistantPage() {
                   {job.current_unit.work} · {job.current_unit.chapter}
                 </span>
               ) : null}
+              {job.status === "paused" && job.recovery_hint && (
+                <span className={styles.jobCurrent}>{job.recovery_hint}</span>
+              )}
               <span className={styles.jobCoverage}>
                 {format(m.coverageScanned, { n: job.coverage.scanned_books.length })} ·{" "}
                 {format(m.coverageRead, { n: job.coverage.read_total })} ·{" "}
@@ -414,6 +424,17 @@ export function AssistantPage() {
                 >
                   {m.confirmVersionChange}
                 </button>
+              ) : !session.running && job.pause_reason === "budget_exceeded" ? (
+                <>
+                  <label>{m.jobBudget}
+                  <input type="number" min={job.tokens_used + 1} value={resumeBudget}
+                    onChange={(event) => setResumeBudget(event.target.value)} /></label>
+                  <button type="button" className={styles.jobBtnPrimary}
+                    disabled={!Number.isSafeInteger(Number(resumeBudget)) || Number(resumeBudget) <= job.tokens_used}
+                    onClick={() => void session.runJobAction("resume", { budget_tokens: Number(resumeBudget) })}>
+                    {m.jobResume}
+                  </button>
+                </>
               ) : !session.running && job.status === "paused" && job.counts.pending > 0 ? (
                 <button type="button" className={styles.jobBtnPrimary} onClick={() => void session.runJobAction("resume")}>
                   {m.jobResume}
@@ -454,11 +475,15 @@ export function AssistantPage() {
           {error ? <p className={styles.error}>{error}</p> : null}
           <Composer
             draft={draft}
+            wholeBook={wholeBook}
+            onWholeBook={setWholeBook}
+            budget={taskBudget}
+            onBudget={setTaskBudget}
             onDraft={setDraft}
             onSubmit={() => void send(draft).then((sent) => sent && setDraft(""))}
             onStop={() => void session.stop()}
             running={session.running}
-            canSend={!!model}
+            canSend={!!model && Number.isSafeInteger(Number(taskBudget)) && Number(taskBudget) >= 0}
             modelName={model?.display_name ?? null}
             reviewModelName={reviewModel?.display_name ?? null}
             onPickModel={setPicker}

@@ -86,11 +86,12 @@ def test_batch_review_runs_groups_reports_progress_and_saves(monkeypatch) -> Non
     index = _index(5)
     seen: list[list[int]] = []
 
-    async def review(positions: Sequence[int]) -> ReviewBatchOutcome:
+    async def review(positions: Sequence[int], brief: str, on_usage) -> ReviewBatchOutcome:
         seen.append(list(positions))
         if positions[0] == 2:
             raise LlmRequestError("boom")
         segment = index.segments[positions[0]]
+        on_usage(TokenUsage(input_tokens=10, output_tokens=2))
         return ReviewBatchOutcome(
             reviewed=(segment.segment_id,),
             suggestions=(ReviewSuggestion(segment.segment_id, segment.dst, "改", "typo", "错字"),),
@@ -107,12 +108,12 @@ def test_batch_review_runs_groups_reports_progress_and_saves(monkeypatch) -> Non
     assert sorted(seen) == [[0, 1], [2, 3], [4]]
     assert sorted(saved) == ["1/0:0", "1/0:4"]
     progress = [data for kind, data in events if kind == "doing" and "total" in data]
-    assert progress[-1] == {"what": "tool", "tool": "batch_review", "done": 5, "total": 5}
+    assert progress[-1] == {"what": "tool", "tool": "batch_review", "call_id": "b1", "done": 5, "total": 5}
     assert sum(data["input_tokens"] for kind, data in events if kind == "usage") == 20
     tool = next(data for kind, data in events if kind == "tool")
-    assert tool["summary"] == "2/3" and tool["ok"] and tool["proposed"] == 2
+    assert tool["summary"] == "2/2" and tool["ok"] and tool["proposed"] == 2
     result = client.requests[1].history[-1].content
-    assert "reviewed 3/5 segments (1/0:0 to 1/0:4)" in result
+    assert "reviewed 2/5 segments (1/0:0 to 1/0:4)" in result
     assert "suggestions shown to the user: 2 (typo 2)" in result
     assert "failed requests: 1; first: 1/0:2: boom" in result
 
@@ -150,7 +151,7 @@ def test_instructions_replace_the_default_in_the_system_prompt() -> None:
 
 def test_identity_comes_after_the_core_and_before_the_instructions() -> None:
     prompt = build_system_prompt(books=1, tables=0, instructions="只看对白", identity=" 韩中译者，熟悉本作 \n")
-    core, user = prompt.split("以下由用户设定，与上面冲突时以用户设定为准。")
+    core, user = prompt.split("事实以文本证据为准，修改由用户决定。")
     assert "overview" in core and "韩中译者" not in core
     assert user == "\n\n身份：\n韩中译者，熟悉本作\n\n工作要求：\n只看对白"
 

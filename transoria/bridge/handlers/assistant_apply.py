@@ -141,6 +141,8 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
                 None,
             )
         if ref_tuple is None:
+            if info.pair_with:
+                books[idx] = (info, [{**item, "alignment_reliable": False} for item in items])
             continue
         _r_idx, ref_info, ref_items = ref_tuple
         alignment = align_books(items, ref_items)
@@ -271,6 +273,10 @@ class Applier:
         result = ApplyResult()
         by_source: dict[tuple[str, str], list[dict[str, object]]] = {}
         for entry in entries:
+            if entry.get("stale"):
+                result.skipped.append(str(entry["id"]))
+                result.warnings.append(f"{entry.get('segment_id', '')}: 审校依据已变化，请重新核验。")
+                continue
             by_source.setdefault((str(entry.get("source")), str(entry.get("kind"))), []).append(entry)
         for (source_id, kind), group in by_source.items():
             try:
