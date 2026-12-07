@@ -435,3 +435,30 @@ def test_manual_compaction_replaces_the_history_with_a_summary(tmp_path: Path) -
     env.send("继续", session_id=session_id)
     contents = [message["content"] for message in transport.captured[-1]["payload"]["messages"][1:]]
     assert contents == ["[之前对话的摘要]\n摘要：查完了名字", "已读取摘要，接着做。", "继续"]
+
+
+def test_saved_review_survives_reopen_and_bulk_action_only_applies_pending_ids(tmp_path: Path) -> None:
+    from transoria.bridge.handlers.assistant_store import SessionStore
+
+    env = _env(tmp_path, QueuedTransport(responses=[_text_reply("准备审阅")]))
+    sid = env.send("开始", sources=[TASK_SOURCE])
+    store = SessionStore(env.root / "cache" / "assistant")
+    session = store.load(sid)
+    pending = [
+        {"id": "name", "status": "pending", "kind": "text", "source": "1", "segment_id": "1/0:0",
+         "original_dst": "敏智进来了。", "suggested_dst": "闵智进来了。"},
+        {"id": "pronoun", "status": "pending", "kind": "text", "source": "1", "segment_id": "1/0:1",
+         "original_dst": "他笑了。", "suggested_dst": "她笑了。"},
+    ]
+    store.write_proposals(session, pending, [])
+    env.call("resolve", {"session_id": sid, "action": "reject", "ids": ["name"]})
+    result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": ["name", "pronoun", "expired"]})
+    assert result["skipped"] == ["expired", "name"]
+    assert [(p["id"], p["status"]) for p in result["proposals"]] == [("pronoun", "accepted")]
+    assert [(p["id"], p["status"]) for p in result["rejected"]] == [("name", "rejected")]
+    reloaded = SessionStore(store.root)
+    active, rejected = reloaded.read_proposals(reloaded.load(sid))
+    assert active == result["proposals"] and rejected == result["rejected"]
+    undone = env.call("resolve", {"session_id": sid, "action": "undo", "ids": ["pronoun"]})
+    assert undone["proposals"][0]["status"] == "pending" and undone["rejected"] == rejected
+    assert env.call("proposals", {"session_id": sid}) == {"proposals": undone["proposals"], "rejected": rejected}

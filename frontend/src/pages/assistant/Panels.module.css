@@ -633,3 +633,29 @@
   font: inherit;
   font-size: 12px;
 }
+
+.reviewToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.reviewToolbar select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 0;
+  cursor: pointer;
+}
+
+.reviewNotice {
+  margin: 4px 12px;
+  color: var(--ink);
+  white-space: pre-line;
+  max-height: 5em;
+  overflow: auto;
+}

@@ -725,7 +725,7 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
   term_decisions?: AssistantTermDecision[];
 }
 
-export type AssistantStatus = "pending" | "accepted";
+export type AssistantStatus = "pending" | "accepted" | "rejected";
 
 interface ProposalBase {
   id: string;
@@ -785,6 +785,7 @@ export interface AssistantChange {
 }
 
 export interface AssistantResolveResult {
+  rejected: AssistantProposal[];
   proposals: AssistantProposal[];
   skipped: string[];
   warnings: string[];
@@ -861,7 +862,7 @@ export const assistantBridge = {
   setIdentity(sessionId: string, identity: string): Promise<{ identity: string }> {
     return call("assistant.set_identity", { session_id: sessionId, identity });
   },
-  proposals(sessionId: string): Promise<{ proposals: AssistantProposal[] }> {
+  proposals(sessionId: string): Promise<{ proposals: AssistantProposal[]; rejected: AssistantProposal[] }> {
     return call("assistant.proposals", { session_id: sessionId });
   },
   uncertainties(

@@ -1134,6 +1134,10 @@ export interface Messages {
     close: string;
     save: string;
     accepted: string;
+    reviewApplied: string;
+    reviewStatus: string;
+    reviewPending: string;
+    reviewRejected: string;
     acceptAll: string;
     rejectAll: string;
     expand: string;

@@ -1117,8 +1117,8 @@ def build_assistant_handlers(
     def proposals(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         with session.store_lock:
-            items, _rejected = store.read_proposals(session)
-        return {"proposals": items}
+            items, rejected = store.read_proposals(session)
+        return {"proposals": items, "rejected": rejected}
 
     def changes(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -1152,11 +1152,13 @@ def build_assistant_handlers(
                 items = kept
             elif action == "accept":
                 picked = [item for item in items if item.get("id") in wanted and item.get("status") == "pending"]
+                missing = wanted.difference(item["id"] for item in items)
                 if isinstance(edited, str) and picked and picked[0].get("kind") == "text":
                     picked[0]["suggested_dst"] = edited
                 with session.lock:
                     seq = len(session.events)
                 result = applier.accept(picked, seq)
+                result.skipped.extend(sorted(missing))
                 change_of = {
                     str(item["proposal"]): str(change["id"]) for change in result.changes for item in change["items"]
                 }
@@ -1183,6 +1185,7 @@ def build_assistant_handlers(
         store.persist(session)
         return {
             "proposals": items,
+            "rejected": rejected,
             "skipped": result.skipped,
             "warnings": result.warnings,
             "glossary_changed": result.glossary_changed,
@@ -1222,6 +1225,7 @@ def build_assistant_handlers(
         return {
             "changes": ledger,
             "proposals": items,
+            "rejected": rejected,
             "skipped": result.skipped,
             "warnings": result.warnings,
             "glossary_changed": result.glossary_changed,

@@ -22,10 +22,11 @@ import { Sessions } from "./Sessions";
 import { Sources, parsePathsInput } from "./Sources";
 import { TextModal } from "./TextModal";
 import { errorText, useAssistantSession } from "./useAssistantSession";
+import { readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
 import styles from "./AssistantPage.module.css";
 
 type Dialog = "proposals" | "changes" | "context" | "instructions" | "identity" | null;
-type Pending = { action: "accept"; ids: string[]; dst?: string };
+type Pending = { sessionId: string; action: "accept"; ids: string[]; dst?: string };
 
 function saveAssistant<K extends "quick_prompts" | "instructions">(key: K, value: K extends "instructions" ? string : { text: string }[]) {
   const store = useSettingsStore.getState();
@@ -61,6 +62,8 @@ export function AssistantPage() {
   const [fallback, setFallback] = useState("");
   const instructions = settings?.instructions || fallback;
   const [proposals, setProposals] = useState<AssistantProposal[]>([]);
+  const [rejected, setRejected] = useState<AssistantProposal[]>([]);
+  const proposalRequest = useRef(0);
   const [uncertainties, setUncertainties] = useState<AssistantUncertainty[]>([]);
   const [reviewTab, setReviewTab] = useState<"proposals" | "uncertainties">("proposals");
   const [dragging, setDragging] = useState(false);
@@ -80,9 +83,13 @@ export function AssistantPage() {
   const loadProposals = useCallback(async () => {
     const id = sessionRef.current;
     if (!id) return;
+    const request = ++proposalRequest.current;
     try {
       const result = await assistantBridge.proposals(id);
-      if (sessionRef.current === id) setProposals(result.proposals);
+      if (sessionRef.current === id && request === proposalRequest.current) {
+        setProposals(result.proposals);
+        setRejected(result.rejected);
+      }
     } catch (err) {
       setNotice(errorText(err));
     }
@@ -111,9 +118,13 @@ export function AssistantPage() {
 
   useEffect(() => {
     setProposals([]);
+    setRejected([]);
+    setPending(null);
     setUncertainties([]);
     setNotice(null);
-    setDialog(null);
+    const view = session.sessionId ? readReviewView(session.sessionId) : null;
+    setReviewTab(view?.tab ?? "proposals");
+    setDialog(view?.open ? "proposals" : null);
     void loadProposals();
     void loadUncertainties();
   }, [session.sessionId, loadProposals, loadUncertainties]);
@@ -123,19 +134,31 @@ export function AssistantPage() {
     if (node) node.scrollTop = node.scrollHeight;
   }, [session.events.length, session.running]);
 
-  const settle = async (result: AssistantResolveResult) => {
+  const settle = async (result: AssistantResolveResult, acceptedIds?: string[]) => {
+    ++proposalRequest.current;
     setProposals(result.proposals);
+    setRejected(result.rejected);
     setVersion((value) => value + 1);
     const lines = [...result.warnings, ...(result.skipped.length > 0 ? [format(m.stale, { n: result.skipped.length })] : [])];
+    if (acceptedIds) {
+      const requested = new Set(acceptedIds);
+      const n = result.proposals.filter((item) => requested.has(item.id) && item.status === "accepted").length;
+      lines.unshift(format(m.reviewApplied, { n }));
+    }
     setNotice(lines.length > 0 ? lines.join("\n") : null);
     if (result.glossary_changed) await reloadTranslationSettings();
   };
 
-  const act = async (work: () => Promise<AssistantResolveResult>) => {
+  const act = async (work: () => Promise<AssistantResolveResult>, acceptedIds?: string[]) => {
     setBusy(true);
     setNotice(null);
+    const id = sessionRef.current;
     try {
-      await settle(await work());
+      const result = await work();
+      if (sessionRef.current === id) {
+        await settle(result, acceptedIds);
+        void loadProposals();
+      }
     } catch (err) {
       setNotice(errorText(err));
     } finally {
@@ -152,25 +175,26 @@ export function AssistantPage() {
     const id = session.sessionId;
     if (!id) return;
     if (action === "accept" && session.backup === null && touchesFiles(ids)) {
-      setPending({ action, ids, dst });
+      setPending({ sessionId: id, action, ids, dst });
       return;
     }
-    void act(() => assistantBridge.resolve(id, action, ids, dst));
+    void act(() => assistantBridge.resolve(id, action, ids, dst), action === "accept" ? ids : undefined);
   };
 
   const chooseBackup = async (backup: boolean) => {
     const id = session.sessionId;
     const next = pending;
     setPending(null);
-    if (!id || !next) return;
+    if (!next || next.sessionId !== id) return;
     try {
       await assistantBridge.setBackup(id, backup);
+      if (sessionRef.current !== id) return;
       session.setBackup(backup);
     } catch (err) {
       setNotice(errorText(err));
       return;
     }
-    void act(() => assistantBridge.resolve(id, next.action, next.ids, next.dst));
+    void act(() => assistantBridge.resolve(id, next.action, next.ids, next.dst), next.ids);
   };
 
   const undoChanges = (changeIds: string[]) => {
@@ -215,6 +239,7 @@ export function AssistantPage() {
     setNotice(null);
     try {
       const result = await assistantBridge.resolveUncertainty(id, uid, action, extra);
+      if (sessionRef.current !== id) return;
       setUncertainties(result.uncertainties);
       if (result.warnings.length > 0) setNotice(result.warnings.join("\n"));
       await session.catchUp();
@@ -225,8 +250,12 @@ export function AssistantPage() {
     }
   };
 
-  const openReview = (tab: "proposals" | "uncertainties" = "proposals") => {
-    setReviewTab(tab);
+  const openReview = (tab?: ReviewTab) => {
+    if (!session.sessionId) return;
+    const defaultTab = pendingCount === 0 && openUncertainties > 0 ? "uncertainties" : "proposals";
+    const next = tab ?? readReviewView(session.sessionId, defaultTab).tab;
+    saveReviewView(session.sessionId, { open: true, tab: next, ...(tab === "proposals" && { filter: "pending" }) });
+    setReviewTab(next);
     setDialog("proposals");
   };
 
@@ -341,7 +370,7 @@ export function AssistantPage() {
               type="button"
               className={`${styles.headerButton} ${reviewTotal > 0 ? styles.headerButtonActive : ""}`.trim()}
               disabled={!session.sessionId}
-              onClick={() => openReview(pendingCount > 0 ? "proposals" : openUncertainties > 0 ? "uncertainties" : "proposals")}
+              onClick={() => openReview()}
             >
               {m.proposals}
               {reviewTotal > 0 ? <span className={styles.badge}>{reviewTotal}</span> : null}
@@ -446,7 +475,7 @@ export function AssistantPage() {
                 </button>
               ) : null}
               {!session.running && reviewTotal > 0 ? (
-                <button type="button" className={styles.jobBtn} onClick={() => openReview("proposals")}>
+                <button type="button" className={styles.jobBtn} onClick={() => openReview(pendingCount ? "proposals" : "uncertainties")}>
                   {m.openReview}
                 </button>
               ) : null}
@@ -495,8 +524,13 @@ export function AssistantPage() {
           />
         </div>
       </section>
-      {dialog === "proposals" ? (
+      {dialog === "proposals" && session.sessionId ? (
         <Proposals
+          key={session.sessionId}
+          sessionId={session.sessionId}
+          rejected={rejected}
+          notice={notice}
+          blocked={!!pending}
           proposals={proposals}
           uncertainties={uncertainties}
           initialTab={reviewTab}
@@ -504,7 +538,10 @@ export function AssistantPage() {
           onResolve={resolve}
           onResolveUncertainty={(uid, action, extra) => void resolveUncertainty(uid, action, extra)}
           onLocate={locatable ? locate : undefined}
-          onClose={() => setDialog(null)}
+          onClose={() => {
+            if (session.sessionId) saveReviewView(session.sessionId, { open: false });
+            setDialog(null);
+          }}
         />
       ) : null}
       {dialog === "changes" && session.sessionId ? (

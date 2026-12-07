@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
 import { Button } from "@/components/Button";
 import { CheckIcon, CloseIcon } from "@/components/Icon";
 import { ModalOverlay } from "@/components/ModalOverlay";
-import { format, useMessages } from "@/locales";
+import { useMessages } from "@/locales";
 import { Action, BatchCard, ProposalCard, localId, type Resolve } from "./ProposalCard";
+import { readReviewView, saveReviewView, type ReviewFilter, type ReviewTab } from "./reviewView";
 import styles from "./Panels.module.css";
 
 export type ResolveUncertainty = (
@@ -14,6 +15,10 @@ export type ResolveUncertainty = (
 ) => void;
 
 interface ProposalsProps {
+  sessionId: string;
+  rejected: AssistantProposal[];
+  notice: string | null;
+  blocked: boolean;
   proposals: AssistantProposal[];
   uncertainties?: AssistantUncertainty[];
   initialTab?: "proposals" | "uncertainties";
@@ -94,6 +99,7 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 export function Proposals({
+  sessionId, rejected, notice, blocked,
   proposals,
   uncertainties = [],
   initialTab = "proposals",
@@ -107,20 +113,61 @@ export function Proposals({
   const m = messages.assistant;
   const issues = messages.translation.proofreadingPage.aiReviewIssues;
   const [tab, setTab] = useState<"proposals" | "uncertainties">(initialTab);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [anchor, setAnchor] = useState<string | null>(null);
+  const [view] = useState(() => readReviewView(sessionId));
+  const [filter, setFilter] = useState<ReviewFilter>(view.filter);
+  const [expanded, setExpanded] = useState(() => new Set(view.expanded));
+  const [selected, setSelected] = useState(() => new Set(view.selected));
+  const [anchor, setAnchor] = useState(view.anchor);
+  useEffect(() => {
+    saveReviewView(sessionId, { selected: [...selected], anchor });
+  }, [sessionId, selected, anchor]);
   const listRef = useRef<HTMLDivElement>(null);
   const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
+  const visible = useMemo(() => filter === "rejected" ? rejected : proposals.filter((item) => item.status === filter),
+    [filter, proposals, rejected]);
+  const positionKey = tab === "uncertainties" ? tab : filter;
+  const restored = useRef("");
+  const count = tab === "uncertainties" ? uncertainties.length : visible.length;
+  useLayoutEffect(() => {
+    if (!count || !listRef.current || restored.current === positionKey) return;
+    const node = listRef.current;
+    const target = readReviewView(sessionId).offsets[positionKey] ?? 0;
+    const restore = () => {
+      if (target > 0 && node.scrollHeight <= node.clientHeight) return false;
+      node.scrollTop = target;
+      restored.current = positionKey;
+      return true;
+    };
+    if (restore()) return;
+    // The desktop webview may lay out a portal before its scroll container is sized.
+    const observer = new ResizeObserver(() => {
+      if (restore()) observer.disconnect();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [sessionId, positionKey, count]);
+  const rememberScroll = () => {
+    if (listRef.current && restored.current === positionKey)
+      saveReviewView(sessionId, { offsets: { [positionKey]: listRef.current.scrollTop } });
+  };
+  const changeView = (nextTab: ReviewTab, nextFilter = filter) => {
+    if (nextTab === tab && nextFilter === filter) return;
+    restored.current = "";
+    setSelected(new Set());
+    setAnchor(null);
+    setTab(nextTab);
+    setFilter(nextFilter);
+    saveReviewView(sessionId, { tab: nextTab, filter: nextFilter });
+  };
   const sections = useMemo(
     () =>
-      buildSections(proposals, (item, multiBook) => {
+      buildSections(visible, (item, multiBook) => {
         if (item.kind === "row") return item.source_label || m.table;
         if (item.kind === "op") return `${m.epubOps} · ${item.source_label}`;
         const issue = issues[ISSUE_ORDER.includes(item.issue) ? item.issue : "other"];
         return multiBook ? `${item.source_label} · ${issue}` : issue;
       }),
-    [proposals, issues, m.table, m.epubOps],
+    [visible, issues, m.table, m.epubOps],
   );
   const status = useMemo(() => new Map(proposals.map((item) => [item.id, item.status])), [proposals]);
   const pendingCount = proposals.filter((item) => item.status === "pending").length;
@@ -143,10 +190,11 @@ export function Proposals({
     return list;
   }, [sections, expanded]);
 
+  const idsByUnit = useMemo(() => new Map(units.map((unit) => [unit.key, unit.ids])), [units]);
   const pendingIn = (keys: Iterable<string>) => {
     const ids = new Set<string>();
     for (const key of keys) {
-      for (const id of units.find((unit) => unit.key === key)?.ids ?? []) {
+      for (const id of idsByUnit.get(key) ?? []) {
         if (status.get(id) === "pending") ids.add(id);
       }
     }
@@ -184,17 +232,24 @@ export function Proposals({
     setAnchor(next?.key ?? null);
   };
 
-  const latest = useRef({ units, selected, anchor, resolveSelected, select, onClose });
-  latest.current = { units, selected, anchor, resolveSelected, select, onClose };
+  const keyboard = tab === "proposals" && filter === "pending";
+  const latest = useRef({ units, selected, anchor, resolveSelected, select, onClose, keyboard, blocked });
+  latest.current = { units, selected, anchor, resolveSelected, select, onClose, keyboard, blocked };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isTyping(event.target) || event.altKey) return;
+      if (isTyping(event.target) || event.altKey || latest.current.blocked) return;
       const { units: list, selected: chosen, anchor: from, resolveSelected: resolveNow, select: pick, onClose: close } = latest.current;
       if (event.key === "Escape") {
         event.preventDefault();
         if (chosen.size > 0) setSelected(new Set());
         else close();
+        return;
+      }
+      if (!latest.current.keyboard) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        setSelected(new Set(list.map((unit) => unit.key)));
         return;
       }
       if (event.key === "1" || event.key === "2") {
@@ -224,13 +279,13 @@ export function Proposals({
   }, []);
 
   const pendingSelected = pendingIn(selected).length;
-  const toggle = (key: string) =>
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const toggle = (key: string) => {
+    const next = new Set(expanded);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setExpanded(next);
+    saveReviewView(sessionId, { expanded: [...next] });
+  };
   const onSelectOf = (key: string) => (event: MouseEvent) => select(key, event);
   const card = (item: AssistantProposal) => (
     <ProposalCard
@@ -249,26 +304,13 @@ export function Proposals({
     <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-label={m.proposals} onClick={onClose}>
       <div className={`${styles.dialog} ${styles.dialogResizable}`} onClick={(event) => event.stopPropagation()}>
         <div className={styles.dialogHead}>
-          {tab === "proposals" && selected.size > 1 ? (
-            <>
-              <span>{format(m.selected, { n: pendingSelected })}</span>
-              <span className={styles.groupActions}>
-                <Button size="sm" variant="quiet" title={`${m.reject} (2)`} disabled={busy || !pendingSelected} onClick={() => resolveSelected("reject")}>
-                  {m.reject}
-                </Button>
-                <Button size="sm" title={`${m.accept} (1)`} disabled={busy || !pendingSelected} onClick={() => resolveSelected("accept")}>
-                  {m.accept}
-                </Button>
-              </span>
-            </>
-          ) : (
             <div className={styles.reviewTabs} role="tablist">
               <button
                 type="button"
                 role="tab"
                 aria-selected={tab === "proposals"}
                 className={`${styles.reviewTab} ${tab === "proposals" ? styles.reviewTabActive : ""}`.trim()}
-                onClick={() => setTab("proposals")}
+                onClick={() => changeView("proposals")}
               >
                 {m.proposals} <span className={styles.count}>{pendingCount || ""}</span>
               </button>
@@ -277,25 +319,51 @@ export function Proposals({
                 role="tab"
                 aria-selected={tab === "uncertainties"}
                 className={`${styles.reviewTab} ${tab === "uncertainties" ? styles.reviewTabActive : ""}`.trim()}
-                onClick={() => setTab("uncertainties")}
+                onClick={() => changeView("uncertainties")}
               >
                 {m.uncertainties} <span className={styles.count}>{openUncertainties || ""}</span>
               </button>
             </div>
-          )}
           <button type="button" className={styles.dialogClose} aria-label={m.close} title={m.close} onClick={onClose}>
             <CloseIcon size={14} />
           </button>
         </div>
+        {tab === "proposals" && (
+          <div className={styles.reviewToolbar}>
+            <select aria-label={m.reviewStatus} value={filter}
+              onChange={(event) => changeView(tab, event.target.value as ReviewFilter)}>
+              <option value="pending">{m.reviewPending} ({pendingCount})</option>
+              <option value="accepted">{m.accepted} ({proposals.filter((item) => item.status === "accepted").length})</option>
+              <option value="rejected">{m.reviewRejected} ({rejected.length})</option>
+            </select>
+            {filter === "pending" && (
+              <span className={styles.groupActions}>
+                {pendingSelected > 0 && <>
+                  <Button size="sm" variant="quiet" disabled={busy} onClick={() => resolveSelected("reject")}>
+                    {m.reject} ({pendingSelected})
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => resolveSelected("accept")}>
+                    {m.accept} ({pendingSelected})
+                  </Button>
+                </>}
+                <Button size="sm" disabled={busy || !pendingCount}
+                  onClick={() => onResolve("accept", visible.map((item) => item.id))}>
+                  {m.acceptAll} ({pendingCount})
+                </Button>
+              </span>
+            )}
+          </div>
+        )}
+        {notice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
         {tab === "uncertainties" ? (
-          <div className={styles.proposalsList}>
+          <div key={positionKey} className={styles.proposalsList} ref={listRef} onScroll={rememberScroll}>
             {uncertainties.length === 0 ? <p className={styles.empty}>{m.noUncertainties}</p> : null}
             {uncertainties.map((item) => (
               <UncertaintyCard key={item.id} item={item} busy={busy} onResolve={onResolveUncertainty} />
             ))}
           </div>
         ) : (
-          <div className={styles.proposalsList} ref={listRef}>
+          <div key={positionKey} className={styles.proposalsList} ref={listRef} onScroll={rememberScroll}>
             {sections.length === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
             {sections.map((section) => {
               const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);

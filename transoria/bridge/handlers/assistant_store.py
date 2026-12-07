@@ -25,7 +25,6 @@ CHANGES_FILE = "changes.json"
 JOB_FILE = "job.json"
 UNCERTAINTIES_FILE = "uncertainties.json"
 BLOBS_DIRNAME = "blobs"
-MAX_REJECTED = 2000
 
 
 def now() -> str:
@@ -256,7 +255,7 @@ class SessionStore:
     ) -> None:
         _write_json(
             session.directory / PROPOSALS_FILE,
-            {"items": list(items), "rejected": list(rejected)[-MAX_REJECTED:]},
+            {"items": list(items), "rejected": list(rejected)},
         )
 
     def read_changes(self, session: Session) -> list[dict[str, object]]:

@@ -179,7 +179,7 @@ export function ProposalCard({
         ) : null}
         {accepted ? <CheckIcon size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
         <span className={styles.cardActions}>
-          {accepted ? (
+          {item.status === "rejected" ? null : accepted ? (
             <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", ids)}>
               <UndoIcon size={14} />
             </Action>
@@ -268,11 +268,11 @@ export function BatchCard({
                 <CheckIcon size={14} />
               </Action>
             </>
-          ) : (
+          ) : first?.status === "accepted" ? (
             <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", items.map((item) => item.id))}>
               <UndoIcon size={14} />
             </Action>
-          )}
+          ) : null}
         </span>
       </div>
       {!expanded && first ? <Body item={first} draft={null} onDraft={() => undefined} /> : null}
