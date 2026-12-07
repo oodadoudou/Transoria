@@ -51,8 +51,10 @@ def test_native_api_exposes_only_os_helpers():
     visible = [name for name in dir(api) if not name.startswith("_")]
 
     assert sorted(visible) == [
+        "choose_directories",
         "choose_directory",
         "choose_file",
+        "choose_files",
         "close_epub_editor",
         "open_directory",
         "open_epub_editor",
@@ -60,6 +62,13 @@ def test_native_api_exposes_only_os_helpers():
         "save_file",
         "toggle_editor_fullscreen",
     ]
+
+
+def test_choose_files_and_directories_fallback_to_single():
+    api, _ = _native_api()
+
+    assert api.choose_directories({"initial_path": "/tmp"}) == {"paths": ["/tmp"]}
+    assert api.choose_files({"initial_path": "/tmp/book", "extensions": ["epub"]}) == {"paths": ["/tmp/book.epub"]}
 
 
 def test_choose_directory_returns_path():

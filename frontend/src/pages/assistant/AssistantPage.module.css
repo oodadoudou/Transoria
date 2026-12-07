@@ -1141,3 +1141,370 @@
     visibility: visible;
   }
 }
+
+/* Work-grouped sources, job strip, inline proposals & job summary */
+
+.pageDragging {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+  border-radius: 12px;
+}
+
+.workAnchor {
+  position: relative;
+}
+
+.workTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 360px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.workTrigger:hover {
+  border-color: var(--hairline-strong);
+  background: var(--hover-wash);
+}
+
+.workAmbiguous {
+  border-color: var(--warning, #d97706);
+}
+
+.workName {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.workTargetText {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workMetaText {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workPopover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 340px;
+  max-width: 480px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.14));
+}
+
+.workPopoverHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.workFileList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workFileRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workFileMain {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.workFileTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.roleSelect {
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 6px;
+  background: var(--field-bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.workRoleLabel {
+  flex: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.workFileName {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workVolume {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.workFilePath {
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workFileActions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.workTextAction {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.workTextAction:hover:not(:disabled) {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.jobStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--panel-soft);
+  font-size: 12px;
+}
+
+.jobStripMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.jobStatus {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.jobProgress {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.jobCurrent {
+  color: var(--ink-soft);
+}
+
+.jobCoverage {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.jobStripActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.jobBtn,
+.jobBtnPrimary {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.jobBtn {
+  border: 1px solid var(--hairline-strong);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.jobBtn:hover {
+  background: var(--hover-wash);
+}
+
+.jobBtnPrimary {
+  border: 0;
+  background: var(--action);
+  color: var(--action-fg);
+}
+
+.jobBtnPrimary:hover {
+  background: var(--action-hover);
+}
+
+.jobSummaryCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--panel-soft);
+}
+
+.jobSummaryHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.jobSummaryMeta {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.confirmGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.confirmWork {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.optionActive {
+  border-color: var(--action);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.inlineProposalList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inlineProposalCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--panel-soft);
+}
+
+.inlineProposalHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inlineProposalMeta {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.inlineProposalActions {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.inlineAction,
+.inlineActionPrimary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.inlineAction {
+  background: none;
+  color: var(--muted);
+}
+
+.inlineAction:hover:not(:disabled) {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.inlineActionPrimary {
+  background: var(--action);
+  color: var(--action-fg);
+}
+
+.inlineActionPrimary:hover:not(:disabled) {
+  background: var(--action-hover);
+}
+
+.inlineProposalReason {
+  color: var(--ink-soft);
+  font-size: 12px;
+}

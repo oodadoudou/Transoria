@@ -244,6 +244,12 @@ export const dialogsBridge = {
   chooseAssistantFile(initialPath?: string): Promise<DialogPathResult> {
     return nativeDialogs.chooseFile(initialPath, ["epub", "txt", "xlsx"]);
   },
+  chooseAssistantFiles(initialPath?: string): Promise<{ paths: string[] }> {
+    return nativeDialogs.chooseFiles(initialPath, ["epub", "txt", "xlsx"]);
+  },
+  chooseAssistantFolders(initialPath?: string): Promise<{ paths: string[] }> {
+    return nativeDialogs.chooseDirectories(initialPath);
+  },
   chooseCssFile(initialPath?: string): Promise<DialogPathResult> {
     return nativeDialogs.chooseFile(initialPath, ["css"]);
   },
@@ -533,9 +539,89 @@ export type AssistantTool =
   | "epub_fix"
   | "update_plan"
   | "ask_user"
-  | "propose_note";
+  | "propose_note"
+  | "record_uncertainty";
 
 export type PlanStep = { text: string; status: "pending" | "doing" | "done" };
+
+export type AssistantSourceRole = "target" | "bilingual_ref" | "source_ref" | "glossary" | "reference";
+
+export interface AmbiguousWork {
+  work: string;
+  volume: string;
+  candidate_ids: string[];
+  candidates: Array<{ id: string; label: string; path: string }>;
+}
+
+export interface AssistantJobUnit {
+  id: string;
+  book_id: string;
+  work: string;
+  target_label: string;
+  check: string;
+  chapter: string;
+  start_id: string;
+  end_id: string;
+  segment_count: number;
+  status: "pending" | "running" | "done" | "uncertain" | "failed";
+  attempts: number;
+  relays: number;
+  error: string;
+  proposals: number;
+  uncertainties: number;
+}
+
+export interface AssistantJobCoverage {
+  scanned_books: string[];
+  read_total: number;
+  read_by_book: Record<string, number>;
+  reviewed_total: number;
+  reviewed_by_check: Record<string, Record<string, number>>;
+  target_totals: Record<string, number>;
+}
+
+export interface AssistantJobSnapshot {
+  id: string;
+  goal: string;
+  focus: string;
+  status: "pending_confirm" | "running" | "paused" | "completed" | "partial" | "cancelled";
+  pause_reason: string;
+  recovery_hint: string;
+  rounds: number;
+  counts: { done: number; failed: number; running: number; pending: number; total: number };
+  current_unit: AssistantJobUnit | null;
+  units: AssistantJobUnit[];
+  coverage: AssistantJobCoverage;
+  budget_tokens: number;
+  tokens_used: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssistantUncertainty {
+  id: string;
+  status: "open" | "kept" | "edited" | "term_decided";
+  at: string;
+  source: string;
+  source_label: string;
+  work?: string;
+  segment_id: string;
+  ref_segment_id?: string;
+  src: string;
+  dst: string;
+  question: string;
+  reason: string;
+  missing_evidence?: string;
+  candidates: string[];
+  resolution?: string;
+}
+
+export interface AssistantTermDecision {
+  src: string;
+  dst: string;
+  note: string;
+  decided_at: string;
+}
 
 export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "user"; text: string }
@@ -554,6 +640,21 @@ export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "note"; text: string }
   | { kind: "plan"; steps: PlanStep[] }
   | { kind: "proposals"; count: number }
+  | { kind: "uncertainties"; count: number }
+  | { kind: "job_confirm"; job_id: string; ambiguous_works: AmbiguousWork[] }
+  | {
+      kind: "job_summary";
+      job_id: string;
+      status: string;
+      rounds: number;
+      done: number;
+      failed: number;
+      total: number;
+      pending_proposals: number;
+      open_uncertainties: number;
+      coverage: AssistantJobCoverage;
+      failed_ranges: Array<{ unit_id: string; label: string; start_id: string; end_id: string; error: string }>;
+    }
   | { kind: "warning"; messages: string[] }
   | { kind: "compacted"; summary: string; tokens: number }
   | { kind: "error"; code: string; message: string }
@@ -571,6 +672,15 @@ export interface AssistantSource {
   path?: string;
   task_id?: string;
   folder?: string;
+  work?: string;
+  volume?: string;
+  role?: AssistantSourceRole;
+  role_confirmed?: boolean;
+  pair_with?: string;
+  content_hash?: string;
+  bilingual?: boolean;
+  language?: string;
+  chapter_count?: number;
 }
 
 export interface AssistantSessionSummary {
@@ -586,13 +696,25 @@ export interface AssistantSessionSummary {
 export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> {
   events: AssistantEvent[];
   cursor: number;
-  doing: { what?: "thinking" | "tool" | "loading" | "compacting"; tool?: AssistantTool; done?: number; total?: number };
+  doing: {
+    what?: "thinking" | "tool" | "loading" | "compacting" | "job";
+    tool?: AssistantTool;
+    unit?: string;
+    label?: string;
+    done?: number;
+    total?: number;
+  };
   usage: AssistantUsage;
   context_tokens: number;
   context_window: number;
   sources: AssistantSource[];
   backup: boolean | null;
   identity: string;
+  job?: AssistantJobSnapshot | null;
+  ambiguous_works?: AmbiguousWork[];
+  pending_proposals?: number;
+  uncertainty_count?: number;
+  term_decisions?: AssistantTermDecision[];
 }
 
 export type AssistantStatus = "pending" | "accepted";
@@ -603,12 +725,17 @@ interface ProposalBase {
   at: string;
   source: string;
   source_label: string;
+  work?: string;
+  target_hash?: string;
   change?: string;
 }
 
 export interface TextProposal extends ProposalBase {
   kind: "text";
   segment_id: string;
+  target_segment_id?: string;
+  ref_segment_id?: string;
+  ref_source_label?: string;
   src: string;
   original_dst: string;
   suggested_dst: string;
@@ -690,11 +817,21 @@ export const assistantBridge = {
     tasks?: { task_id: string; label: string }[];
     glossary?: boolean;
     glossary_label?: string;
-  }): Promise<{ sources: AssistantSource[]; errors: string[] }> {
+  }): Promise<{ sources: AssistantSource[]; errors: string[]; ambiguous_works?: AmbiguousWork[] }> {
     return call("assistant.resolve_sources", request);
   },
-  setSources(sessionId: string, sources: AssistantSource[]): Promise<{ sources: AssistantSource[] }> {
+  setSources(
+    sessionId: string,
+    sources: AssistantSource[],
+  ): Promise<{ sources: AssistantSource[]; skipped_duplicates?: number; ambiguous_works?: AmbiguousWork[] }> {
     return call("assistant.set_sources", { session_id: sessionId, sources });
+  },
+  relocateSource(
+    sessionId: string,
+    sourceId: string,
+    path: string,
+  ): Promise<{ source: AssistantSource; hash_changed: boolean }> {
+    return call("assistant.relocate_source", { session_id: sessionId, source_id: sourceId, path });
   },
   setBackup(sessionId: string, backup: boolean): Promise<{ backup: boolean }> {
     return call("assistant.set_backup", { session_id: sessionId, backup });
@@ -704,6 +841,31 @@ export const assistantBridge = {
   },
   proposals(sessionId: string): Promise<{ proposals: AssistantProposal[] }> {
     return call("assistant.proposals", { session_id: sessionId });
+  },
+  uncertainties(
+    sessionId: string,
+  ): Promise<{ uncertainties: AssistantUncertainty[]; term_decisions: AssistantTermDecision[] }> {
+    return call("assistant.uncertainties", { session_id: sessionId });
+  },
+  resolveUncertainty(
+    sessionId: string,
+    id: string,
+    action: "keep" | "edit" | "decide_term",
+    extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string },
+  ): Promise<{
+    uncertainties: AssistantUncertainty[];
+    term_decisions: AssistantTermDecision[];
+    skipped: string[];
+    warnings: string[];
+  }> {
+    return call("assistant.resolve_uncertainty", { session_id: sessionId, id, action, ...(extra ?? {}) });
+  },
+  jobAction(
+    sessionId: string,
+    action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets",
+    extra?: { target_ids?: string[] },
+  ): Promise<{ job: AssistantJobSnapshot | null; sources?: AssistantSource[] }> {
+    return call("assistant.job_action", { session_id: sessionId, action, ...(extra ?? {}) });
   },
   changes(sessionId: string): Promise<{ changes: AssistantChange[] }> {
     return call("assistant.changes", { session_id: sessionId });

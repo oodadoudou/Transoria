@@ -1,16 +1,25 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import type { AssistantProposal, ReviewIssue, TextProposal } from "@/bridge";
+import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
 import { Button } from "@/components/Button";
 import { CheckIcon, CloseIcon } from "@/components/Icon";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { format, useMessages } from "@/locales";
-import { Action, BatchCard, ProposalCard, type Resolve } from "./ProposalCard";
+import { Action, BatchCard, ProposalCard, localId, type Resolve } from "./ProposalCard";
 import styles from "./Panels.module.css";
+
+export type ResolveUncertainty = (
+  id: string,
+  action: "keep" | "edit" | "decide_term",
+  extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string },
+) => void;
 
 interface ProposalsProps {
   proposals: AssistantProposal[];
+  uncertainties?: AssistantUncertainty[];
+  initialTab?: "proposals" | "uncertainties";
   busy: boolean;
   onResolve: Resolve;
+  onResolveUncertainty?: ResolveUncertainty;
   onLocate?: (item: TextProposal) => void;
   onClose: () => void;
 }
@@ -84,14 +93,25 @@ function isTyping(target: EventTarget | null): boolean {
   return !!element && (element.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(element.tagName));
 }
 
-export function Proposals({ proposals, busy, onResolve, onLocate, onClose }: ProposalsProps) {
+export function Proposals({
+  proposals,
+  uncertainties = [],
+  initialTab = "proposals",
+  busy,
+  onResolve,
+  onResolveUncertainty,
+  onLocate,
+  onClose,
+}: ProposalsProps) {
   const messages = useMessages();
   const m = messages.assistant;
   const issues = messages.translation.proofreadingPage.aiReviewIssues;
+  const [tab, setTab] = useState<"proposals" | "uncertainties">(initialTab);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
   const sections = useMemo(
     () =>
       buildSections(proposals, (item, multiBook) => {
@@ -229,7 +249,7 @@ export function Proposals({ proposals, busy, onResolve, onLocate, onClose }: Pro
     <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-label={m.proposals} onClick={onClose}>
       <div className={`${styles.dialog} ${styles.dialogResizable}`} onClick={(event) => event.stopPropagation()}>
         <div className={styles.dialogHead}>
-          {selected.size > 1 ? (
+          {tab === "proposals" && selected.size > 1 ? (
             <>
               <span>{format(m.selected, { n: pendingSelected })}</span>
               <span className={styles.groupActions}>
@@ -242,60 +262,214 @@ export function Proposals({ proposals, busy, onResolve, onLocate, onClose }: Pro
               </span>
             </>
           ) : (
-            <span>
-              {m.proposals} <span className={styles.count}>{pendingCount || ""}</span>
-            </span>
+            <div className={styles.reviewTabs} role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "proposals"}
+                className={`${styles.reviewTab} ${tab === "proposals" ? styles.reviewTabActive : ""}`.trim()}
+                onClick={() => setTab("proposals")}
+              >
+                {m.proposals} <span className={styles.count}>{pendingCount || ""}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "uncertainties"}
+                className={`${styles.reviewTab} ${tab === "uncertainties" ? styles.reviewTabActive : ""}`.trim()}
+                onClick={() => setTab("uncertainties")}
+              >
+                {m.uncertainties} <span className={styles.count}>{openUncertainties || ""}</span>
+              </button>
+            </div>
           )}
           <button type="button" className={styles.dialogClose} aria-label={m.close} title={m.close} onClick={onClose}>
             <CloseIcon size={14} />
           </button>
         </div>
-        <div className={styles.proposalsList} ref={listRef}>
-          {sections.length === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
-          {sections.map((section) => {
-            const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);
-            return (
-              <section key={section.key} className={styles.group}>
-                <div className={styles.groupHead}>
-                  <span className={styles.groupTitle}>
-                    {section.title} <span className={styles.count}>{section.items.length}</span>
-                  </span>
-                  {pending.length > 1 ? (
-                    <span className={styles.groupActions}>
-                      <Action label={m.rejectAll} disabled={busy} onClick={() => onResolve("reject", pending)}>
-                        <CloseIcon size={14} />
-                      </Action>
-                      <Action label={m.acceptAll} disabled={busy} onClick={() => onResolve("accept", pending)}>
-                        <CheckIcon size={14} />
-                      </Action>
+        {tab === "uncertainties" ? (
+          <div className={styles.proposalsList}>
+            {uncertainties.length === 0 ? <p className={styles.empty}>{m.noUncertainties}</p> : null}
+            {uncertainties.map((item) => (
+              <UncertaintyCard key={item.id} item={item} busy={busy} onResolve={onResolveUncertainty} />
+            ))}
+          </div>
+        ) : (
+          <div className={styles.proposalsList} ref={listRef}>
+            {sections.length === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
+            {sections.map((section) => {
+              const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);
+              return (
+                <section key={section.key} className={styles.group}>
+                  <div className={styles.groupHead}>
+                    <span className={styles.groupTitle}>
+                      {section.title} <span className={styles.count}>{section.items.length}</span>
                     </span>
-                  ) : null}
-                </div>
-                {section.entries.map((entry) => {
-                  if (entry.kind === "single") return card(entry.item);
-                  const key = batchKey(entry.name, entry.items);
-                  return (
-                    <div key={key} className={styles.batch}>
-                      <BatchCard
-                        name={entry.name}
-                        items={entry.items}
-                        unitKey={key}
-                        expanded={expanded.has(key)}
-                        onToggle={() => toggle(key)}
-                        selected={selected.has(key)}
-                        onSelect={onSelectOf(key)}
-                        busy={busy}
-                        onResolve={onResolve}
-                      />
-                      {expanded.has(key) ? entry.items.map(card) : null}
-                    </div>
-                  );
-                })}
-              </section>
-            );
-          })}
-        </div>
+                    {pending.length > 1 ? (
+                      <span className={styles.groupActions}>
+                        <Action label={m.rejectAll} disabled={busy} onClick={() => onResolve("reject", pending)}>
+                          <CloseIcon size={14} />
+                        </Action>
+                        <Action label={m.acceptAll} disabled={busy} onClick={() => onResolve("accept", pending)}>
+                          <CheckIcon size={14} />
+                        </Action>
+                      </span>
+                    ) : null}
+                  </div>
+                  {section.entries.map((entry) => {
+                    if (entry.kind === "single") return card(entry.item);
+                    const key = batchKey(entry.name, entry.items);
+                    return (
+                      <div key={key} className={styles.batch}>
+                        <BatchCard
+                          name={entry.name}
+                          items={entry.items}
+                          unitKey={key}
+                          expanded={expanded.has(key)}
+                          onToggle={() => toggle(key)}
+                          selected={selected.has(key)}
+                          onSelect={onSelectOf(key)}
+                          busy={busy}
+                          onResolve={onResolve}
+                        />
+                        {expanded.has(key) ? entry.items.map(card) : null}
+                      </div>
+                    );
+                  })}
+                </section>
+              );
+            })}
+          </div>
+        )}
       </div>
     </ModalOverlay>
+  );
+}
+
+function UncertaintyCard({
+  item,
+  busy,
+  onResolve,
+}: {
+  item: AssistantUncertainty;
+  busy: boolean;
+  onResolve?: ResolveUncertainty;
+}) {
+  const m = useMessages().assistant;
+  const [mode, setMode] = useState<"none" | "edit" | "term">("none");
+  const [draft, setDraft] = useState(item.dst);
+  const [termSrc, setTermSrc] = useState("");
+  const [termDst, setTermDst] = useState(item.candidates[0] ?? "");
+  const [termNote, setTermNote] = useState("");
+  const resolved = item.status !== "open";
+  const statusLabel =
+    item.status === "kept"
+      ? m.resolvedKept
+      : item.status === "edited"
+        ? m.resolvedEdited
+        : item.status === "term_decided"
+          ? m.resolvedTerm
+          : "";
+
+  return (
+    <article className={`${styles.card} ${resolved ? styles.cardDone : ""}`.trim()}>
+      <div className={styles.cardHead}>
+        <span className={styles.segmentId}>{localId(item.segment_id)}</span>
+        {item.source_label ? <span className={styles.targetMeta}>{item.source_label}</span> : null}
+        {item.ref_segment_id ? (
+          <span className={styles.refMeta}>
+            {m.refSegment} {localId(item.ref_segment_id)}
+          </span>
+        ) : null}
+        {statusLabel ? <span className={styles.changeMeta}>{statusLabel}</span> : null}
+      </div>
+      <p className={styles.uncertaintyQuestion}>{item.question}</p>
+      {item.reason ? <p className={styles.reason}>{item.reason}</p> : null}
+      {item.missing_evidence ? (
+        <p className={styles.source}>
+          {m.missingEvidence}: {item.missing_evidence}
+        </p>
+      ) : null}
+      {item.src ? <p className={styles.source}>{item.src}</p> : null}
+      {item.dst ? <p className={styles.inlineDiff}>{item.dst}</p> : null}
+      {!resolved && onResolve ? (
+        mode === "edit" ? (
+          <div className={styles.uncertaintyForm}>
+            <textarea
+              className={styles.editor}
+              value={draft}
+              rows={3}
+              aria-label={m.manualEdit}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            <div className={styles.uncertaintyActions}>
+              <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("none")}>
+                {m.cancel}
+              </Button>
+              <Button
+                size="sm"
+                disabled={busy || !draft.trim()}
+                onClick={() => {
+                  onResolve(item.id, "edit", { dst: draft });
+                  setMode("none");
+                }}
+              >
+                {m.save}
+              </Button>
+            </div>
+          </div>
+        ) : mode === "term" ? (
+          <div className={styles.uncertaintyForm}>
+            <div className={styles.termFields}>
+              <input
+                className={styles.termInput}
+                value={termSrc}
+                placeholder={m.termSrc}
+                onChange={(event) => setTermSrc(event.target.value)}
+              />
+              <input
+                className={styles.termInput}
+                value={termDst}
+                placeholder={m.termDst}
+                onChange={(event) => setTermDst(event.target.value)}
+              />
+              <input
+                className={styles.termInput}
+                value={termNote}
+                placeholder={m.termNote}
+                onChange={(event) => setTermNote(event.target.value)}
+              />
+            </div>
+            <div className={styles.uncertaintyActions}>
+              <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("none")}>
+                {m.cancel}
+              </Button>
+              <Button
+                size="sm"
+                disabled={busy || !termDst.trim()}
+                onClick={() => {
+                  onResolve(item.id, "decide_term", { term_src: termSrc, term_dst: termDst, note: termNote });
+                  setMode("none");
+                }}
+              >
+                {m.save}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className={styles.uncertaintyActions}>
+            <Button size="sm" variant="quiet" disabled={busy} onClick={() => onResolve(item.id, "keep")}>
+              {m.keepAsIs}
+            </Button>
+            <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("edit")}>
+              {m.manualEdit}
+            </Button>
+            <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("term")}>
+              {m.decideTerm}
+            </Button>
+          </div>
+        )
+      ) : null}
+    </article>
   );
 }

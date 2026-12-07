@@ -257,10 +257,26 @@ class _DeferredDialogProvider:
     def choose_directory(self, *, initial_path: str | None = None) -> str | None:
         return self._inner.choose_directory(initial_path=initial_path)
 
+    def choose_directories(self, *, initial_path: str | None = None) -> list[str]:
+        fn = getattr(self._inner, "choose_directories", None)
+        if callable(fn):
+            return list(fn(initial_path=initial_path))
+        single = self._inner.choose_directory(initial_path=initial_path)
+        return [single] if single else []
+
     def choose_file(
         self, *, initial_path: str | None = None, extensions: tuple[str, ...] = ()
     ) -> str | None:
         return self._inner.choose_file(initial_path=initial_path, extensions=extensions)
+
+    def choose_files(
+        self, *, initial_path: str | None = None, extensions: tuple[str, ...] = ()
+    ) -> list[str]:
+        fn = getattr(self._inner, "choose_files", None)
+        if callable(fn):
+            return list(fn(initial_path=initial_path, extensions=extensions))
+        single = self._inner.choose_file(initial_path=initial_path, extensions=extensions)
+        return [single] if single else []
 
     def save_file(
         self,
@@ -294,6 +310,18 @@ class _PywebviewDialogProvider:
         )
         return result[0] if result else None
 
+    def choose_directories(self, *, initial_path: str | None = None) -> list[str]:
+        import webview  # noqa: PLC0415
+
+        result = self._w.create_file_dialog(
+            webview.FOLDER_DIALOG,
+            directory=initial_path or "",
+            allow_multiple=True,
+        )
+        if not result:
+            return []
+        return [result] if isinstance(result, str) else [str(item) for item in result if item]
+
     def choose_file(
         self, *, initial_path: str | None = None, extensions: tuple[str, ...] = ()
     ) -> str | None:
@@ -310,6 +338,26 @@ class _PywebviewDialogProvider:
             file_types=file_types,
         )
         return result[0] if result else None
+
+    def choose_files(
+        self, *, initial_path: str | None = None, extensions: tuple[str, ...] = ()
+    ) -> list[str]:
+        import webview  # noqa: PLC0415
+
+        if extensions:
+            pattern = ";".join(f"*.{ext}" for ext in extensions)
+            file_types = (f"Files ({pattern})", "All files (*.*)")
+        else:
+            file_types = ()
+        result = self._w.create_file_dialog(
+            webview.OPEN_DIALOG,
+            directory=initial_path or "",
+            allow_multiple=True,
+            file_types=file_types,
+        )
+        if not result:
+            return []
+        return [result] if isinstance(result, str) else [str(item) for item in result if item]
 
     def save_file(
         self,
@@ -384,6 +432,17 @@ def _build_native_api(dialog_provider: DialogProvider, editor=None, *, editor_wi
             )
             return {"path": path}
 
+        def choose_directories(self, payload: dict | None = None) -> dict:
+            body = payload or {}
+            fn = getattr(dialog_provider, "choose_directories", None)
+            initial = body.get("initial_path") if isinstance(body.get("initial_path"), str) else None
+            if callable(fn):
+                paths = list(fn(initial_path=initial))
+            else:
+                single = dialog_provider.choose_directory(initial_path=initial)
+                paths = [single] if single else []
+            return {"paths": paths}
+
         def choose_file(self, payload: dict | None = None) -> dict:
             body = payload or {}
             raw_extensions = body.get("extensions", ())
@@ -399,6 +458,23 @@ def _build_native_api(dialog_provider: DialogProvider, editor=None, *, editor_wi
                 extensions=extensions,
             )
             return {"path": path}
+
+        def choose_files(self, payload: dict | None = None) -> dict:
+            body = payload or {}
+            raw_extensions = body.get("extensions", ())
+            extensions = (
+                tuple(str(item) for item in raw_extensions)
+                if isinstance(raw_extensions, (list, tuple))
+                else ()
+            )
+            initial = body.get("initial_path") if isinstance(body.get("initial_path"), str) else None
+            fn = getattr(dialog_provider, "choose_files", None)
+            if callable(fn):
+                paths = list(fn(initial_path=initial, extensions=extensions))
+            else:
+                single = dialog_provider.choose_file(initial_path=initial, extensions=extensions)
+                paths = [single] if single else []
+            return {"paths": paths}
 
         def save_file(self, payload: dict | None = None) -> dict:
             body = payload or {}

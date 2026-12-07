@@ -15,6 +15,7 @@ from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.assistant_store import Session, SessionStore, now
 from transoria.domain import Language
 from transoria.workflows.assistant import epub_ops
+from transoria.workflows.assistant.align import align_books, file_sha256, normalize_work_name
 from transoria.workflows.assistant.books import backup_copy, load_book, write_book_edits
 from transoria.workflows.assistant.tables import (
     RowChange,
@@ -62,6 +63,11 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
     for source in sources:
         source_id, kind, label = str(source["id"]), str(source.get("kind")), str(source.get("label", ""))
         path = Path(str(source["path"])) if source.get("path") else None
+        role = str(source.get("role") or ("glossary" if kind in TABLE_KINDS else "target"))
+        work = str(source.get("work") or normalize_work_name(label or str(source.get("task_id") or "")))
+        volume = str(source.get("volume") or "")
+        pair_with = str(source.get("pair_with") or "")
+        content_hash = str(source.get("content_hash") or "")
         try:
             if kind == "task":
                 task_id = str(source.get("task_id", ""))
@@ -75,24 +81,104 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
                     kind="task",
                     source_language=language(metadata.get("source_language")),
                     target_language=language(metadata.get("target_language")),
+                    role=role,
+                    work=work,
+                    volume=volume,
+                    pair_with=pair_with,
+                    bilingual=True,
                 )
-                books.append((info, [item for item in snapshot["items"] if isinstance(item, Mapping)]))
+                books.append((info, [dict(item) for item in snapshot["items"] if isinstance(item, Mapping)]))
             elif kind in {"epub", "txt"} and path is not None:
                 book = load_book(path)
+                actual_hash = file_sha256(path)
                 items = [{"segment_id": text.local_id, "src": text.src, "dst": text.dst} for text in book.segments]
-                books.append((BookInfo(source_id, label, kind, *default_languages, path=path), items))
+                books.append(
+                    (
+                        BookInfo(
+                            source_id,
+                            label,
+                            kind,
+                            *default_languages,
+                            path=path,
+                            role=role,
+                            work=work,
+                            volume=volume,
+                            pair_with=pair_with,
+                            content_hash=actual_hash or content_hash,
+                            bilingual=book.bilingual,
+                        ),
+                        items,
+                    )
+                )
             elif kind == "xlsx" and path is not None:
                 data = load_xlsx(path)
-                tables.append(TableInfo(source_id, label, kind, data, path=path))
+                tables.append(TableInfo(source_id, label, kind, data, path=path, role=role, work=work, content_hash=file_sha256(path)))
                 glossary.extend(data.glossary_records())
             elif kind == "glossary":
                 records = [item for item in settings.translation.translation_glossary if isinstance(item, Mapping)]
-                tables.append(TableInfo(source_id, label, kind, glossary_table(records)))
+                tables.append(TableInfo(source_id, label, kind, glossary_table(records), role="glossary", work=work))
                 glossary.extend(item for item in records if item.get("enabled", True) is not False)
             else:
                 errors.append(f"{label}: unsupported source")
         except (OSError, ValueError, KeyError, BridgeError, zipfile.BadZipFile) as exc:
             errors.append(f"{label}: {exc}")
+
+    # Align paired bilingual reference books onto their target books so target segments carry reliable src + ref ids.
+    by_id = {info.id: (idx, info, items) for idx, (info, items) in enumerate(books)}
+    for idx, (info, items) in enumerate(list(books)):
+        if info.role != "target" or info.bilingual:
+            continue
+        ref_tuple = by_id.get(info.pair_with) if info.pair_with else None
+        if ref_tuple is None:
+            ref_tuple = next(
+                (
+                    (r_idx, r_info, r_items)
+                    for r_idx, (r_info, r_items) in enumerate(books)
+                    if r_info.id != info.id
+                    and r_info.role == "bilingual_ref"
+                    and (r_info.pair_with == info.id or (r_info.work and r_info.work.casefold() == info.work.casefold() and r_info.volume == info.volume))
+                ),
+                None,
+            )
+        if ref_tuple is None:
+            continue
+        _r_idx, ref_info, ref_items = ref_tuple
+        alignment = align_books(items, ref_items)
+        aligned_items: list[dict[str, object]] = []
+        for item in items:
+            lid = str(item.get("segment_id", ""))
+            hit = alignment.mapping.get(lid)
+            if hit is not None and hit.reliable:
+                aligned_items.append(
+                    {
+                        **item,
+                        "src": hit.src or str(item.get("src", "")),
+                        "ref_segment_id": f"{ref_info.id}/{hit.ref_local_id}",
+                        "alignment_reliable": True,
+                    }
+                )
+            else:
+                aligned_items.append({**item, "ref_segment_id": "", "alignment_reliable": False})
+        books[idx] = (
+            BookInfo(
+                id=info.id,
+                label=info.label,
+                kind=info.kind,
+                source_language=info.source_language,
+                target_language=info.target_language,
+                path=info.path,
+                role=info.role,
+                work=info.work,
+                volume=info.volume,
+                pair_with=ref_info.id,
+                content_hash=info.content_hash,
+                bilingual=info.bilingual,
+                aligned_matched=alignment.matched,
+                aligned_unreliable=alignment.unreliable,
+            ),
+            aligned_items,
+        )
+
     return Workspace.build(books, tables, glossary), errors
 
 

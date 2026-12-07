@@ -1,14 +1,15 @@
 import { useState } from "react";
-import type { AssistantEvent, AssistantPoll, PlanStep } from "@/bridge";
-import { CheckIcon, ChevronDownIcon, UndoIcon } from "@/components/Icon";
+import type { AmbiguousWork, AssistantEvent, AssistantPoll, AssistantProposal, PlanStep, TextProposal } from "@/bridge";
+import { CheckIcon, ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
 import { format, useMessages } from "@/locales";
 import { compactNumber } from "./Dialogs";
 import { MiniMarkdown } from "./MiniMarkdown";
+import { InlineDiff, localId, type Resolve } from "./ProposalCard";
 import styles from "./AssistantPage.module.css";
 
 type StepEvent = Extract<AssistantEvent, { kind: "thinking" | "tool" }>;
 type TokensEvent = Extract<AssistantEvent, { kind: "tokens" }>;
-type ShownEvent = Exclude<AssistantEvent, StepEvent | TokensEvent | { kind: "proposals" }>;
+type ShownEvent = Exclude<AssistantEvent, StepEvent | TokensEvent | { kind: "proposals" | "uncertainties" }>;
 type Block =
   | { key: string; steps: StepEvent[] }
   | { key: string; event: ShownEvent }
@@ -32,6 +33,9 @@ export function buildBlocks(events: AssistantEvent[]): Block[] {
   for (const event of events) {
     if (event.kind === "proposals") {
       proposed += event.count;
+      continue;
+    }
+    if (event.kind === "uncertainties") {
       continue;
     }
     if (event.kind === "tokens") {
@@ -60,10 +64,15 @@ interface ChatProps {
   running: boolean;
   doing: AssistantPoll["doing"];
   canAnswer: boolean;
+  busy?: boolean;
+  inlineProposals?: AssistantProposal[];
+  onResolve?: Resolve;
+  onConfirmTargets?: (targetIds: string[]) => void;
+  onRetryFailed?: () => void;
   onAnswer: (text: string) => void;
   noteAdded: (text: string) => boolean;
   onAddNote: (text: string) => void;
-  onOpenProposals: () => void;
+  onOpenProposals: (tab?: "proposals" | "uncertainties") => void;
   onRewind: (seq: number) => void;
 }
 
@@ -72,6 +81,11 @@ export function Chat({
   running,
   doing,
   canAnswer,
+  busy = false,
+  inlineProposals = [],
+  onResolve,
+  onConfirmTargets,
+  onRetryFailed,
   onAnswer,
   noteAdded,
   onAddNote,
@@ -81,6 +95,8 @@ export function Chat({
   const m = useMessages().assistant;
   const blocks = buildBlocks(events);
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
+  const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending");
+  const showInline = !running && inlineTexts.length > 0 && inlineTexts.length <= 3 && !!onResolve;
 
   return (
     <div className={styles.thread}>
@@ -88,7 +104,7 @@ export function Chat({
         if ("steps" in block) return <Steps key={block.key} steps={block.steps} />;
         if ("review" in block) {
           return (
-            <button key={block.key} type="button" className={styles.reviewLink} onClick={onOpenProposals}>
+            <button key={block.key} type="button" className={styles.reviewLink} onClick={() => onOpenProposals("proposals")}>
               {format(m.reviewProposals, { n: block.review })}
             </button>
           );
@@ -103,21 +119,64 @@ export function Chat({
             onAnswer={onAnswer}
             noteAdded={noteAdded}
             onAddNote={onAddNote}
+            onOpenProposals={onOpenProposals}
+            onConfirmTargets={onConfirmTargets}
+            onRetryFailed={onRetryFailed}
             onRewind={onRewind}
           />
         );
       })}
+      {showInline && onResolve ? (
+        <div className={styles.inlineProposalList}>
+          {inlineTexts.map((item) => (
+            <div key={item.id} className={styles.inlineProposalCard}>
+              <div className={styles.inlineProposalHead}>
+                <span className={styles.inlineProposalMeta}>
+                  {localId(item.segment_id)}
+                  {item.source_label ? ` · ${item.source_label}` : ""}
+                </span>
+                <span className={styles.inlineProposalActions}>
+                  <button
+                    type="button"
+                    className={styles.inlineAction}
+                    aria-label={m.reject}
+                    title={m.reject}
+                    disabled={busy}
+                    onClick={() => onResolve("reject", [item.id])}
+                  >
+                    <CloseIcon size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.inlineActionPrimary}
+                    aria-label={m.accept}
+                    title={m.accept}
+                    disabled={busy}
+                    onClick={() => onResolve("accept", [item.id])}
+                  >
+                    <CheckIcon size={13} />
+                  </button>
+                </span>
+              </div>
+              <InlineDiff before={item.original_dst} after={item.suggested_dst} />
+              {item.reason ? <div className={styles.inlineProposalReason}>{item.reason}</div> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
       {running ? (
         <div className={styles.doing}>
           <span className={styles.pulse} aria-hidden="true" />
           <span className={styles.shimmer}>
-            {doing.what === "tool" && doing.tool
-              ? m.tools[doing.tool]
-              : doing.what === "loading"
-                ? m.loading
-                : doing.what === "compacting"
-                  ? m.compacting
-                  : m.thinking}
+            {doing.what === "job" && doing.label
+              ? doing.label
+              : doing.what === "tool" && doing.tool
+                ? m.tools[doing.tool]
+                : doing.what === "loading"
+                  ? m.loading
+                  : doing.what === "compacting"
+                    ? m.compacting
+                    : m.thinking}
           </span>
           {doing.total ? (
             <span className={styles.progress}>
@@ -137,6 +196,9 @@ function EventBlock({
   onAnswer,
   noteAdded,
   onAddNote,
+  onOpenProposals,
+  onConfirmTargets,
+  onRetryFailed,
   onRewind,
 }: {
   event: ShownEvent;
@@ -145,6 +207,9 @@ function EventBlock({
   onAnswer: (text: string) => void;
   noteAdded: (text: string) => boolean;
   onAddNote: (text: string) => void;
+  onOpenProposals: (tab?: "proposals" | "uncertainties") => void;
+  onConfirmTargets?: (targetIds: string[]) => void;
+  onRetryFailed?: () => void;
   onRewind: (seq: number) => void;
 }) {
   const m = useMessages().assistant;
@@ -222,7 +287,107 @@ function EventBlock({
           </button>
         </div>
       );
+    case "job_confirm":
+      return (
+        <JobConfirmCard works={event.ambiguous_works} disabled={!canRewind} onConfirm={onConfirmTargets} />
+      );
+    case "job_summary":
+      return (
+        <div className={styles.jobSummaryCard}>
+          <div className={styles.jobSummaryHead}>
+            <span>{m.jobSummaryTitle}</span>
+            <span className={styles.count}>
+              {format(m.jobUnits, { done: event.done, total: event.total })} · {format(m.jobRounds, { n: event.rounds })}
+            </span>
+          </div>
+          <div className={styles.jobSummaryMeta}>
+            {[
+              format(m.coverageScanned, { n: event.coverage.scanned_books.length }),
+              format(m.coverageRead, { n: event.coverage.read_total }),
+              format(m.coverageReviewed, { n: event.coverage.reviewed_total }),
+            ].join(" · ")}
+          </div>
+          {event.failed_ranges.length > 0 ? (
+            <div className={styles.eventError}>
+              {event.failed_ranges.map((item) => `${item.label}: ${item.error}`).join("\n")}
+            </div>
+          ) : null}
+          <div className={styles.options}>
+            <button type="button" className={styles.option} onClick={() => onOpenProposals("proposals")}>
+              {m.openReview} ({event.pending_proposals})
+            </button>
+            {event.open_uncertainties > 0 ? (
+              <button type="button" className={styles.option} onClick={() => onOpenProposals("uncertainties")}>
+                {m.uncertainties} ({event.open_uncertainties})
+              </button>
+            ) : null}
+            {event.failed > 0 && onRetryFailed ? (
+              <button type="button" className={styles.option} disabled={!canRewind} onClick={onRetryFailed}>
+                {m.jobRetryFailed}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      );
   }
+}
+
+function JobConfirmCard({
+  works,
+  disabled,
+  onConfirm,
+}: {
+  works: AmbiguousWork[];
+  disabled: boolean;
+  onConfirm?: (targetIds: string[]) => void;
+}) {
+  const m = useMessages().assistant;
+  const [picked, setPicked] = useState<Record<string, string>>(() =>
+    Object.fromEntries(works.map((work) => [`${work.work}|${work.volume}`, work.candidates[0]?.id ?? ""])),
+  );
+  return (
+    <div className={styles.jobSummaryCard}>
+      <div className={styles.jobSummaryHead}>
+        <span>{m.confirmTargetTitle}</span>
+      </div>
+      {works.map((work) => {
+        const key = `${work.work}|${work.volume}`;
+        return (
+          <div key={key} className={styles.confirmGroup}>
+            <div className={styles.confirmWork}>
+              {work.work}
+              {work.volume ? ` · ${work.volume}` : ""}
+            </div>
+            <div className={styles.options}>
+              {work.candidates.map((cand) => (
+                <button
+                  key={cand.id}
+                  type="button"
+                  className={`${styles.option} ${picked[key] === cand.id ? styles.optionActive : ""}`.trim()}
+                  disabled={disabled}
+                  onClick={() => setPicked((cur) => ({ ...cur, [key]: cand.id }))}
+                >
+                  {cand.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+      {onConfirm ? (
+        <div className={styles.options}>
+          <button
+            type="button"
+            className={styles.reviewLink}
+            disabled={disabled}
+            onClick={() => onConfirm(Object.values(picked).filter(Boolean))}
+          >
+            {m.confirmTarget}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function Tokens({ usage }: { usage: TokensEvent }) {

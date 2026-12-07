@@ -30,7 +30,7 @@ export function localId(segmentId: string): string {
   return segmentId.slice(segmentId.indexOf("/") + 1);
 }
 
-function InlineDiff({ before, after }: { before: string; after: string }) {
+export function InlineDiff({ before, after }: { before: string; after: string }) {
   const parts = splitDiff(before, after);
   const head = parts.before[0];
   const tail = parts.before[2];
@@ -167,6 +167,16 @@ export function ProposalCard({
         ) : (
           <span className={item.kind === "text" ? styles.segmentId : styles.cardTitle}>{title}</span>
         )}
+        {item.source_label ? (
+          <span className={styles.targetMeta} title={item.source_label}>
+            {item.source_label}
+          </span>
+        ) : null}
+        {item.kind === "text" && item.ref_segment_id ? (
+          <span className={styles.refMeta} title={item.ref_source_label || item.ref_segment_id}>
+            {m.refSegment} {localId(item.ref_segment_id)}
+          </span>
+        ) : null}
         {accepted ? <CheckIcon size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
         <span className={styles.cardActions}>
           {accepted ? (

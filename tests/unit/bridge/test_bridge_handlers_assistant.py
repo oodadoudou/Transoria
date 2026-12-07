@@ -173,7 +173,7 @@ def test_a_turn_over_a_task_proposes_and_accepting_writes_cache_and_output(tmp_p
     state = env.call("poll", {"session_id": session_id})
 
     assert [event["kind"] for event in state["events"]] == ["user", "tool", "proposals", "tool", "assistant", "tokens"]
-    assert state["sources"] == [{**TASK_SOURCE, "id": "1"}]
+    assert state["sources"] == [{**TASK_SOURCE, "id": "1", "work": "任务", "role": "target"}]
     assert state["usage"] == {"input_tokens": 250, "output_tokens": 25, "cached_input_tokens": 0}
     assert state["context_tokens"] == 50 and state["context_window"] == 200_000
     first_request = transport.captured[0]["payload"]

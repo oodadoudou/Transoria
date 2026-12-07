@@ -550,3 +550,86 @@
     resize: none;
   }
 }
+
+/* Review tabs, target/ref metadata, and uncertainties */
+
+.reviewTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.reviewTab {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.reviewTab:hover {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.reviewTabActive {
+  background: var(--hover-wash);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.targetMeta,
+.refMeta {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.refMeta {
+  font-family: var(--font-mono);
+}
+
+.uncertaintyQuestion {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.uncertaintyForm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.uncertaintyActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.termFields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.termInput {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 8px;
+  background: var(--field-bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}

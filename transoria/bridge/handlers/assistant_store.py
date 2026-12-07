@@ -14,12 +14,16 @@ from pathlib import Path
 
 from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
+from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
+from transoria.workflows.assistant.job import JobState
 from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
 
 SESSION_FILE = "session.json"
 META_FILE = "meta.json"
 PROPOSALS_FILE = "proposals.json"
 CHANGES_FILE = "changes.json"
+JOB_FILE = "job.json"
+UNCERTAINTIES_FILE = "uncertainties.json"
 BLOBS_DIRNAME = "blobs"
 MAX_REJECTED = 2000
 
@@ -126,17 +130,54 @@ class Session:
             backed_up=[str(item) for item in data.get("backed_up") or []],
         )
 
-    def add_sources(self, records: Sequence[Mapping[str, object]]) -> None:
-        """New records get an id; ones already present (same path or task) are skipped."""
+    def add_sources(self, records: Sequence[Mapping[str, object]]) -> int:
+        """New records get an id; duplicate path/task or identical file content hash are skipped."""
 
         known = {(item.get("kind"), item.get("path"), item.get("task_id")) for item in self.sources}
+        known_hashes = {
+            str(item.get("content_hash"))
+            for item in self.sources
+            if item.get("content_hash") and item.get("kind") in {"epub", "txt", "xlsx"}
+        }
+        skipped_dups = 0
         for record in records:
             key = (record.get("kind"), record.get("path"), record.get("task_id"))
-            if key in known:
+            digest = str(record.get("content_hash") or "")
+            if key in known or (digest and record.get("kind") in {"epub", "txt", "xlsx"} and digest in known_hashes):
+                skipped_dups += 1
                 continue
             known.add(key)
+            if digest and record.get("kind") in {"epub", "txt", "xlsx"}:
+                known_hashes.add(digest)
             self.sources.append({**record, "id": str(self.next_source)})
             self.next_source += 1
+        self.sources, _ambiguous = suggest_workspace_roles(self.sources)
+        return skipped_dups
+
+    def update_sources(self, raw_sources: Sequence[Mapping[str, object]]) -> int:
+        """Reconciles source removals, role/pairing edits on existing sources, and newly added sources."""
+
+        incoming_by_id = {str(item["id"]): item for item in raw_sources if item.get("id")}
+        kept: list[dict[str, object]] = []
+        for existing in self.sources:
+            sid = str(existing.get("id") or "")
+            if sid not in incoming_by_id:
+                continue
+            patch = incoming_by_id[sid]
+            updated = dict(existing)
+            for field_name in ("work", "volume", "pair_with", "label", "path", "content_hash", "folder"):
+                if field_name in patch and patch[field_name] is not None:
+                    updated[field_name] = patch[field_name]
+            if "role" in patch and str(patch["role"]) in VALID_ROLES:
+                if patch["role"] != existing.get("role"):
+                    updated["role"] = str(patch["role"])
+                    updated["role_confirmed"] = True
+            if "role_confirmed" in patch and isinstance(patch["role_confirmed"], bool):
+                updated["role_confirmed"] = patch["role_confirmed"]
+            kept.append(updated)
+        self.sources = kept
+        fresh = [dict(item) for item in raw_sources if not item.get("id")]
+        return self.add_sources(fresh)
 
     def source(self, source_id: str) -> dict[str, object]:
         for item in self.sources:
@@ -224,6 +265,40 @@ class SessionStore:
 
     def write_changes(self, session: Session, changes: Sequence[Mapping[str, object]]) -> None:
         _write_json(session.directory / CHANGES_FILE, {"changes": list(changes)})
+
+    def read_job(self, session: Session) -> JobState | None:
+        data = _read_json(session.directory / JOB_FILE)
+        if not data or not data.get("id"):
+            return None
+        job = JobState.from_dict(data)
+        if not session.running and job.recover_after_restart():
+            self.write_job(session, job)
+        return job
+
+    def write_job(self, session: Session, job: JobState | None) -> None:
+        path = session.directory / JOB_FILE
+        if job is None:
+            if path.exists():
+                path.unlink()
+            return
+        _write_json(path, job.to_dict())
+
+    def read_uncertainties(self, session: Session) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        data = _read_json(session.directory / UNCERTAINTIES_FILE)
+        items = [dict(item) for item in data.get("items") or [] if isinstance(item, Mapping)]
+        decisions = [dict(item) for item in data.get("term_decisions") or [] if isinstance(item, Mapping)]
+        return items, decisions
+
+    def write_uncertainties(
+        self,
+        session: Session,
+        items: Sequence[Mapping[str, object]],
+        term_decisions: Sequence[Mapping[str, object]],
+    ) -> None:
+        _write_json(
+            session.directory / UNCERTAINTIES_FILE,
+            {"items": list(items), "term_decisions": list(term_decisions)},
+        )
 
     def blob(self, session: Session, name: str) -> Path:
         return session.directory / BLOBS_DIRNAME / name

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import {
   assistantBridge,
   settingsBridge,
   type AssistantProposal,
   type AssistantResolveResult,
+  type AssistantUncertainty,
   type TextProposal,
 } from "@/bridge";
 import { PlusIcon, UserIcon } from "@/components/Icon";
@@ -60,6 +61,9 @@ export function AssistantPage() {
   const [fallback, setFallback] = useState("");
   const instructions = settings?.instructions || fallback;
   const [proposals, setProposals] = useState<AssistantProposal[]>([]);
+  const [uncertainties, setUncertainties] = useState<AssistantUncertainty[]>([]);
+  const [reviewTab, setReviewTab] = useState<"proposals" | "uncertainties">("proposals");
+  const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -81,7 +85,18 @@ export function AssistantPage() {
     }
   }, []);
 
-  const session = useAssistantSession(loadProposals);
+  const loadUncertainties = useCallback(async () => {
+    const id = sessionRef.current;
+    if (!id) return;
+    try {
+      const result = await assistantBridge.uncertainties(id);
+      if (sessionRef.current === id) setUncertainties(result.uncertainties);
+    } catch (err) {
+      setNotice(errorText(err));
+    }
+  }, []);
+
+  const session = useAssistantSession(loadProposals, loadUncertainties);
   sessionRef.current = session.sessionId;
 
   useEffect(() => {
@@ -93,10 +108,12 @@ export function AssistantPage() {
 
   useEffect(() => {
     setProposals([]);
+    setUncertainties([]);
     setNotice(null);
     setDialog(null);
     void loadProposals();
-  }, [session.sessionId, loadProposals]);
+    void loadUncertainties();
+  }, [session.sessionId, loadProposals, loadUncertainties]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -180,14 +197,86 @@ export function AssistantPage() {
     return session.send(text.trim());
   };
 
+  const resolveUncertainty = async (
+    uid: string,
+    action: "keep" | "edit" | "decide_term",
+    extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string },
+  ) => {
+    const id = session.sessionId;
+    if (!id) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const result = await assistantBridge.resolveUncertainty(id, uid, action, extra);
+      setUncertainties(result.uncertainties);
+      if (result.warnings.length > 0) setNotice(result.warnings.join("\n"));
+      await session.catchUp();
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openReview = (tab: "proposals" | "uncertainties" = "proposals") => {
+    setReviewTab(tab);
+    setDialog("proposals");
+  };
+
+  const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    if (session.running) return;
+    const files = [...event.dataTransfer.files];
+    const paths = files
+      .map((file) => (file as File & { path?: string }).path)
+      .filter((path): path is string => typeof path === "string" && path.length > 0);
+    if (paths.length === 0) return;
+    try {
+      const result = await assistantBridge.resolveSources({ paths });
+      if (result.errors.length > 0) setNotice(result.errors.join("\n"));
+      if (result.sources.length > 0) {
+        await session.changeSources([...session.sources, ...result.sources]);
+      }
+    } catch (err) {
+      setNotice(errorText(err));
+    }
+  };
+
   const hasNote = (text: string) => instructions.split("\n").some((line) => line.trim() === text.trim());
   const pendingCount = proposals.filter((item) => item.status === "pending").length;
+  const openUncertainties = Math.max(
+    session.uncertaintyCount,
+    uncertainties.filter((item) => item.status === "open").length,
+  );
+  const reviewTotal = pendingCount + openUncertainties;
   const share = session.context.window ? Math.min(1, session.context.tokens / session.context.window) : 0;
   const title = session.sessions.find((item) => item.session_id === session.sessionId)?.title ?? m.newSession;
   const error = session.error ?? notice;
+  const job = session.job;
+  const jobStatusLabel = job
+    ? {
+        running: m.jobRunning,
+        paused: m.jobPaused,
+        completed: m.jobCompleted,
+        partial: m.jobPartial,
+        pending_confirm: m.jobPendingConfirm,
+        cancelled: m.jobCancelled,
+      }[job.status]
+    : "";
 
   return (
-    <div className={styles.page}>
+    <div
+      className={`${styles.page} ${dragging ? styles.pageDragging : ""}`.trim()}
+      onDragOver={(event) => {
+        event.preventDefault();
+        if (!session.running) setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(event) => void handleDrop(event)}
+    >
       <section className={styles.chat}>
         <header className={styles.header}>
           <h2 className={styles.title} title={title}>
@@ -199,8 +288,8 @@ export function AssistantPage() {
                 <button
                   type="button"
                   className={styles.headerButton}
-                  title={`${m.context} ${compactNumber(session.context.tokens)} / ${compactNumber(session.context.window)}`}
-                  aria-label={m.context}
+                  title={`${m.contextWindow} ${compactNumber(session.context.tokens)} / ${compactNumber(session.context.window)}`}
+                  aria-label={m.contextWindow}
                   onClick={() => setDialog("context")}
                 >
                   <ContextRing share={share} />
@@ -213,12 +302,12 @@ export function AssistantPage() {
             ) : null}
             <button
               type="button"
-              className={`${styles.headerButton} ${pendingCount > 0 ? styles.headerButtonActive : ""}`.trim()}
+              className={`${styles.headerButton} ${reviewTotal > 0 ? styles.headerButtonActive : ""}`.trim()}
               disabled={!session.sessionId}
-              onClick={() => setDialog("proposals")}
+              onClick={() => openReview(pendingCount > 0 ? "proposals" : openUncertainties > 0 ? "uncertainties" : "proposals")}
             >
               {m.proposals}
-              {pendingCount > 0 ? <span className={styles.badge}>{pendingCount}</span> : null}
+              {reviewTotal > 0 ? <span className={styles.badge}>{reviewTotal}</span> : null}
             </button>
             <span className={styles.headerDivider} aria-hidden="true" />
             <button
@@ -252,20 +341,69 @@ export function AssistantPage() {
         </header>
         <Sources
           sources={session.sources}
+          ambiguousWorks={session.ambiguousWorks}
           disabled={session.running}
           onChange={(next) => void session.changeSources(next)}
+          onRelocate={(sourceId, path) => void session.relocateSource(sourceId, path)}
           onError={setNotice}
         />
+        {job ? (
+          <div className={styles.jobStrip}>
+            <div className={styles.jobStripMain}>
+              <span className={styles.jobStatus}>{jobStatusLabel}</span>
+              <span className={styles.jobProgress}>
+                {format(m.jobUnits, { done: job.counts.done, total: job.counts.total })}
+              </span>
+              {job.current_unit ? (
+                <span className={styles.jobCurrent}>
+                  {job.current_unit.work} · {job.current_unit.chapter}
+                </span>
+              ) : null}
+              <span className={styles.jobCoverage}>
+                {format(m.coverageScanned, { n: job.coverage.scanned_books.length })} ·{" "}
+                {format(m.coverageRead, { n: job.coverage.read_total })} ·{" "}
+                {format(m.coverageReviewed, { n: job.coverage.reviewed_total })}
+              </span>
+            </div>
+            <span className={styles.jobStripActions}>
+              {session.running ? (
+                <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("pause")}>
+                  {m.jobPause}
+                </button>
+              ) : null}
+              {!session.running && job.status === "paused" && job.counts.pending > 0 ? (
+                <button type="button" className={styles.jobBtnPrimary} onClick={() => void session.runJobAction("resume")}>
+                  {m.jobResume}
+                </button>
+              ) : null}
+              {!session.running && job.counts.failed > 0 ? (
+                <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("retry_failed")}>
+                  {m.jobRetryFailed}
+                </button>
+              ) : null}
+              {!session.running && reviewTotal > 0 ? (
+                <button type="button" className={styles.jobBtn} onClick={() => openReview("proposals")}>
+                  {m.openReview}
+                </button>
+              ) : null}
+            </span>
+          </div>
+        ) : null}
         <div className={styles.scroll} ref={scrollRef}>
           <Chat
             events={session.events}
             running={session.running}
             doing={session.doing}
             canAnswer={!!model}
+            busy={busy}
+            inlineProposals={proposals}
+            onResolve={resolve}
+            onConfirmTargets={(targetIds) => void session.runJobAction("confirm_targets", { target_ids: targetIds })}
+            onRetryFailed={() => void session.runJobAction("retry_failed")}
             onAnswer={(text) => void send(text)}
             noteAdded={hasNote}
             onAddNote={(text) => saveAssistant("instructions", `${instructions.trimEnd()}\n${text}`.trim())}
-            onOpenProposals={() => setDialog("proposals")}
+            onOpenProposals={openReview}
             onRewind={rewind}
           />
         </div>
@@ -292,8 +430,11 @@ export function AssistantPage() {
       {dialog === "proposals" ? (
         <Proposals
           proposals={proposals}
+          uncertainties={uncertainties}
+          initialTab={reviewTab}
           busy={busy}
           onResolve={resolve}
+          onResolveUncertainty={(uid, action, extra) => void resolveUncertainty(uid, action, extra)}
           onLocate={locatable ? locate : undefined}
           onClose={() => setDialog(null)}
         />

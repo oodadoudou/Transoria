@@ -9,10 +9,17 @@ interface NativeApi {
   choose_directory?: (payload?: {
     initial_path?: string;
   }) => Promise<DialogPathResult> | DialogPathResult;
+  choose_directories?: (payload?: {
+    initial_path?: string;
+  }) => Promise<{ paths: string[] }> | { paths: string[] };
   choose_file?: (payload?: {
     initial_path?: string;
     extensions?: string[];
   }) => Promise<DialogPathResult> | DialogPathResult;
+  choose_files?: (payload?: {
+    initial_path?: string;
+    extensions?: string[];
+  }) => Promise<{ paths: string[] }> | { paths: string[] };
   save_file?: (payload?: {
     default_filename?: string;
     extensions?: string[];
@@ -85,6 +92,15 @@ export const nativeDialogs = {
     return handler({ initial_path: initialPath });
   },
 
+  async chooseDirectories(initialPath?: string): Promise<{ paths: string[] }> {
+    const multi = nativeApi().choose_directories;
+    if (multi) {
+      return multi({ initial_path: initialPath });
+    }
+    const single = await this.chooseDirectory(initialPath);
+    return { paths: single.path ? [single.path] : [] };
+  },
+
   async chooseFile(
     initialPath: string | undefined,
     extensions: string[],
@@ -94,6 +110,18 @@ export const nativeDialogs = {
       throw missing("choose_file");
     }
     return handler({ initial_path: initialPath, extensions });
+  },
+
+  async chooseFiles(
+    initialPath: string | undefined,
+    extensions: string[],
+  ): Promise<{ paths: string[] }> {
+    const multi = nativeApi().choose_files;
+    if (multi) {
+      return multi({ initial_path: initialPath, extensions });
+    }
+    const single = await this.chooseFile(initialPath, extensions);
+    return { paths: single.path ? [single.path] : [] };
   },
 
   async chooseGlossaryFile(

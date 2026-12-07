@@ -20,10 +20,17 @@ class Segment:
     src: str
     dst: str
     tags: tuple[str, ...] = ()
+    ref_segment_id: str = ""
+    alignment_reliable: bool = True
 
     @property
     def book(self) -> str:
         return self.segment_id.split("/", 1)[0]
+
+    @property
+    def chapter(self) -> str:
+        local = self.segment_id.split("/", 1)[1] if "/" in self.segment_id else self.segment_id
+        return local.split(":", 1)[0] if ":" in local else "0"
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,23 @@ class BookInfo:
     source_language: Language | None
     target_language: Language | None
     path: Path | None = None
+    role: str = "target"
+    work: str = ""
+    volume: str = ""
+    pair_with: str = ""
+    content_hash: str = ""
+    bilingual: bool = False
+    aligned_matched: int = 0
+    aligned_unreliable: int = 0
+
+
+@dataclass(frozen=True)
+class ChapterSpan:
+    book: str
+    chapter: str
+    start_id: str
+    end_id: str
+    count: int
 
 
 @dataclass(frozen=True)
@@ -43,6 +67,9 @@ class TableInfo:
     kind: str
     data: TableData
     path: Path | None = None
+    role: str = "glossary"
+    work: str = ""
+    content_hash: str = ""
 
 
 @dataclass(frozen=True)
@@ -69,6 +96,8 @@ class Workspace:
                 src=str(item.get("src", "")),
                 dst=str(item.get("dst", "")),
                 tags=tuple(str(tag) for tag in item.get("tags") or ()),
+                ref_segment_id=str(item.get("ref_segment_id", "")),
+                alignment_reliable=bool(item.get("alignment_reliable", True)),
             )
             for info, items in books
             for item in items
@@ -104,5 +133,40 @@ class Workspace:
             raise ValueError(f"unknown book {book!r}; books: {', '.join(self.books) or 'none'}")
         return [segment for segment in self.segments if segment.book == book]
 
+    def book_chapters(self, book: str) -> list[ChapterSpan]:
+        segs = self.book_segments(book)
+        spans: list[ChapterSpan] = []
+        current: list[Segment] = []
+        current_chap = ""
+        for seg in segs:
+            if current and seg.chapter != current_chap:
+                spans.append(
+                    ChapterSpan(
+                        book=book,
+                        chapter=current_chap,
+                        start_id=current[0].segment_id,
+                        end_id=current[-1].segment_id,
+                        count=len(current),
+                    )
+                )
+                current = []
+            current_chap = seg.chapter
+            current.append(seg)
+        if current:
+            spans.append(
+                ChapterSpan(
+                    book=book,
+                    chapter=current_chap,
+                    start_id=current[0].segment_id,
+                    end_id=current[-1].segment_id,
+                    count=len(current),
+                )
+            )
+        return spans
 
-__all__ = ["BookInfo", "Segment", "TableInfo", "Workspace"]
+    def target_books(self) -> list[BookInfo]:
+        explicit = [info for info in self.books.values() if info.role == "target"]
+        return explicit if explicit else list(self.books.values())
+
+
+__all__ = ["BookInfo", "ChapterSpan", "Segment", "TableInfo", "Workspace"]

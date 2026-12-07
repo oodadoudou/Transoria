@@ -60,6 +60,15 @@ class OpProposal:
     reason: str
 
 
+@dataclass(frozen=True)
+class UncertaintyProposal:
+    segment_id: str
+    question: str
+    reason: str
+    missing_evidence: str = ""
+    candidates: tuple[str, ...] = ()
+
+
 Proposal = ReviewSuggestion | RowProposal | OpProposal
 
 
@@ -70,6 +79,9 @@ class ToolOutcome:
     ok: bool = True
     proposals: tuple[Proposal, ...] = ()
     rejections: tuple[ReviewRejection, ...] = ()
+    uncertainties: tuple[UncertaintyProposal, ...] = ()
+    read_ids: tuple[str, ...] = ()
+    scanned_books: tuple[str, ...] = ()
 
 
 def _object(properties: Mapping[str, object], required: Sequence[str] = ()) -> dict[str, object]:
@@ -112,7 +124,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         name="read",
         description=(
             "Read full original and translation of segments, with neighbours from the same chapter. "
-            "Give segment_id with before/after, or a list of segment_ids."
+            "Give segment_id with before/after, a list of segment_ids, or a range (start_id and end_id)."
         ),
         parameters=_object(
             {
@@ -120,6 +132,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "before": {**_INT, "description": f"Neighbours before, at most {MAX_READ_AROUND}. Default 3."},
                 "after": {**_INT, "description": f"Neighbours after, at most {MAX_READ_AROUND}. Default 3."},
                 "segment_ids": {"type": "array", "items": _STR},
+                "start_id": _STR,
+                "end_id": _STR,
             }
         ),
     ),
@@ -308,6 +322,23 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         ),
         parameters=_object({"text": _STR}, ["text"]),
     ),
+    ToolSpec(
+        name="record_uncertainty",
+        description=(
+            "Record an uncertain item when evidence is insufficient or alignment is unreliable, "
+            "so the translator can decide later without pausing the remaining chapters."
+        ),
+        parameters=_object(
+            {
+                "segment_id": _STR,
+                "question": _STR,
+                "reason": _STR,
+                "missing_evidence": _STR,
+                "candidates": {"type": "array", "items": _STR, "maxItems": MAX_OPTIONS},
+            },
+            ["segment_id", "question", "reason"],
+        ),
+    ),
 )
 
 
@@ -409,6 +440,17 @@ def _unknown_id(workspace: Workspace, segment_id: str) -> str:
     return f"unknown segment id {segment_id!r}; ids are <book id>/<chapter>:<index>, book ids: {', '.join(workspace.books) or 'none'}"
 
 
+def _paired_target(workspace: Workspace, book_id: str) -> str:
+    """Returns the target book id when ``book_id`` is a read-only reference paired with a target book."""
+
+    info = workspace.books.get(book_id)
+    if info is None or info.role not in {"bilingual_ref", "source_ref"}:
+        return ""
+    if info.pair_with and info.pair_with in workspace.books and workspace.books[info.pair_with].role == "target":
+        return info.pair_with
+    return next((other.id for other in workspace.books.values() if other.role == "target" and other.pair_with == book_id), "")
+
+
 def _overview(workspace: Workspace, _arguments: Mapping[str, object]) -> ToolOutcome:
     sizes = Counter(segment.book for segment in workspace.segments)
     with_source = {segment.book for segment in workspace.segments if segment.src}
@@ -417,10 +459,23 @@ def _overview(workspace: Workspace, _arguments: Mapping[str, object]) -> ToolOut
         languages = "→".join(language.value for language in (info.source_language, info.target_language) if language)
         ids = [segment.segment_id for segment in workspace.segments if segment.book == info.id]
         span = f", ids {ids[0]} to {ids[-1]}" if ids else ""
+        role_note = f", role={info.role}" if info.role else ""
+        work_note = f", work={info.work}" + (f" ({info.volume})" if info.volume else "") if info.work else ""
+        pair_note = f", paired_with=book {info.pair_with}" if info.pair_with else ""
+        align_note = (
+            f", aligned={info.aligned_matched}/{info.aligned_matched + info.aligned_unreliable}"
+            + (f" ({info.aligned_unreliable} unreliable)" if info.aligned_unreliable else "")
+            if info.aligned_matched or info.aligned_unreliable
+            else ""
+        )
         lines.append(
             f"  book id {info.id} [{info.kind}] {info.label}: {sizes[info.id]} segments{span}, "
             f"{'with original' if info.id in with_source else 'translation only'}"
             + (f", {languages}" if languages else "")
+            + role_note
+            + work_note
+            + pair_note
+            + align_note
         )
     lines.append("tables:" if workspace.tables else "tables: none")
     for table in workspace.tables.values():
@@ -447,9 +502,11 @@ def _search(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcom
     else:
         def matches(text: str) -> bool:
             return query in text
+    book_arg = str(arguments.get("book") or "")
+    scope = workspace.book_segments(book_arg)
     hits = [
         segment
-        for segment in workspace.book_segments(str(arguments.get("book") or ""))
+        for segment in scope
         if (field_name in {"src", "both"} and matches(segment.src))
         or (field_name in {"dst", "both"} and matches(segment.dst))
     ]
@@ -457,7 +514,8 @@ def _search(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcom
     limit = _int(arguments, "limit", 20, low=1, high=MAX_LIST)
     page = hits[offset : offset + limit]
     tail = f"total {len(hits)}, showing {offset + 1 if page else 0}-{offset + len(page)}"
-    return ToolOutcome(text=_bounded([_line(segment) for segment in page], tail), summary=f"{len(hits)}")
+    scanned = (book_arg,) if book_arg else tuple(workspace.books.keys())
+    return ToolOutcome(text=_bounded([_line(segment) for segment in page], tail), summary=f"{len(hits)}", scanned_books=scanned)
 
 
 def _known_ids(workspace: Workspace, raw_ids: list[object]) -> list[int]:
@@ -469,8 +527,17 @@ def _known_ids(workspace: Workspace, raw_ids: list[object]) -> list[int]:
 
 def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     raw_ids = arguments.get("segment_ids")
+    start_id = str(arguments.get("start_id") or "")
+    end_id = str(arguments.get("end_id") or "")
     if isinstance(raw_ids, list) and raw_ids:
         picked = _known_ids(workspace, raw_ids[:MAX_LIST])
+    elif start_id:
+        end_target = end_id or start_id
+        for sid in (start_id, end_target):
+            if sid not in workspace.position:
+                raise ValueError(_unknown_id(workspace, sid))
+        lo, hi = sorted((workspace.position[start_id], workspace.position[end_target]))
+        picked = list(range(lo, min(hi + 1, lo + MAX_LIST)))
     else:
         segment_id = str(arguments.get("segment_id", ""))
         center = workspace.position.get(segment_id)
@@ -486,14 +553,19 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
             and _chapter_of(workspace.segments[position].segment_id) == chapter
         ]
     lines = []
+    read_ids: list[str] = []
     for position in picked:
         segment = workspace.segments[position]
+        read_ids.append(segment.segment_id)
+        ref_note = f" ref={segment.ref_segment_id}" if segment.ref_segment_id else ""
+        unreliable_note = " [alignment unreliable]" if not segment.alignment_reliable else ""
+        header = f"[{segment.segment_id}{ref_note}{unreliable_note}]"
         lines.append(
-            f"[{segment.segment_id}]\nsrc: {segment.src}\ndst: {segment.dst}"
+            f"{header}\nsrc: {segment.src}\ndst: {segment.dst}"
             if segment.src
-            else f"[{segment.segment_id}]\n{segment.dst}"
+            else f"{header}\n{segment.dst}"
         )
-    return ToolOutcome(text=_bounded(lines), summary=f"{len(picked)}")
+    return ToolOutcome(text=_bounded(lines), summary=f"{len(picked)}", read_ids=tuple(read_ids))
 
 
 def _list_flags(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
@@ -593,6 +665,10 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         if segment is None:
             lines.append(f"{segment_id}: unknown segment id")
             continue
+        target_book = _paired_target(workspace, segment.book)
+        if target_book:
+            lines.append(f"{segment_id}: book {segment.book} is reference-only; propose edits on target book {target_book} instead")
+            continue
         text, issue, reasons = drafts.get(segment_id, (segment.dst, str(raw.get("issue") or "other"), []))
         try:
             text = apply_fragment(text, str(raw.get("old", "")), str(raw.get("new", "")))
@@ -649,7 +725,15 @@ def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> Tool
     if isinstance(raw_ids, list) and raw_ids:
         scope = [workspace.segments[position] for position in _known_ids(workspace, raw_ids)]
     else:
-        scope = workspace.book_segments(str(arguments.get("book") or ""))
+        book_arg = str(arguments.get("book") or "")
+        if book_arg:
+            target_book = _paired_target(workspace, book_arg)
+            if target_book:
+                raise ValueError(f"book {book_arg} is reference-only; target book is {target_book}")
+            scope = workspace.book_segments(book_arg)
+        else:
+            editable = {info.id for info in workspace.target_books()}
+            scope = [seg for seg in workspace.segments if seg.book in editable]
     src_contains = str(arguments.get("src_contains") or "")
     if src_contains:
         scope = [segment for segment in scope if src_contains in segment.src]
@@ -773,14 +857,17 @@ def _glossary_check(workspace: Workspace, arguments: Mapping[str, object]) -> To
     if workspace.glossary is None or not workspace.glossary_records:
         return ToolOutcome(text="the glossary is empty; add a glossary table or a translation task", summary="0")
     segments_by_term: dict[tuple[str, str, str], list[Segment]] = {}
-    for segment in workspace.book_segments(str(arguments.get("book") or "")):
+    book_arg = str(arguments.get("book") or "")
+    for segment in workspace.book_segments(book_arg):
         for entry in workspace.glossary.match(segment.src) if segment.src else ():
             if entry.dst:
                 segments_by_term.setdefault((entry.src, entry.dst, entry.info), []).append(segment)
+    scanned = (book_arg,) if book_arg else tuple(workspace.books.keys())
     if not segments_by_term:
         return ToolOutcome(
             text="no glossary term occurs in the original text; books without the original need search on the translation",
             summary="0",
+            scanned_books=scanned,
         )
     report = [(key, _term_gaps(segments, key[0], key[1])) for key, segments in segments_by_term.items()]
     ranked = sorted(
@@ -795,7 +882,7 @@ def _glossary_check(workspace: Workspace, arguments: Mapping[str, object]) -> To
         for (src, dst, info), gaps in ranked[:limit]
     ]
     tail = f"terms found in the books: {len(report)}, with gaps: {len(ranked)}"
-    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(report)}")
+    return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(report)}", scanned_books=scanned)
 
 
 def batch_positions(workspace: Workspace, arguments: Mapping[str, object]) -> list[int]:
@@ -930,6 +1017,32 @@ def _epub_fix(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutc
     return ToolOutcome(text=f"proposed: {text}", summary=str(count), proposals=(proposal,))
 
 
+def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    segment_id = str(arguments.get("segment_id", ""))
+    segment = workspace.get(segment_id)
+    if segment is None:
+        raise ValueError(_unknown_id(workspace, segment_id))
+    question = str(arguments.get("question", "")).strip()
+    reason = str(arguments.get("reason", "")).strip()
+    if not question or not reason:
+        raise ValueError("question and reason are required")
+    missing = str(arguments.get("missing_evidence", "")).strip()
+    raw_cands = arguments.get("candidates")
+    cands = tuple(str(item).strip() for item in raw_cands if str(item).strip())[:MAX_OPTIONS] if isinstance(raw_cands, list) else ()
+    item = UncertaintyProposal(
+        segment_id=segment.segment_id,
+        question=question,
+        reason=reason,
+        missing_evidence=missing,
+        candidates=cands,
+    )
+    return ToolOutcome(
+        text=f"recorded uncertainty for {segment.segment_id}: {question}",
+        summary=question[:50],
+        uncertainties=(item,),
+    )
+
+
 _HANDLERS = {
     "overview": _overview,
     "search": _search,
@@ -944,6 +1057,7 @@ _HANDLERS = {
     "table_edit": _table_edit,
     "epub_check": _epub_check,
     "epub_fix": _epub_fix,
+    "record_uncertainty": _record_uncertainty,
 }
 
 
@@ -968,6 +1082,7 @@ __all__ = [
     "Proposal",
     "RowProposal",
     "ToolOutcome",
+    "UncertaintyProposal",
     "batch_positions",
     "describe_arguments",
     "near_variants",

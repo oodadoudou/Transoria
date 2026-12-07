@@ -28,9 +28,22 @@ from transoria.llm.config import ModelConfig, effective_concurrency_limit
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW, known_context_window
 from transoria.llm.tools import ChatMessage
 from transoria.prompts import PromptKind, PromptPreset
+from transoria.workflows.assistant.align import (
+    VALID_ROLES,
+    file_sha256,
+    inspect_file_source,
+    suggest_workspace_roles,
+)
 from transoria.workflows.assistant.books import BOOK_SUFFIXES, find_books
+from transoria.workflows.assistant.job import (
+    JobState,
+    build_job,
+    run_job,
+    should_create_job,
+)
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_system_prompt
 from transoria.workflows.assistant.session import (
+    MAX_STEPS_PER_TURN,
     SUMMARY_LEAD,
     Reviewer,
     TurnContext,
@@ -39,7 +52,7 @@ from transoria.workflows.assistant.session import (
     run_turn,
     summary_history,
 )
-from transoria.workflows.assistant.tools import OpProposal, Proposal, RowProposal
+from transoria.workflows.assistant.tools import OpProposal, Proposal, RowProposal, UncertaintyProposal
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, build_review_system_prompt
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions
@@ -66,15 +79,16 @@ def _short(value: object) -> str:
 
 
 def _file_source(path: Path, folder: str = "") -> dict[str, object]:
-    kind = path.suffix.lower().lstrip(".")
-    return {"kind": kind, "path": str(path), "label": path.name, **({"folder": folder} if folder else {})}
+    return inspect_file_source(path, folder=folder)
 
 
 def resolve_paths(paths: Sequence[str]) -> tuple[list[dict[str, object]], list[str]]:
-    """Files and folders the user picked, as source records; folders expand to the books and tables inside."""
+    """Files and folders the user picked, as source records; folders expand recursively and deduplicate by content hash."""
 
     records: list[dict[str, object]] = []
     errors: list[str] = []
+    seen_paths: set[str] = set()
+    seen_hashes: set[str] = set()
     for raw in paths:
         path = Path(raw).expanduser()
         if path.is_dir():
@@ -86,11 +100,34 @@ def resolve_paths(paths: Sequence[str]) -> tuple[list[dict[str, object]], list[s
             ]
             if not found:
                 errors.append(f"{path.name}: no EPUB, TXT or XLSX files")
-            records.extend(_file_source(item, str(path)) for item in found)
+                continue
+            for item in found:
+                resolved_key = str(item.resolve(strict=False))
+                if resolved_key in seen_paths:
+                    continue
+                seen_paths.add(resolved_key)
+                rec = _file_source(item, str(path))
+                digest = str(rec.get("content_hash") or "")
+                if digest and digest in seen_hashes:
+                    continue
+                if digest:
+                    seen_hashes.add(digest)
+                records.append(rec)
         elif path.is_file() and path.suffix.lower() in (*BOOK_SUFFIXES, *TABLE_SUFFIXES):
-            records.append(_file_source(path))
+            resolved_key = str(path.resolve(strict=False))
+            if resolved_key in seen_paths:
+                continue
+            seen_paths.add(resolved_key)
+            rec = _file_source(path)
+            digest = str(rec.get("content_hash") or "")
+            if digest and digest in seen_hashes:
+                continue
+            if digest:
+                seen_hashes.add(digest)
+            records.append(rec)
         else:
             errors.append(f"{path.name or raw}: not an EPUB, TXT or XLSX file")
+    records, _ambiguous = suggest_workspace_roles(records)
     return records, errors
 
 
@@ -100,11 +137,18 @@ def _proposal_entry(proposal: Proposal, workspace: Workspace) -> dict[str, objec
         segment = workspace.get(proposal.segment_id)
         book = proposal.segment_id.split("/", 1)[0]
         info = workspace.books.get(book)
+        ref_book_id = segment.ref_segment_id.split("/", 1)[0] if segment and "/" in segment.ref_segment_id else ""
+        ref_info = workspace.books.get(ref_book_id) if ref_book_id else None
         return {
             **base,
             "kind": "text",
             "source": book,
             "source_label": info.label if info else "",
+            "work": info.work if info else "",
+            "target_hash": info.content_hash if info else "",
+            "target_segment_id": proposal.segment_id,
+            "ref_segment_id": segment.ref_segment_id if segment else "",
+            "ref_source_label": ref_info.label if ref_info else "",
             "src": segment.src if segment else "",
             **proposal.to_dict(),
         }
@@ -115,6 +159,8 @@ def _proposal_entry(proposal: Proposal, workspace: Workspace) -> dict[str, objec
             "kind": "row",
             "source": proposal.table,
             "source_label": table.label if table else "",
+            "work": table.work if table else "",
+            "target_hash": table.content_hash if table else "",
             "headers": list(table.data.headers) if table else [],
             "before": list(proposal.before) if proposal.before is not None else None,
             "after": list(proposal.after) if proposal.after is not None else None,
@@ -128,6 +174,8 @@ def _proposal_entry(proposal: Proposal, workspace: Workspace) -> dict[str, objec
         "kind": "op",
         "source": proposal.book,
         "source_label": info.label if info else "",
+        "work": info.work if info else "",
+        "target_hash": info.content_hash if info else "",
         "operation": proposal.operation,
         "options": dict(proposal.options),
         "count": proposal.count,
@@ -258,6 +306,46 @@ def build_assistant_handlers(
         emit(session, "proposals", {"count": len(proposals) - len(skipped)})
         return skipped
 
+    def save_uncertainties(
+        session: Session, workspace: Workspace, uncertainties: Sequence[UncertaintyProposal]
+    ) -> int:
+        added = 0
+        with session.store_lock:
+            items, decisions = store.read_uncertainties(session)
+            existing_keys = {(str(item.get("segment_id", "")), str(item.get("question", ""))) for item in items}
+            for item in uncertainties:
+                key = (item.segment_id, item.question)
+                if key in existing_keys:
+                    continue
+                existing_keys.add(key)
+                segment = workspace.get(item.segment_id)
+                book = item.segment_id.split("/", 1)[0]
+                info = workspace.books.get(book)
+                items.append(
+                    {
+                        "id": uuid.uuid4().hex[:12],
+                        "status": "open",
+                        "at": now(),
+                        "source": book,
+                        "source_label": info.label if info else "",
+                        "work": info.work if info else "",
+                        "segment_id": item.segment_id,
+                        "ref_segment_id": segment.ref_segment_id if segment else "",
+                        "src": segment.src if segment else "",
+                        "dst": segment.dst if segment else "",
+                        "question": item.question,
+                        "reason": item.reason,
+                        "missing_evidence": item.missing_evidence,
+                        "candidates": list(item.candidates),
+                    }
+                )
+                added += 1
+            if added:
+                store.write_uncertainties(session, items, decisions)
+        if added:
+            emit(session, "uncertainties", {"count": added})
+        return added
+
     def reviewer(workspace: Workspace, review: tuple[ModelConfig, PromptPreset] | None, client) -> Reviewer | None:
         if review is None or client is None:
             return None
@@ -385,7 +473,16 @@ def build_assistant_handlers(
         finally:
             loop.close()
 
-    def turn(session: Session, text: str) -> None:
+    def _pending_counts(session: Session) -> tuple[int, int]:
+        with session.store_lock:
+            prop_items, _ = store.read_proposals(session)
+            unc_items, _ = store.read_uncertainties(session)
+        return (
+            sum(1 for item in prop_items if item.get("status") == "pending"),
+            sum(1 for item in unc_items if item.get("status") == "open"),
+        )
+
+    def _run_job_worker(session: Session, job: JobState, *, backoff_base: float = 1.5) -> None:
         model, review = models()
         settings = service.settings_store.load_all()
         window = context_window(model)
@@ -398,6 +495,112 @@ def build_assistant_handlers(
         workspace, errors = load_workspace(service, sources, tasks)
         if errors:
             emit(session, "warning", {"messages": errors})
+        with session.store_lock:
+            _unc, decisions = store.read_uncertainties(session)
+        client = service.llm_client_factory()
+        review_client = service.llm_client_factory() if review is not None else None
+
+        def persist_job(state: JobState) -> None:
+            with session.store_lock:
+                store.write_job(session, state)
+
+        def tokens_used() -> int:
+            with session.lock:
+                return session.usage.input_tokens + session.usage.output_tokens
+
+        async def main() -> None:
+            try:
+                await run_job(
+                    job,
+                    TurnContext(
+                        client=client,
+                        model=model,
+                        workspace=workspace,
+                        emit=lambda kind, data: emit(session, kind, data),
+                        save=lambda proposals: save(session, workspace, proposals),
+                        save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
+                        should_stop=session.stop.is_set,
+                        reviewer=reviewer(workspace, review, review_client),
+                        instructions=settings.assistant.instructions,
+                        identity=identity,
+                        context_window=window,
+                    ),
+                    persist_job=persist_job,
+                    term_decisions=decisions,
+                    get_tokens_used=tokens_used,
+                    pending_counts=lambda: _pending_counts(session),
+                    backoff_base=backoff_base,
+                )
+            finally:
+                await client.aclose()
+                if review_client is not None:
+                    await review_client.aclose()
+
+        try:
+            run_async(session, main)
+        finally:
+            with session.lock:
+                after = session.usage
+            spent = {
+                "input_tokens": after.input_tokens - before.input_tokens,
+                "output_tokens": after.output_tokens - before.output_tokens,
+                "cached_input_tokens": after.cached_input_tokens - before.cached_input_tokens,
+            }
+            if any(spent.values()):
+                emit(session, "tokens", spent)
+
+    def turn(
+        session: Session,
+        text: str,
+        *,
+        explicit_mode: str = "",
+        max_steps_per_round: int = MAX_STEPS_PER_TURN,
+        budget_tokens: int = 0,
+        backoff_base: float = 1.5,
+    ) -> None:
+        model, review = models()
+        settings = service.settings_store.load_all()
+        window = context_window(model)
+        with session.lock:
+            sources = [dict(item) for item in session.sources]
+            identity = session.identity
+            session.context_window = window
+            before = session.usage
+        emit(session, "doing", {"what": "loading"})
+        workspace, errors = load_workspace(service, sources, tasks)
+        if errors:
+            emit(session, "warning", {"messages": errors})
+
+        if should_create_job(text, workspace, explicit_mode=explicit_mode):
+            with session.lock:
+                updated_sources, ambiguous = suggest_workspace_roles(session.sources)
+                session.sources = updated_sources
+            store.persist(session)
+            if ambiguous:
+                pending_job = build_job(
+                    workspace,
+                    goal=text,
+                    max_steps_per_round=max_steps_per_round,
+                    budget_tokens=budget_tokens,
+                )
+                pending_job.status = "pending_confirm"
+                pending_job.pause_reason = "ambiguous_targets"
+                pending_job.recovery_hint = "同一作品存在多个候选修改目标，请先确认要修改哪一份文件。"
+                with session.store_lock:
+                    store.write_job(session, pending_job)
+                emit(session, "job_confirm", {"job_id": pending_job.id, "ambiguous_works": ambiguous})
+                return
+            job = build_job(
+                workspace,
+                goal=text,
+                max_steps_per_round=max_steps_per_round,
+                budget_tokens=budget_tokens,
+            )
+            with session.store_lock:
+                store.write_job(session, job)
+            _run_job_worker(session, job, backoff_base=backoff_base)
+            return
+
         notes = feedback(session)
         user_text = "\n\n".join(part for part in (notes, f"[无法读取的来源]\n" + "\n".join(errors) if errors else "", text) if part)
         client = service.llm_client_factory()
@@ -412,6 +615,7 @@ def build_assistant_handlers(
                         workspace=workspace,
                         emit=lambda kind, data: emit(session, kind, data),
                         save=lambda proposals: save(session, workspace, proposals),
+                        save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
                         reviewer=reviewer(workspace, review, review_client),
                         instructions=settings.assistant.instructions,
@@ -448,6 +652,13 @@ def build_assistant_handlers(
             raise BridgeError.invalid_argument(f"message must be 1 to {MAX_MESSAGE_CHARS} characters.", field="message")
         models()
         identity = _identity(payload)
+        explicit_mode = str(payload.get("mode") or "")
+        raw_steps = payload.get("max_steps_per_round")
+        max_steps_per_round = int(raw_steps) if isinstance(raw_steps, int) and raw_steps > 0 else MAX_STEPS_PER_TURN
+        raw_budget = payload.get("budget_tokens")
+        budget_tokens = int(raw_budget) if isinstance(raw_budget, int) and raw_budget >= 0 else 0
+        raw_backoff = payload.get("backoff_base")
+        backoff_base = float(raw_backoff) if isinstance(raw_backoff, (int, float)) and raw_backoff >= 0 else 1.5
         raw_session = payload.get("session_id")
         if isinstance(raw_session, str) and raw_session:
             session = store.load(raw_session)
@@ -456,7 +667,18 @@ def build_assistant_handlers(
             raw_sources = payload.get("sources")
             session.add_sources([dict(item) for item in raw_sources if isinstance(item, Mapping)] if isinstance(raw_sources, list) else [])
             session.identity = identity
-        start(session, lambda: turn(session, text), before=lambda: emit(session, "user", {"text": text}))
+        start(
+            session,
+            lambda: turn(
+                session,
+                text,
+                explicit_mode=explicit_mode,
+                max_steps_per_round=max_steps_per_round,
+                budget_tokens=budget_tokens,
+                backoff_base=backoff_base,
+            ),
+            before=lambda: emit(session, "user", {"text": text}),
+        )
         return session.summary()
 
     def poll(payload: Mapping[str, object]) -> dict[str, object]:
@@ -464,7 +686,8 @@ def build_assistant_handlers(
         cursor = payload.get("cursor")
         after = cursor if isinstance(cursor, int) and cursor >= 0 else 0
         with session.lock:
-            return {
+            sources = [dict(item) for item in session.sources]
+            snapshot_base = {
                 **session.summary(),
                 "events": [event for event in session.events if int(event.get("seq", 0)) > after],
                 "cursor": len(session.events),
@@ -472,10 +695,23 @@ def build_assistant_handlers(
                 "usage": session.usage.to_dict(),
                 "context_tokens": session.context_tokens,
                 "context_window": session.context_window or DEFAULT_CONTEXT_WINDOW,
-                "sources": [dict(item) for item in session.sources],
+                "sources": sources,
                 "backup": session.backup,
                 "identity": session.identity,
             }
+        _, ambiguous = suggest_workspace_roles(sources)
+        with session.store_lock:
+            job = store.read_job(session)
+            prop_items, _ = store.read_proposals(session)
+            unc_items, decisions = store.read_uncertainties(session)
+        return {
+            **snapshot_base,
+            "job": job.snapshot() if job else None,
+            "ambiguous_works": ambiguous,
+            "pending_proposals": sum(1 for item in prop_items if item.get("status") == "pending"),
+            "uncertainty_count": sum(1 for item in unc_items if item.get("status") == "open"),
+            "term_decisions": decisions,
+        }
 
     def stop(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -523,10 +759,18 @@ def build_assistant_handlers(
         raw_tasks = payload.get("tasks")
         for item in raw_tasks if isinstance(raw_tasks, list) else []:
             if isinstance(item, Mapping) and item.get("task_id"):
-                records.append({"kind": "task", "task_id": str(item["task_id"]), "label": str(item.get("label") or item["task_id"])})
+                records.append(
+                    {
+                        "kind": "task",
+                        "task_id": str(item["task_id"]),
+                        "label": str(item.get("label") or item["task_id"]),
+                        "role": "target",
+                    }
+                )
         if payload.get("glossary") is True:
-            records.append({"kind": "glossary", "label": str(payload.get("glossary_label") or "glossary")})
-        return {"sources": records, "errors": errors}
+            records.append({"kind": "glossary", "label": str(payload.get("glossary_label") or "glossary"), "role": "glossary"})
+        records, ambiguous = suggest_workspace_roles(records)
+        return {"sources": records, "errors": errors, "ambiguous_works": ambiguous}
 
     def set_sources(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -534,12 +778,169 @@ def build_assistant_handlers(
         if not isinstance(raw, list):
             raise BridgeError.invalid_argument("sources must be a list.", field="sources")
         with session.lock:
-            kept_ids = {str(item.get("id")) for item in raw if isinstance(item, Mapping) and item.get("id")}
-            session.sources = [item for item in session.sources if str(item.get("id")) in kept_ids]
-            session.add_sources([dict(item) for item in raw if isinstance(item, Mapping) and not item.get("id")])
+            skipped = session.update_sources([dict(item) for item in raw if isinstance(item, Mapping)])
             sources = [dict(item) for item in session.sources]
+        _, ambiguous = suggest_workspace_roles(sources)
         store.persist(session)
-        return {"sources": sources}
+        return {"sources": sources, "skipped_duplicates": skipped, "ambiguous_works": ambiguous}
+
+    def relocate_source(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        source_id = expect_string(payload, "source_id")
+        new_path_str = expect_string(payload, "path")
+        new_path = Path(new_path_str).expanduser()
+        if not new_path.is_file():
+            raise BridgeError.not_found(f"file does not exist: {new_path_str}", details={"path": new_path_str})
+        new_hash = file_sha256(new_path)
+        with session.lock:
+            src = session.source(source_id)
+            old_hash = str(src.get("content_hash") or "")
+            src["path"] = str(new_path)
+            src["label"] = new_path.name
+            src["content_hash"] = new_hash
+            updated = dict(src)
+        store.persist(session)
+        return {"source": updated, "hash_changed": bool(old_hash and old_hash != new_hash)}
+
+    def uncertainties(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        with session.store_lock:
+            items, decisions = store.read_uncertainties(session)
+        return {"uncertainties": items, "term_decisions": decisions}
+
+    def resolve_uncertainty(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        uid = expect_string(payload, "id")
+        action = str(payload.get("action") or "")
+        if action not in {"keep", "edit", "decide_term"}:
+            raise BridgeError.invalid_argument("action must be keep, edit or decide_term.", field="action")
+        result = ApplyResult()
+        with session.store_lock:
+            items, decisions = store.read_uncertainties(session)
+            target_item = next((item for item in items if item.get("id") == uid), None)
+            if target_item is None:
+                raise BridgeError.not_found("uncertainty not found.", details={"id": uid})
+            if action == "keep":
+                target_item["status"] = "kept"
+                target_item["resolution"] = "kept"
+            elif action == "edit":
+                new_dst = payload.get("dst")
+                if not isinstance(new_dst, str) or not new_dst.strip():
+                    raise BridgeError.invalid_argument("dst is required for edit.", field="dst")
+                entry = {
+                    "id": f"unc-{uid}",
+                    "kind": "text",
+                    "source": target_item.get("source"),
+                    "source_label": target_item.get("source_label"),
+                    "segment_id": target_item.get("segment_id"),
+                    "original_dst": target_item.get("dst", ""),
+                    "suggested_dst": new_dst,
+                    "issue": "other",
+                    "reason": target_item.get("question", ""),
+                }
+                with session.lock:
+                    seq = len(session.events)
+                applier = Applier(service, store, session, tasks)
+                result = applier.accept([entry], seq)
+                if result.changes:
+                    ledger = store.read_changes(session)
+                    ledger.extend(result.changes)
+                    store.write_changes(session, ledger)
+                    target_item["dst"] = new_dst
+                    target_item["status"] = "edited"
+                    target_item["resolution"] = new_dst
+            else:
+                term_src = str(payload.get("term_src") or "").strip()
+                term_dst = str(payload.get("term_dst") or "").strip()
+                if not term_dst:
+                    raise BridgeError.invalid_argument("term_dst is required for decide_term.", field="term_dst")
+                note = str(payload.get("note") or "").strip()
+                decisions = [d for d in decisions if not (d.get("src") == term_src and d.get("dst") == term_dst)]
+                decisions.append({"src": term_src, "dst": term_dst, "note": note, "decided_at": now()})
+                target_item["status"] = "term_decided"
+                target_item["resolution"] = f"{term_src} → {term_dst}" if term_src else term_dst
+            store.write_uncertainties(session, items, decisions)
+        store.persist(session)
+        return {
+            "uncertainties": items,
+            "term_decisions": decisions,
+            "skipped": result.skipped,
+            "warnings": result.warnings,
+        }
+
+    def job_action(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        action = str(payload.get("action") or "")
+        if action not in {"resume", "pause", "cancel", "retry_failed", "confirm_targets"}:
+            raise BridgeError.invalid_argument(
+                "action must be resume, pause, cancel, retry_failed or confirm_targets.", field="action"
+            )
+        raw_backoff = payload.get("backoff_base")
+        backoff_base = float(raw_backoff) if isinstance(raw_backoff, (int, float)) and raw_backoff >= 0 else 1.5
+        if action == "pause":
+            stop(payload)
+            with session.store_lock:
+                job = store.read_job(session)
+            return {"job": job.snapshot() if job else None}
+        if action == "cancel":
+            stop(payload)
+            with session.store_lock:
+                job = store.read_job(session)
+                if job is not None:
+                    job.status = "cancelled"
+                    job.pause_reason = "user_cancelled"
+                    store.write_job(session, job)
+            return {"job": job.snapshot() if job else None}
+        if action == "confirm_targets":
+            chosen_ids = payload.get("target_ids")
+            if not isinstance(chosen_ids, list) or not all(isinstance(item, str) for item in chosen_ids):
+                raise BridgeError.invalid_argument("target_ids must be a list of source ids.", field="target_ids")
+            chosen = set(chosen_ids)
+            with session.lock:
+                for src in session.sources:
+                    if src.get("kind") in {"epub", "txt", "task"}:
+                        sid = str(src.get("id") or "")
+                        if sid in chosen:
+                            src["role"] = "target"
+                            src["role_confirmed"] = True
+                        elif src.get("role") == "target":
+                            src["role"] = "bilingual_ref" if src.get("bilingual") else "reference"
+                            src["role_confirmed"] = True
+                session.sources, _ = suggest_workspace_roles(session.sources)
+                sources = [dict(item) for item in session.sources]
+            store.persist(session)
+            with session.store_lock:
+                job = store.read_job(session)
+            if job is None:
+                return {"job": None, "sources": sources}
+            workspace, _errors = load_workspace(service, sources, tasks)
+            rebuilt = build_job(
+                workspace,
+                goal=job.goal,
+                focus=job.focus,
+                max_steps_per_round=job.max_steps_per_round,
+                budget_tokens=job.budget_tokens,
+            )
+            with session.store_lock:
+                store.write_job(session, rebuilt)
+            start(session, lambda: _run_job_worker(session, rebuilt, backoff_base=backoff_base))
+            return {"job": rebuilt.snapshot(workspace), "sources": sources}
+
+        with session.store_lock:
+            job = store.read_job(session)
+            if job is None:
+                raise BridgeError.not_found("no job exists for this session.", details={"session_id": session.id})
+            if action == "retry_failed":
+                for unit in job.units:
+                    if unit.status == "failed":
+                        unit.status = "pending"
+                        unit.attempts = 0
+                        unit.relays = 0
+                        unit.error = ""
+                store.write_job(session, job)
+        models()
+        start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base))
+        return {"job": job.snapshot()}
 
     def set_backup(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -735,9 +1136,13 @@ def build_assistant_handlers(
         "assistant.delete": delete,
         "assistant.resolve_sources": resolve_sources,
         "assistant.set_sources": set_sources,
+        "assistant.relocate_source": relocate_source,
         "assistant.set_backup": set_backup,
         "assistant.set_identity": set_identity,
         "assistant.proposals": proposals,
+        "assistant.uncertainties": uncertainties,
+        "assistant.resolve_uncertainty": resolve_uncertainty,
+        "assistant.job_action": job_action,
         "assistant.changes": changes,
         "assistant.resolve": resolve,
         "assistant.undo": undo,

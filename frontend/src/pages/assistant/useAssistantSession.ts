@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BridgeError,
   assistantBridge,
+  type AmbiguousWork,
   type AssistantEvent,
+  type AssistantJobSnapshot,
   type AssistantPoll,
   type AssistantSessionSummary,
   type AssistantSource,
+  type AssistantTermDecision,
   type AssistantUsage,
 } from "@/bridge";
 
@@ -34,7 +37,7 @@ function lastSession(): string | null {
   }
 }
 
-export function useAssistantSession(onProposed: () => void) {
+export function useAssistantSession(onProposed: () => void, onUncertainties?: () => void) {
   const [sessions, setSessions] = useState<AssistantSessionSummary[]>([]);
   const [sessionId, setSessionIdState] = useState<string | null>(null);
   const [events, setEvents] = useState<AssistantEvent[]>([]);
@@ -45,11 +48,17 @@ export function useAssistantSession(onProposed: () => void) {
   const [sources, setSources] = useState<AssistantSource[]>([]);
   const [backup, setBackup] = useState<boolean | null>(null);
   const [identity, setIdentity] = useState("");
+  const [job, setJob] = useState<AssistantJobSnapshot | null>(null);
+  const [ambiguousWorks, setAmbiguousWorks] = useState<AmbiguousWork[]>([]);
+  const [uncertaintyCount, setUncertaintyCount] = useState(0);
+  const [termDecisions, setTermDecisions] = useState<AssistantTermDecision[]>([]);
   const [error, setError] = useState<string | null>(null);
   const cursorRef = useRef(0);
   const doneRef = useRef(0);
   const onProposedRef = useRef(onProposed);
   onProposedRef.current = onProposed;
+  const onUncertaintiesRef = useRef(onUncertainties);
+  onUncertaintiesRef.current = onUncertainties;
 
   const setSessionId = useCallback((id: string | null) => {
     rememberSession(id);
@@ -80,7 +89,12 @@ export function useAssistantSession(onProposed: () => void) {
     cursorRef.current = poll.cursor;
     if (poll.events.length > 0) {
       setEvents((current) => [...current, ...poll.events]);
-      if (poll.events.some((event) => event.kind === "proposals" && event.count > 0)) onProposedRef.current();
+      if (poll.events.some((event) => (event.kind === "proposals" && event.count > 0) || event.kind === "job_summary")) {
+        onProposedRef.current();
+      }
+      if (poll.events.some((event) => event.kind === "uncertainties" || event.kind === "job_summary")) {
+        onUncertaintiesRef.current?.();
+      }
     }
     const done = poll.doing.done ?? 0;
     if (done > 0 && done !== doneRef.current) onProposedRef.current();
@@ -92,6 +106,10 @@ export function useAssistantSession(onProposed: () => void) {
     setSources(poll.sources);
     setBackup(poll.backup);
     setIdentity(poll.identity);
+    setJob(poll.job ?? null);
+    setAmbiguousWorks(poll.ambiguous_works ?? []);
+    setUncertaintyCount(poll.uncertainty_count ?? 0);
+    setTermDecisions(poll.term_decisions ?? []);
   }, []);
 
   useEffect(() => {
@@ -102,6 +120,10 @@ export function useAssistantSession(onProposed: () => void) {
     setUsage(EMPTY_USAGE);
     setContext({ tokens: 0, window: 0 });
     setBackup(null);
+    setJob(null);
+    setAmbiguousWorks([]);
+    setUncertaintyCount(0);
+    setTermDecisions([]);
     setError(null);
     if (!sessionId) {
       setSources([]);
@@ -187,9 +209,41 @@ export function useAssistantSession(onProposed: () => void) {
         return;
       }
       const result = await run(() => assistantBridge.setSources(sessionId, next));
-      if (result) setSources(result.sources);
+      if (result) {
+        setSources(result.sources);
+        setAmbiguousWorks(result.ambiguous_works ?? []);
+      }
     },
     [sessionId, run],
+  );
+
+  const relocateSource = useCallback(
+    async (sourceId: string, path: string) => {
+      if (!sessionId) return null;
+      const result = await run(() => assistantBridge.relocateSource(sessionId, sourceId, path));
+      if (result) {
+        setSources((current) => current.map((item) => (item.id === sourceId ? result.source : item)));
+      }
+      return result;
+    },
+    [sessionId, run],
+  );
+
+  const runJobAction = useCallback(
+    async (action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets", extra?: { target_ids?: string[] }) => {
+      if (!sessionId) return;
+      const result = await run(() => assistantBridge.jobAction(sessionId, action, extra));
+      if (!result) return;
+      if (result.sources) setSources(result.sources);
+      if (result.job !== undefined) setJob(result.job);
+      if (action === "resume" || action === "retry_failed" || action === "confirm_targets") {
+        await catchUp();
+        setRunning(true);
+      } else {
+        await catchUp();
+      }
+    },
+    [sessionId, run, catchUp],
   );
 
   const changeIdentity = useCallback(
@@ -242,6 +296,10 @@ export function useAssistantSession(onProposed: () => void) {
     sources,
     backup,
     setBackup,
+    job,
+    ambiguousWorks,
+    uncertaintyCount,
+    termDecisions,
     error,
     setError,
     send,
@@ -250,7 +308,10 @@ export function useAssistantSession(onProposed: () => void) {
     remove,
     rename,
     changeSources,
+    relocateSource,
+    runJobAction,
     identity,
     changeIdentity,
+    catchUp,
   };
 }

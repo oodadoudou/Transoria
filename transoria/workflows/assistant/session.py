@@ -18,6 +18,7 @@ from transoria.workflows.assistant.tools import (
     TOOL_SPECS,
     Proposal,
     ToolOutcome,
+    UncertaintyProposal,
     batch_positions,
     describe_arguments,
     run_tool,
@@ -61,6 +62,18 @@ class TurnUsage:
 Emit = Callable[[str, Mapping[str, object]], None]
 # Returns the proposals not shown because the user rejected the same change before.
 SaveProposals = Callable[[Sequence[Proposal]], Sequence[Proposal]]
+SaveUncertainties = Callable[[Sequence[UncertaintyProposal]], int]
+RecordCoverage = Callable[[str, Sequence[str], str], None]
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    hit_step_limit: bool = False
+    asked_user: bool = False
+    stopped: bool = False
+    progress: int = 0
+    steps: int = 0
+    stalled: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,6 +96,12 @@ class TurnContext:
     instructions: str = ""
     identity: str = ""
     context_window: int = DEFAULT_CONTEXT_WINDOW
+    save_uncertainties: SaveUncertainties | None = None
+    on_coverage: RecordCoverage | None = None
+    check_name: str = "proofread"
+    emit_step_limit: bool = True
+    max_duplicate_calls: int = 3
+    max_no_progress_steps: int = 12
 
 
 async def run_turn(
@@ -94,7 +113,7 @@ async def run_turn(
     rewrite: Callable[[Sequence[ChatMessage]], None],
     context_tokens: int = 0,
     max_steps: int = MAX_STEPS_PER_TURN,
-) -> None:
+) -> TurnResult:
     """``record`` receives each new message once the conversation is valid with it; ``rewrite`` replaces the history after compaction."""
 
     messages = [*history]
@@ -109,9 +128,13 @@ async def run_turn(
         instructions=context.instructions,
         identity=context.identity,
     )
+    seen_calls: Counter[tuple[str, str]] = Counter()
+    total_progress = 0
+    no_progress_streak = 0
+    steps_run = 0
     for _step in range(max_steps):
         if context.should_stop():
-            return
+            return TurnResult(stopped=True, progress=total_progress, steps=steps_run)
         if context_tokens > compact_threshold(context.context_window) and _turn_start(messages) > 1:
             messages = await _compact_in_place(context, messages, context_tokens)
             rewrite(messages)
@@ -127,6 +150,7 @@ async def run_turn(
                 log_label="assistant",
             )
         )
+        steps_run += 1
         context_tokens = response.usage.input_tokens
         context.emit(
             "usage",
@@ -146,14 +170,23 @@ async def run_turn(
             context.emit("assistant", {"text": text})
         if not response.tool_calls:
             add(response.assistant_message())
-            return
-        results = await _run_calls(context, response.tool_calls)
+            return TurnResult(progress=total_progress, steps=steps_run)
+        results, step_progress = await _run_calls(context, response.tool_calls, seen_calls)
         add(response.assistant_message())
         for result in results:
             add(result)
+        if step_progress > 0:
+            total_progress += step_progress
+            no_progress_streak = 0
+        else:
+            no_progress_streak += 1
         if any(call.name == "ask_user" for call in response.tool_calls):
-            return
-    context.emit("step_limit", {"steps": max_steps})
+            return TurnResult(asked_user=True, progress=total_progress, steps=steps_run)
+        if context.max_no_progress_steps > 0 and no_progress_streak >= context.max_no_progress_steps:
+            return TurnResult(stalled=True, progress=total_progress, steps=steps_run)
+    if context.emit_step_limit:
+        context.emit("step_limit", {"steps": max_steps})
+    return TurnResult(hit_step_limit=True, progress=total_progress, steps=steps_run)
 
 
 def compact_threshold(context_window: int) -> int:
@@ -265,12 +298,36 @@ def compact_tool_results(messages: Sequence[ChatMessage]) -> tuple[ChatMessage, 
     return tuple(compacted)
 
 
-async def _run_calls(context: TurnContext, calls: Sequence[ToolCall]) -> list[ChatMessage]:
+async def _run_calls(
+    context: TurnContext, calls: Sequence[ToolCall], seen_calls: Counter[tuple[str, str]]
+) -> tuple[list[ChatMessage], int]:
     results: list[ChatMessage] = []
+    progress = 0
     for call in calls:
         # Every call needs a result, or the provider rejects the next request.
         if context.should_stop():
             results.append(_tool_message(call, "Cancelled by the user."))
+            continue
+        sig = (call.name, describe_arguments(call))
+        seen_calls[sig] += 1
+        if context.max_duplicate_calls > 0 and seen_calls[sig] > context.max_duplicate_calls and call.name not in {"update_plan", "propose_edits", "batch_review"}:
+            outcome = ToolOutcome(
+                text=f"Error: duplicate call to {call.name} with the same arguments; move to the next range or summarize.",
+                summary="duplicate call",
+                ok=False,
+            )
+            context.emit(
+                "tool",
+                {
+                    "tool": call.name,
+                    "arguments": describe_arguments(call),
+                    "summary": outcome.summary,
+                    "ok": False,
+                    "proposed": 0,
+                    "rejected": [],
+                },
+            )
+            results.append(_tool_message(call, outcome.text))
             continue
         context.emit("doing", {"what": "tool", "tool": call.name})
         if call.name == "batch_review":
@@ -281,6 +338,15 @@ async def _run_calls(context: TurnContext, calls: Sequence[ToolCall]) -> list[Ch
             outcome = await asyncio.to_thread(run_tool, context.workspace, call)
             if outcome.proposals:
                 outcome = _without_rejected(outcome, context.save(outcome.proposals))
+            if outcome.uncertainties and context.save_uncertainties is not None:
+                context.save_uncertainties(outcome.uncertainties)
+        if context.on_coverage is not None:
+            if outcome.scanned_books:
+                context.on_coverage("scan", outcome.scanned_books, context.check_name)
+            if outcome.read_ids:
+                context.on_coverage("read", outcome.read_ids, context.check_name)
+        if outcome.ok and (outcome.proposals or outcome.uncertainties or outcome.read_ids or outcome.scanned_books or call.name == "batch_review"):
+            progress += 1
         context.emit(
             "tool",
             {
@@ -293,7 +359,7 @@ async def _run_calls(context: TurnContext, calls: Sequence[ToolCall]) -> list[Ch
             },
         )
         results.append(_tool_message(call, outcome.text))
-    return results
+    return results, progress
 
 
 def _without_rejected(outcome: ToolOutcome, skipped: Sequence[Proposal]) -> ToolOutcome:
@@ -373,6 +439,8 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     repeated: list[Proposal] = []
     emit("doing", {"what": "tool", "tool": call.name, "done": 0, "total": len(positions)})
 
+    reviewed_ids: list[str] = []
+
     async def run(group: Sequence[int]) -> None:
         nonlocal done, reviewed
         async with gate:
@@ -384,6 +452,7 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
                 failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
             else:
                 reviewed += len(group)
+                reviewed_ids.extend(workspace.segments[pos].segment_id for pos in group)
                 skipped = context.save(result.suggestions) if result.suggestions else ()
                 repeated.extend(skipped)
                 suggestions.extend(item for item in result.suggestions if item not in skipped)
@@ -400,6 +469,8 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
             emit("doing", {"what": "tool", "tool": call.name, "done": done, "total": len(positions)})
 
     await asyncio.gather(*(run(group) for group in groups))
+    if context.on_coverage is not None and reviewed_ids:
+        context.on_coverage("review", reviewed_ids, context.check_name)
     by_issue = Counter(suggestion.issue for suggestion in suggestions)
     lines = [
         f"reviewed {reviewed}/{len(positions)} segments "
@@ -479,9 +550,12 @@ def message_from_dict(data: Mapping[str, object]) -> ChatMessage:
 
 __all__ = [
     "MAX_STEPS_PER_TURN",
+    "RecordCoverage",
     "Reviewer",
     "SaveProposals",
+    "SaveUncertainties",
     "TurnContext",
+    "TurnResult",
     "TurnUsage",
     "compact_messages",
     "compact_threshold",

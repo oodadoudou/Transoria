@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { assistantBridge, dialogsBridge, proofreadingBridge, type AssistantSource, type TaskHeader } from "@/bridge";
-import { CloseIcon, PlusIcon } from "@/components/Icon";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  assistantBridge,
+  dialogsBridge,
+  proofreadingBridge,
+  type AmbiguousWork,
+  type AssistantSource,
+  type AssistantSourceRole,
+  type TaskHeader,
+} from "@/bridge";
+import { ChevronDownIcon, CloseIcon, PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { useMessages } from "@/locales";
 import { errorText } from "./useAssistantSession";
@@ -8,57 +16,75 @@ import styles from "./AssistantPage.module.css";
 
 interface SourcesProps {
   sources: AssistantSource[];
+  ambiguousWorks: AmbiguousWork[];
   disabled: boolean;
   onChange: (sources: AssistantSource[]) => void;
+  onRelocate?: (sourceId: string, path: string) => void;
   onError: (message: string) => void;
 }
 
+const BOOK_ROLES: AssistantSourceRole[] = ["target", "bilingual_ref", "source_ref", "reference"];
+
 function sameSource(a: AssistantSource, b: AssistantSource): boolean {
+  if (a.content_hash && b.content_hash && a.kind === b.kind && a.content_hash === b.content_hash) return true;
   return a.kind === b.kind && a.path === b.path && a.task_id === b.task_id;
 }
 
-interface Chip {
+interface WorkGroup {
   key: string;
-  label: string;
-  title: string;
-  folder: boolean;
+  work: string;
+  targets: AssistantSource[];
   items: AssistantSource[];
+  ambiguous: boolean;
 }
 
-function chips(sources: AssistantSource[]): Chip[] {
-  const list: Chip[] = [];
-  const folders = new Map<string, Chip>();
+function groupByWork(sources: AssistantSource[], ambiguousWorks: AmbiguousWork[]): WorkGroup[] {
+  const ambiguousKeys = new Set(ambiguousWorks.map((item) => item.work.toLowerCase()));
+  const map = new Map<string, WorkGroup>();
   for (const item of sources) {
-    if (!item.folder) {
-      list.push({ key: item.id ?? `${item.kind}:${item.path ?? item.task_id ?? ""}`, label: item.label, title: item.path ?? item.label, folder: false, items: [item] });
-      continue;
+    const work = item.work || item.label;
+    const key = work.toLowerCase();
+    let group = map.get(key);
+    if (!group) {
+      group = { key, work, targets: [], items: [], ambiguous: ambiguousKeys.has(key) };
+      map.set(key, group);
     }
-    const known = folders.get(item.folder);
-    if (known) {
-      known.items.push(item);
-      continue;
-    }
-    const chip = { key: `folder:${item.folder}`, label: item.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? item.folder, title: item.folder, folder: true, items: [item] };
-    folders.set(item.folder, chip);
-    list.push(chip);
+    group.items.push(item);
+    if (item.role === "target") group.targets.push(item);
   }
-  return list;
+  return [...map.values()];
 }
 
-export function Sources({ sources, disabled, onChange, onError }: SourcesProps) {
+export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocate, onError }: SourcesProps) {
   const m = useMessages().assistant;
   const [menu, setMenu] = useState(false);
+  const [openWork, setOpenWork] = useState<string | null>(null);
   const [tasks, setTasks] = useState<TaskHeader[] | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const workBarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!menu) return;
+    if (!menu && !openWork) return;
     const close = (event: MouseEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setMenu(false);
+      const target = event.target as Node;
+      if (menu && !menuRef.current?.contains(target)) setMenu(false);
+      if (openWork && !workBarRef.current?.contains(target)) setOpenWork(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenu(false);
+        setOpenWork(null);
+      }
     };
     document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [menu]);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menu, openWork]);
+
+  const groups = useMemo(() => groupByWork(sources, ambiguousWorks), [sources, ambiguousWorks]);
 
   const add = async (request: Parameters<typeof assistantBridge.resolveSources>[0]) => {
     try {
@@ -71,10 +97,24 @@ export function Sources({ sources, disabled, onChange, onError }: SourcesProps) 
     }
   };
 
-  const pickPath = async (folder: boolean) => {
+  const pickFiles = async () => {
     setMenu(false);
-    const result = folder ? await dialogsBridge.chooseInputDirectory() : await dialogsBridge.chooseAssistantFile();
-    if (result.path) await add({ paths: [result.path] });
+    try {
+      const result = await dialogsBridge.chooseAssistantFiles();
+      if (result.paths.length > 0) await add({ paths: result.paths });
+    } catch (err) {
+      onError(errorText(err));
+    }
+  };
+
+  const pickFolders = async () => {
+    setMenu(false);
+    try {
+      const result = await dialogsBridge.chooseAssistantFolders();
+      if (result.paths.length > 0) await add({ paths: result.paths });
+    } catch (err) {
+      onError(errorText(err));
+    }
   };
 
   const openTasks = async () => {
@@ -86,30 +126,134 @@ export function Sources({ sources, disabled, onChange, onError }: SourcesProps) 
     }
   };
 
+  const changeRole = (item: AssistantSource, role: AssistantSourceRole) => {
+    onChange(sources.map((other) => (other === item ? { ...other, role, role_confirmed: true } : other)));
+  };
+
+  const relocate = async (item: AssistantSource) => {
+    if (!item.id || !onRelocate) return;
+    try {
+      const result = await dialogsBridge.chooseAssistantFile();
+      if (result.path) onRelocate(item.id, result.path);
+    } catch (err) {
+      onError(errorText(err));
+    }
+  };
+
   const hasGlossary = sources.some((item) => item.kind === "glossary");
   const taskIds = sources.filter((item) => item.kind === "task").map((item) => item.task_id ?? "");
 
   return (
-    <div className={styles.sources}>
-      {chips(sources).map((chip) => (
-        <span key={chip.key} className={styles.sourceChip} title={chip.title}>
-          {chip.items[0].kind === "glossary" && !chip.folder ? null : (
-            <span className={styles.sourceKind}>{chip.folder ? m.folder : m.sourceKinds[chip.items[0].kind]}</span>
-          )}
-          <span className={styles.sourceLabel}>{chip.label}</span>
-          {chip.folder ? <span className={styles.count}>{chip.items.length}</span> : null}
-          <button
-            type="button"
-            className={styles.sourceRemove}
-            aria-label={`${m.removeSource}: ${chip.label}`}
-            title={m.removeSource}
-            disabled={disabled}
-            onClick={() => onChange(sources.filter((other) => !chip.items.includes(other)))}
-          >
-            <CloseIcon size={11} />
-          </button>
-        </span>
-      ))}
+    <div className={styles.sources} ref={workBarRef}>
+      {groups.map((group) => {
+        const expanded = openWork === group.key;
+        const primaryTarget = group.targets[0];
+        const summaryTarget = primaryTarget ? primaryTarget.label : group.items[0]?.label ?? "";
+        return (
+          <div key={group.key} className={styles.workAnchor}>
+            <button
+              type="button"
+              className={`${styles.workTrigger} ${group.ambiguous ? styles.workAmbiguous : ""}`.trim()}
+              aria-expanded={expanded}
+              title={group.items.map((item) => `${m.roles[item.role ?? "reference"]}: ${item.path ?? item.label}`).join("\n")}
+              onClick={() => setOpenWork((current) => (current === group.key ? null : group.key))}
+            >
+              <span className={styles.workName}>{group.work}</span>
+              {primaryTarget ? (
+                <span className={styles.workTargetText}>
+                  {m.workTarget} {summaryTarget}
+                </span>
+              ) : (
+                <span className={styles.workMetaText}>{summaryTarget}</span>
+              )}
+              {group.items.length > 1 ? <span className={styles.count}>{group.items.length}</span> : null}
+              <ChevronDownIcon size={12} className={expanded ? styles.chevronOpen : styles.chevron} />
+            </button>
+            {expanded ? (
+              <div className={styles.workPopover} role="dialog" aria-label={group.work}>
+                <div className={styles.workPopoverHead}>
+                  <span className={styles.workName}>{group.work}</span>
+                  <button
+                    type="button"
+                    className={styles.sourceRemove}
+                    aria-label={`${m.removeSource}: ${group.work}`}
+                    title={m.removeSource}
+                    disabled={disabled}
+                    onClick={() => {
+                      onChange(sources.filter((other) => !group.items.includes(other)));
+                      setOpenWork(null);
+                    }}
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                </div>
+                <ul className={styles.workFileList}>
+                  {group.items.map((item) => {
+                    const isBook = item.kind === "epub" || item.kind === "txt" || item.kind === "task";
+                    const role = item.role ?? (isBook ? "target" : "glossary");
+                    return (
+                      <li key={item.id ?? `${item.kind}:${item.path ?? item.task_id ?? item.label}`} className={styles.workFileRow}>
+                        <div className={styles.workFileMain}>
+                          <div className={styles.workFileTop}>
+                            {isBook ? (
+                              <select
+                                className={styles.roleSelect}
+                                value={role}
+                                disabled={disabled}
+                                aria-label={item.label}
+                                onChange={(event) => changeRole(item, event.target.value as AssistantSourceRole)}
+                              >
+                                {BOOK_ROLES.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {m.roles[opt]}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className={styles.workRoleLabel}>{m.roles[role]}</span>
+                            )}
+                            <span className={styles.workFileName} title={item.label}>
+                              {item.label}
+                            </span>
+                            {item.volume ? <span className={styles.workVolume}>{item.volume}</span> : null}
+                          </div>
+                          {item.path ? (
+                            <span className={styles.workFilePath} title={item.path}>
+                              {item.path}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className={styles.workFileActions}>
+                          {item.path && item.id && onRelocate ? (
+                            <button
+                              type="button"
+                              className={styles.workTextAction}
+                              disabled={disabled}
+                              onClick={() => void relocate(item)}
+                            >
+                              {m.relocate}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className={styles.sourceRemove}
+                            aria-label={`${m.removeSource}: ${item.label}`}
+                            title={m.removeSource}
+                            disabled={disabled}
+                            onClick={() => onChange(sources.filter((other) => other !== item))}
+                          >
+                            <CloseIcon size={11} />
+                          </button>
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
       <div className={styles.menuAnchor} ref={menuRef}>
         <button
           type="button"
@@ -125,14 +269,14 @@ export function Sources({ sources, disabled, onChange, onError }: SourcesProps) 
         </button>
         {menu ? (
           <div className={`${styles.menu} ${styles.menuDown}`} role="menu">
-            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void openTasks()}>
-              <span className={styles.menuLabel}>{m.addTask}</span>
-            </button>
-            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void pickPath(false)}>
+            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void pickFiles()}>
               <span className={styles.menuLabel}>{m.addFile}</span>
             </button>
-            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void pickPath(true)}>
+            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void pickFolders()}>
               <span className={styles.menuLabel}>{m.addFolder}</span>
+            </button>
+            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void openTasks()}>
+              <span className={styles.menuLabel}>{m.addTask}</span>
             </button>
             <button
               type="button"
