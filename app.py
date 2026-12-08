@@ -120,6 +120,28 @@ def _abort(message: str, *, hint: str | None = None) -> "te.Never":  # noqa: F82
     sys.exit(1)
 
 
+def _prepare_macos_desktop_libraries() -> None:
+    if sys.platform != "darwin" or getattr(sys, "frozen", False):
+        return
+    search_path = os.environ.get("DYLD_LIBRARY_PATH")
+    if not search_path:
+        return
+    directories = search_path.split(os.pathsep)
+    remaining = [entry for entry in directories if not (Path(entry) / "libPng.dylib").is_file()]
+    if remaining == directories:
+        return
+
+    # ImageIO uses Apple's private libPng when AppKit draws WebKit cursors.
+    # dyld reads its overrides at process launch, before Python can unset them.
+    env = os.environ.copy()
+    safe_path = os.pathsep.join(filter(None, remaining))
+    if safe_path:
+        env["DYLD_LIBRARY_PATH"] = safe_path
+    else:
+        env.pop("DYLD_LIBRARY_PATH")
+    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], env)
+
+
 def _require_pywebview():
     try:
         import webview  # noqa: PLC0415
@@ -976,6 +998,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
+    if args.mode in {"dev", "prod"}:
+        _prepare_macos_desktop_libraries()
     print(f"[transoria] mode: {args.mode}", flush=True)
     if args.mode == "check-gui":
         sys.exit(_check_gui_imports())
