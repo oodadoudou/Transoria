@@ -788,7 +788,7 @@ export interface AssistantChange {
   source_label: string;
   kind: "text" | "row" | "op";
   label: string;
-  items: Array<{ proposal: string; output?: string; undone?: boolean; local_id?: string; before?: unknown; after?: unknown }>;
+  items: Array<{ proposal: string; output?: string; undone?: boolean; local_id?: string; headers?: string[]; before?: string | string[] | null; after?: string | string[] | null; detail?: Pick<OpProposal, "operation" | "options" | "count" | "files"> }>;
   undone?: boolean;
 }
 

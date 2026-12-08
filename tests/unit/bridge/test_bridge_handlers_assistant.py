@@ -416,6 +416,17 @@ def test_epub_operations_apply_and_undo_from_a_copy(tmp_path: Path) -> None:
     assert (proposal["kind"], proposal["operation"], proposal["files"]) == ("op", "chinese_script", ["OEBPS/one.xhtml"])
     env.call("resolve", {"session_id": session_id, "action": "accept", "ids": [proposal["id"]]})
     assert book.read_bytes() != original and "进来" in load_book(book).segments[0].dst
+    [change] = env.call("changes", {"session_id": session_id})["changes"]
+    expected = {key: proposal[key] for key in ("operation", "options", "count", "files")}
+    assert change["items"][0]["detail"] == expected
+    # Reopen the earlier ledger format; an operation can recover its saved preview by proposal ID.
+    path = next(tmp_path.rglob("changes.json"))
+    ledger = json.loads(path.read_text())
+    del ledger["changes"][0]["items"][0]["detail"]
+    path.write_text(json.dumps(ledger))
+    [legacy] = env.call("changes", {"session_id": session_id})["changes"]
+    assert legacy["items"][0]["detail"] == expected
+
 
     env.call("resolve", {"session_id": session_id, "action": "undo", "ids": [proposal["id"]]})
     assert book.read_bytes() == original

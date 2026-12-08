@@ -614,26 +614,29 @@ def test_assistant_stream_keeps_interleaved_tool_calls_and_emits_text():
         return call
 
     deltas = [
+        {"reasoning_content": "Checking the chapter"},
         {"content": "Reading"},
         {"tool_calls": [fragment(1, '{"book":', "read"), fragment(0, '{"query":', "search")]},
         {"tool_calls": [fragment(0, '"name"}'), fragment(1, '"2"}')]},
     ]
     wire = "".join("data: " + json.dumps({"choices": [{"delta": d}]}) + "\n" for d in deltas) + "data: [DONE]\n"
-    previews = []
+    previews, thoughts = [], []
 
     async def run():
         transport = HttpxChatTransport()
         transport._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, text=wire)))
         try:
             return await LlmClient(transport).chat(ChatRequest(
-                model=_model(provider_format=ProviderFormat.OPENAI), system_prompt="", user_prompt="Read",
+                model=_model(provider_format=ProviderFormat.OPENAI, thinking_level=ThinkingLevel.LOW), system_prompt="", user_prompt="Read",
                 tools=(ToolSpec("read", "read book", {}),), stream=True, on_partial=previews.append,
+                on_reasoning_partial=thoughts.append,
             ))
         finally:
             await transport.aclose()
 
     result = asyncio.run(run())
     assert previews == ["Reading"]
+    assert thoughts == [result.reasoning] == ["Checking the chapter"]
     assert [(c.id, c.name, c.arguments) for c in result.tool_calls] == [
         ("call-0", "search", {"query": "name"}), ("call-1", "read", {"book": "2"}),
     ]

@@ -150,9 +150,16 @@ async def run_turn(
     no_progress_streak = 0
     steps_run = 0
 
+    def preview_thought(value: str) -> None:
+        if value.strip():
+            context.emit("doing", {"what": "thinking", "text": value[:MAX_REASONING_CHARS]})
+
     def preview(value: str) -> None:
         value = value.lstrip()
-        if "<think>".startswith(value) or (value.startswith("<think>") and "</think>" not in value):
+        if value.startswith("<think>") and "</think>" not in value:
+            preview_thought(re.sub(r"</?[^>]*$", "", value[len("<think>"):]))
+            return
+        if "<think>".startswith(value):
             return
         _, visible = split_reasoning("", value)
         lines = visible.splitlines()
@@ -182,6 +189,7 @@ async def run_turn(
                 tools=tools,
                 stream=True,
                 on_partial=preview,
+                on_reasoning_partial=preview_thought,
                 log_label="assistant",
             )
         )

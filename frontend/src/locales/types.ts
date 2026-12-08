@@ -1159,6 +1159,9 @@ export interface Messages {
     rowEdits: string;
     changes: string;
     noChanges: string;
+    moreChanges: string;
+    undoChanges: string;
+    changeUnavailable: string;
     changeItems: string;
     context: string;
     contextMessages: string;

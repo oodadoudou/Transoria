@@ -6,6 +6,7 @@ import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { format, useI18n, useMessages } from "@/locales";
 import { errorText } from "./useAssistantSession";
+import { InlineDiff, RowDiff, OpBody } from "./ProposalCard";
 import styles from "./Panels.module.css";
 
 export function compactNumber(value: number): string {
@@ -25,6 +26,42 @@ function time(at: string, locale: string): string {
 function changeLabel(change: AssistantChange, m: ReturnType<typeof useMessages>["assistant"]): string {
   if (change.kind === "op") return m.operations[change.label as keyof typeof m.operations] ?? change.label;
   return change.label || (change.kind === "row" ? m.rowEdits : m.textEdits);
+}
+
+function ChangeItem({ item, kind, partial, onReveal }: {
+  item: AssistantChange["items"][number];
+  kind: AssistantChange["kind"];
+  partial: boolean;
+  onReveal?: (path: string) => void;
+}) {
+  const m = useMessages().assistant;
+  let content: ReactNode;
+  let label = item.local_id;
+  if (kind === "text" && typeof item.before === "string" && typeof item.after === "string") {
+    content = <InlineDiff before={item.before} after={item.after} />;
+  } else if (kind === "row" && (Array.isArray(item.before) || Array.isArray(item.after))) {
+    const before = Array.isArray(item.before) ? item.before : null;
+    const after = Array.isArray(item.after) ? item.after : null;
+    label = before && after ? m.rowUpdate : after ? m.rowAdd : m.rowDelete;
+    content = <RowDiff item={{ before, after, headers: item.headers ?? [] }} />;
+  } else if (item.detail) {
+    label = m.operations[item.detail.operation] ?? item.detail.operation;
+    content = <OpBody item={item.detail} />;
+  } else if (!item.output) {
+    content = m.changeUnavailable;
+  }
+  return <div className={styles.historyItem}>
+    {(label || (partial && item.undone)) && <span className={styles.changeMeta}>
+      {[label, partial && item.undone ? m.undone : ""].filter(Boolean).join(" · ")}
+    </span>}
+    {content}
+    {item.output && <div className={styles.historyOutput}>
+      <span className={styles.changeMeta}>{item.output}</span>
+      {onReveal && !item.undone && <button type="button" className={styles.action}
+        title={m.revealOutput} aria-label={m.revealOutput + " · " + item.output}
+        onClick={() => item.output && onReveal(item.output)}><FolderIcon size={14} /></button>}
+    </div>}
+  </div>;
 }
 
 function Shell({ title, onClose, children, foot }: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
@@ -75,6 +112,7 @@ export function ChangesDialog({
     };
   }, [sessionId, version]);
 
+  const reveal = (path: string) => void dialogsBridge.revealFile(path).catch((err) => setError(errorText(err)));
   const list = [...(changes ?? [])].reverse();
   return (
     <Shell title={m.changes} onClose={onClose}>
@@ -84,6 +122,9 @@ export function ChangesDialog({
         {list.map((change) => {
           const undone = change.undone || change.items.every((item) => item.undone);
           const live = change.items.filter((item) => !item.undone).length;
+          const first = change.items.find((item) => !item.undone) ?? change.items[0];
+          const rest = change.items.filter((item) => item !== first);
+          const undoLabel = live > 1 ? format(m.undoChanges, { n: live }) : m.undo;
           return (
             <li key={change.id} className={styles.change} data-undone={undone || undefined}>
               <div className={styles.changeMain}>
@@ -91,27 +132,20 @@ export function ChangesDialog({
                 <span className={styles.changeMeta}>
                   {change.source_label} · {format(m.changeItems, { n: undone ? change.items.length : live })} · {time(change.at, locale)}
                 </span>
+                {first && <ChangeItem kind={change.kind} item={first} partial={!undone} onReveal={undone ? undefined : reveal} />}
+                {rest.length > 0 && <details className={styles.historyMore}>
+                  <summary>{format(m.moreChanges, { n: rest.length })}</summary>
+                  {rest.map((item) => <ChangeItem key={item.proposal} kind={change.kind} item={item} partial={!undone} onReveal={undone ? undefined : reveal} />)}
+                </details>}
               </div>
-              {change.items.map(({ proposal, output, undone: reverted }) => output && !reverted && (
-                <button
-                  key={proposal}
-                  type="button"
-                  className={styles.action}
-                  title={output}
-                  aria-label={m.revealOutput + " · " + output}
-                  onClick={() => dialogsBridge.revealFile(output).catch((err) => setError(errorText(err)))}
-                >
-                  <FolderIcon size={14} />
-                </button>
-              ))}
               {undone ? (
                 <span className={styles.changeMeta}>{m.undone}</span>
               ) : (
                 <button
                   type="button"
                   className={styles.action}
-                  aria-label={m.undo}
-                  title={m.undo}
+                  aria-label={undoLabel}
+                  title={undoLabel}
                   disabled={busy}
                   onClick={() => onUndo([change.id])}
                 >

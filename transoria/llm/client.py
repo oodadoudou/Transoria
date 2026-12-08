@@ -149,6 +149,7 @@ class ChatRequest:
     max_output_tokens: int | None = None
     tools: tuple[ToolSpec, ...] = ()
     on_partial: Callable[[str], None] | None = None
+    on_reasoning_partial: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -259,6 +260,7 @@ class HttpxChatTransport:
         request_log: RequestLogHandle | None,
         detect_stream_repetition: bool = False,
         on_partial: Callable[[str], None] | None = None,
+        on_reasoning_partial: Callable[[str], None] | None = None,
     ) -> TransportResult:
         if bool(payload.get("stream")):
             return await self._execute_streaming(
@@ -269,6 +271,7 @@ class HttpxChatTransport:
                 request_log=request_log,
                 detect_stream_repetition=detect_stream_repetition,
                 on_partial=on_partial,
+                on_reasoning_partial=on_reasoning_partial,
             )
         response = await self._get_client().post(
             url,
@@ -292,6 +295,7 @@ class HttpxChatTransport:
         request_log: RequestLogHandle | None = None,
         detect_stream_repetition: bool = False,
         on_partial: Callable[[str], None] | None = None,
+        on_reasoning_partial: Callable[[str], None] | None = None,
     ) -> TransportResult:
         import json
 
@@ -299,6 +303,7 @@ class HttpxChatTransport:
         stream_done = False
         calls: dict[int, dict] = {}
         reasoning: list[str] = []
+        last_reasoning_preview = 0.0
         last_preview = 0.0
         usage: Mapping[str, object] | None = None
         finish_reason: str | None = None
@@ -359,6 +364,9 @@ class HttpxChatTransport:
                         thought = delta.get("reasoning_content") or delta.get("reasoning")
                         if isinstance(thought, str):
                             reasoning.append(thought)
+                            if on_reasoning_partial and time.monotonic() - last_reasoning_preview >= 0.12:
+                                on_reasoning_partial("".join(reasoning))
+                                last_reasoning_preview = time.monotonic()
                         for part in delta.get("tool_calls") or ():
                             index = int(part.get("index", 0))
                             call = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
@@ -1157,6 +1165,7 @@ class LlmClient:
         *,
         model: ModelConfig,
         on_partial: Callable[[str], None] | None = None,
+        on_reasoning_partial: Callable[[str], None] | None = None,
     ) -> TransportResult:
         check_request_stop()
         handles_rpm = getattr(self.transport, "handles_rpm", False)
@@ -1166,6 +1175,8 @@ class LlmClient:
         observed = getattr(self.transport, "execute_observed", None)
         if callable(observed):
             extra = {"on_partial": on_partial} if on_partial and isinstance(self.transport, HttpxChatTransport) else {}
+            if on_reasoning_partial and model.thinking_enabled and isinstance(self.transport, HttpxChatTransport):
+                extra["on_reasoning_partial"] = on_reasoning_partial
             operation = observed(url, headers, payload, timeout, request_log, detect_stream_repetition, **extra)
         else:
             operation = self.transport.execute(url, headers, payload, timeout)
@@ -1459,6 +1470,7 @@ class LlmClient:
                 request.detect_stream_repetition,
                 model=request.model,
                 on_partial=request.on_partial,
+                on_reasoning_partial=request.on_reasoning_partial,
             )
         except LlmDegenerateOutputError:
             raise
@@ -1606,6 +1618,7 @@ class LlmClient:
                     request.detect_stream_repetition,
                     model=request.model,
                     on_partial=request.on_partial,
+                    on_reasoning_partial=request.on_reasoning_partial,
                 )
             except LlmDegenerateOutputError:
                 raise
@@ -1779,6 +1792,7 @@ class LlmClient:
                     request.detect_stream_repetition,
                     model=request.model,
                     on_partial=request.on_partial,
+                    on_reasoning_partial=request.on_reasoning_partial,
                 )
             except LlmDegenerateOutputError:
                 raise

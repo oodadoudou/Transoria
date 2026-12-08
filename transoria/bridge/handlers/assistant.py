@@ -20,6 +20,7 @@ from transoria.bridge.handlers.assistant_apply import (
     TaskAccess,
     language,
     load_workspace,
+    operation_detail,
 )
 from transoria.bridge.handlers.assistant_store import Session, SessionStore, now, visible_uncertainties
 from transoria.llm.client import LlmRequestError
@@ -1192,7 +1193,16 @@ def build_assistant_handlers(
     def changes(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         with session.store_lock:
-            return {"changes": store.read_changes(session)}
+            ledger = store.read_changes(session)
+            legacy_ops = [item for change in ledger if change.get("kind") == "op"
+                          for item in change["items"] if "detail" not in item]
+            if legacy_ops:
+                items, rejected = store.read_proposals(session)
+                by_id = {entry["id"]: entry for entry in [*items, *rejected] if entry.get("kind") == "op"}
+                for item in legacy_ops:
+                    if entry := by_id.get(item["proposal"]):
+                        item["detail"] = operation_detail(entry)
+            return {"changes": ledger}
 
     def resolve(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)

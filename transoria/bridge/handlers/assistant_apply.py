@@ -363,7 +363,8 @@ class Applier:
                     output, digest, warning = exports.deliver(operation, inputs, options["hashes"], options["output"])
                     if warning:
                         result.warnings.append(warning)
-                    applied.append({"proposal": entry["id"], "output": str(output), "after_hash": digest})
+                    applied.append({"proposal": entry["id"], "output": str(output), "after_hash": digest,
+                                    "detail": operation_detail(entry)})
                     continue
                 current_hash = file_sha256(path)
                 if current_hash != entry.get("target_hash"):
@@ -384,7 +385,8 @@ class Applier:
             if original_blob is None:
                 original_blob, batch_hash = blob, current_hash
             last_hash = file_sha256(path)
-            applied.append({"proposal": entry["id"], "blob": blob_name, "after_hash": last_hash})
+            applied.append({"proposal": entry["id"], "blob": blob_name, "after_hash": last_hash,
+                            "detail": operation_detail(entry)})
         return applied
 
     def undo(self, change: dict[str, object], proposal_ids: set[str] | None, result: ApplyResult) -> tuple[list[str], list[str]]:
@@ -439,6 +441,10 @@ def _replacement_inputs_unchanged(options: Mapping[str, object], original: Path,
     paths = {path for rule in options["rules"] for path in rule["paths"]}
     with zipfile.ZipFile(original) as before, zipfile.ZipFile(current) as after:
         return bool(paths) and all(path in after.namelist() and before.read(path) == after.read(path) for path in paths)
+
+
+def operation_detail(entry: Mapping[str, object]) -> dict[str, object]:
+    return {key: entry[key] for key in ("operation", "options", "count", "files") if key in entry}
 
 
 def _change_label(kind: str, group: Sequence[Mapping[str, object]]) -> str:

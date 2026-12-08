@@ -44,7 +44,7 @@ export function InlineDiff({ before, after }: { before: string; after: string })
   );
 }
 
-function RowDiff({ item }: { item: RowProposal }) {
+export function RowDiff({ item }: { item: Pick<RowProposal, "before" | "after" | "headers"> }) {
   const m = useMessages().assistant;
   const width = Math.max(item.headers.length, item.before?.length ?? 0, item.after?.length ?? 0);
   const cells = Array.from({ length: width }, (_, index) => ({
@@ -127,7 +127,7 @@ function Body({ item, draft, onDraft }: { item: AssistantProposal; draft: string
   return <InlineDiff before={item.original_dst} after={item.suggested_dst} />;
 }
 
-function OpBody({ item }: { item: OpProposal }) {
+export function OpBody({ item }: { item: Pick<OpProposal, "files" | "options" | "count"> }) {
   const m = useMessages().assistant;
   const more = item.files.length - SHOWN_FILES;
   const { hashes, books, output, ...parameters } = item.options ?? {};

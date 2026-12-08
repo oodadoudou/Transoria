@@ -72,7 +72,11 @@ export function AssistantPage() {
   const [reviewTab, setReviewTab] = useState<"proposals" | "uncertainties">("proposals");
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ text: string; success: boolean } | null>(null);
+  const notice = feedback?.text ?? null;
+  const setNotice = useCallback((text: string | null, success = false) => {
+    setFeedback(text ? { text, success } : null);
+  }, []);
   const [wholeBook, setWholeBook] = useState(false);
   const [taskBudget, setTaskBudget] = useState("");
   const [resumeBudget, setResumeBudget] = useState("");
@@ -151,7 +155,7 @@ export function AssistantPage() {
       const n = result.proposals.filter((item) => requested.has(item.id) && item.status === "accepted").length;
       lines.unshift(format(m.reviewApplied, { n }));
     }
-    setNotice(lines.length > 0 ? lines.join("\n") : null);
+    setNotice(lines.join("\n"), !!acceptedIds && !result.warnings.length && !result.skipped.length);
     if (result.glossary_changed) await reloadTranslationSettings();
   };
 
@@ -337,7 +341,8 @@ export function AssistantPage() {
   const reviewTotal = pendingCount + openUncertainties;
   const share = session.context.window ? Math.min(1, session.context.tokens / session.context.window) : 0;
   const title = session.sessions.find((item) => item.session_id === session.sessionId)?.title ?? m.newSession;
-  const error = session.error ?? notice;
+  const message = session.error ?? notice;
+  const success = !session.error && feedback?.success;
   const job = session.job;
   const jobStatusLabel = job
     ? {
@@ -521,7 +526,7 @@ export function AssistantPage() {
           />
         </div>
         <div className={styles.composerWrap}>
-          {error ? <p className={styles.error}>{error}</p> : null}
+          {message && <p role={success ? "status" : "alert"} className={success ? styles.successNotice : styles.error}>{message}</p>}
           <Composer
             draft={draft}
             wholeBook={wholeBook}

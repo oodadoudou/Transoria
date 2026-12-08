@@ -182,7 +182,12 @@ export function Chat({
           ))}
         </div>
       ) : null}
-      {running ? (
+      {running && doing.what === "thinking" && doing.text ? (
+        <details className={styles.steps}>
+          <summary className={styles.thoughtToggle}>{m.thinking}</summary>
+          <div className={styles.thinkingText}>{doing.text}</div>
+        </details>
+      ) : running ? (
         <div className={styles.doing}>
           <span className={styles.pulse} aria-hidden="true" />
           <span className={styles.shimmer}>
@@ -480,7 +485,12 @@ function Steps({ steps }: { steps: StepEvent[] }) {
         <ol className={styles.stepList}>
           {steps.map((step) => (
             <li key={step.seq}>
-              {step.kind === "thinking" ? <div className={styles.thinkingText}>{step.text}</div> : <ToolStep step={step} />}
+              {step.kind === "thinking" ? (
+                steps.length === 1 ? <div className={styles.thinkingText}>{step.text}</div> :
+                  <details><summary className={styles.thoughtToggle}>{m.thought}</summary>
+                    <div className={styles.thinkingText}>{step.text}</div>
+                  </details>
+              ) : <ToolStep step={step} />}
             </li>
           ))}
         </ol>
