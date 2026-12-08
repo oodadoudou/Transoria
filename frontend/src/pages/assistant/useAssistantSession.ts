@@ -42,6 +42,8 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   const [sessionId, setSessionIdState] = useState<string | null>(null);
   const [events, setEvents] = useState<AssistantEvent[]>([]);
   const [running, setRunning] = useState(false);
+  const [activity, setActivity] = useState<AssistantPoll["activity"]>(null);
+  const [stopping, setStopping] = useState(false);
   const [doing, setDoing] = useState<AssistantPoll["doing"]>({});
   const [usage, setUsage] = useState<AssistantUsage>(EMPTY_USAGE);
   const [context, setContext] = useState({ tokens: 0, window: 0 });
@@ -110,6 +112,8 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     if (done > 0 && done !== doneRef.current) onProposedRef.current();
     doneRef.current = done;
     setRunning(poll.running);
+    setActivity(poll.activity);
+    setStopping(poll.stopping);
     setDoing(poll.doing);
     setUsage(poll.usage);
     setContext({ tokens: poll.context_tokens, window: poll.context_window });
@@ -140,6 +144,8 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     setIdentity("");
     setEvents([]);
     setRunning(false);
+    setActivity(null);
+    setStopping(false);
     setDoing({});
     setUsage(EMPTY_USAGE);
     setContext({ tokens: 0, window: 0 });
@@ -262,7 +268,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
       extra?: { target_ids?: string[]; budget_tokens?: number },
     ) => {
       if (!sessionId) return;
-      const result = await run(() => assistantBridge.jobAction(sessionId, action, extra));
+      const result = await run(() => assistantBridge.jobAction(sessionId, action, { ...extra, job_id: job?.id }));
       if (!result) return;
       if (result.sources) setSources(result.sources);
       if (result.job !== undefined) setJob(result.job);
@@ -276,7 +282,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
       }
       await catchUp();
     },
-    [sessionId, run, catchUp],
+    [sessionId, job?.id, run, catchUp],
   );
 
   const changeIdentity = useCallback(
@@ -323,6 +329,8 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     newSession: () => setSessionId(null),
     events,
     running,
+    activity,
+    stopping,
     doing,
     usage,
     context,
@@ -337,7 +345,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     error,
     setError,
     send,
-    stop: () => sessionId && run(() => assistantBridge.stop(sessionId)),
+    stop: () => sessionId && run(() => assistantBridge.stop(sessionId, activity)),
     compact,
     remove,
     rename,

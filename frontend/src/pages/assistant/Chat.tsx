@@ -76,6 +76,8 @@ export function buildBlocks(events: AssistantEvent[]): Block[] {
 interface ChatProps {
   events: AssistantEvent[];
   running: boolean;
+  stopping?: boolean;
+  chatStart?: number;
   doing: AssistantPoll["doing"];
   canAnswer: boolean;
   busy?: boolean;
@@ -94,6 +96,8 @@ interface ChatProps {
 export function Chat({
   events,
   running,
+  stopping,
+  chatStart,
   doing,
   canAnswer,
   busy = false,
@@ -109,7 +113,10 @@ export function Chat({
   onRewind,
 }: ChatProps) {
   const m = useMessages().assistant;
-  const blocks = buildBlocks(events);
+  const blocks = buildBlocks(events).filter((block) =>
+    !("event" in block && block.event.kind === "plan" &&
+      ((block.event.job_id && block.event.job_id === currentReview?.jobId) ||
+       (chatStart !== undefined && block.event.seq >= chatStart))));
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
   const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending");
   const showInline = !running && inlineTexts.length > 0 && inlineTexts.length <= 3 && !!onResolve;
@@ -183,7 +190,7 @@ export function Chat({
           ))}
         </div>
       ) : null}
-      {running && doing.what === "thinking" && doing.text ? (
+      {running && !stopping && doing.what === "thinking" && doing.text ? (
         <details className={styles.steps}>
           <summary className={styles.thoughtToggle}>{m.thinking}</summary>
           <div className={styles.thinkingText}>{doing.text}</div>
@@ -192,7 +199,7 @@ export function Chat({
         <div className={styles.doing}>
           <span className={styles.pulse} aria-hidden="true" />
           <span className={styles.shimmer}>
-            {doing.what === "reply" ? doing.text : doing.what === "job" && doing.label
+            {stopping ? m.stoppingTurn : doing.what === "reply" ? doing.text : doing.what === "job" && doing.label
               ? doing.label
               : doing.what === "tool" && doing.tool
                 ? m.tools[doing.tool]

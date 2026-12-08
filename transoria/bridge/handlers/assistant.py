@@ -439,13 +439,22 @@ def build_assistant_handlers(
             )
         return "\n".join(lines)
 
-    def start(session: Session, target: Callable[[], None], before: Callable[[], None] | None = None) -> None:
-        with session.lock:
+    def start(
+        session: Session, target: Callable[[], None], before: Callable[[], None] | None = None,
+        *, job_id: str = "", compacting: bool = False,
+    ) -> None:
+        with session.command_lock, session.lock:
             if session.running:
                 raise BridgeError.invalid_argument("this session is still working.", field="session_id")
             session.running = True
+            if job_id:
+                session.activity = {"kind": "job", "job_id": job_id}
+            elif compacting:
+                session.activity = {"kind": "compact"}
+            else:
+                session.activity = {"kind": "chat", "from_seq": len(session.events) + 1}
             session.stop = threading.Event()
-            session.doing = {"what": "thinking"}
+            session.doing = {"what": "loading" if job_id else "thinking"}
         if before is not None:
             before()
 
@@ -462,6 +471,7 @@ def build_assistant_handlers(
                 emit(session, "error", {"code": "assistant.error", "message": f"{type(exc).__name__}: {exc}"[:1000]})
             finally:
                 with session.lock:
+                    session.activity = {}
                     session.running = False
                     session.doing = {}
                     session.loop = session.task = None
@@ -520,7 +530,7 @@ def build_assistant_handlers(
                 store.write_job(session, state)
 
         def job_event(kind: str, data: Mapping[str, object]) -> None:
-            emit(session, kind, data)
+            emit(session, kind, {**data, "job_id": job.id} if kind == "plan" else data)
             if kind == "usage":
                 job.tokens_used += int(data.get("input_tokens") or 0) + int(data.get("output_tokens") or 0)
                 for key in ("input_tokens", "output_tokens", "cached_input_tokens"):
@@ -636,6 +646,8 @@ def build_assistant_handlers(
                 budget_tokens=budget_tokens,
             )
             with session.store_lock:
+                with session.lock:
+                    session.activity = {"kind": "job", "job_id": job.id}
                 store.write_job(session, job)
             _run_job_worker(session, job, backoff_base=backoff_base)
             return
@@ -761,25 +773,27 @@ def build_assistant_handlers(
         session = session_of(payload)
         cursor = payload.get("cursor")
         after = cursor if isinstance(cursor, int) and cursor >= 0 else 0
-        with session.lock:
-            sources = [dict(item) for item in session.sources]
-            snapshot_base = {
-                **session.summary(),
-                "events": [event for event in session.events if int(event.get("seq", 0)) > after],
-                "cursor": len(session.events),
-                "doing": dict(session.doing),
-                "usage": session.usage.to_dict(),
-                "context_tokens": session.context_tokens,
-                "context_window": session.context_window or DEFAULT_CONTEXT_WINDOW,
-                "sources": sources,
-                "backup": session.backup,
-                "identity": session.identity,
-            }
-        _, ambiguous = suggest_workspace_roles(sources)
         with session.store_lock:
+            with session.lock:
+                sources = [dict(item) for item in session.sources]
+                snapshot_base = {
+                    **session.summary(),
+                    "events": [event for event in session.events if int(event.get("seq", 0)) > after],
+                    "cursor": len(session.events),
+                    "doing": dict(session.doing),
+                    "activity": dict(session.activity) or None,
+                    "stopping": session.running and session.stop.is_set(),
+                    "usage": session.usage.to_dict(),
+                    "context_tokens": session.context_tokens,
+                    "context_window": session.context_window or DEFAULT_CONTEXT_WINDOW,
+                    "sources": sources,
+                    "backup": session.backup,
+                    "identity": session.identity,
+                }
             job = store.read_job(session)
             prop_items, _ = store.read_proposals(session)
             unc_items, decisions = store.read_uncertainties(session)
+        _, ambiguous = suggest_workspace_roles(sources)
         return {
             **snapshot_base,
             "job": job.snapshot() if job else None,
@@ -792,10 +806,14 @@ def build_assistant_handlers(
     def stop(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         with session.lock:
-            session.stop.set()
-            if session.loop is not None and session.task is not None:
-                session.loop.call_soon_threadsafe(session.task.cancel)
+            if "activity" not in payload or payload["activity"] == session.activity:
+                signal_stop(session)
             return session.summary()
+
+    def signal_stop(session: Session) -> None:
+        session.stop.set()
+        if session.loop is not None and session.task is not None:
+            session.loop.call_soon_threadsafe(session.task.cancel)
 
     def sessions(_payload: Mapping[str, object]) -> dict[str, object]:
         return {"sessions": store.summaries()}
@@ -1052,6 +1070,11 @@ def build_assistant_handlers(
 
     def job_action(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
+        # Serialize job commands with new turns, including validation and checkpoint writes.
+        with session.command_lock:
+            return dispatch_job_action(session, payload)
+
+    def dispatch_job_action(session: Session, payload: Mapping[str, object]) -> dict[str, object]:
         action = str(payload.get("action") or "")
         if action not in {"resume", "pause", "cancel", "retry_failed", "confirm_targets", "confirm_version_change"}:
             raise BridgeError.invalid_argument(
@@ -1060,21 +1083,23 @@ def build_assistant_handlers(
             )
         raw_backoff = payload.get("backoff_base")
         backoff_base = float(raw_backoff) if isinstance(raw_backoff, (int, float)) and raw_backoff >= 0 else 1.5
-        if action == "pause":
-            stop(payload)
-            with session.store_lock:
-                job = store.read_job(session)
-            return {"job": job.snapshot() if job else None}
-        if action == "cancel":
-            with session.store_lock:
-                job = store.read_job(session)
-                if job is not None:
+        with session.store_lock:
+            job = store.read_job(session)
+            if payload.get("job_id") and (job is None or job.id != payload["job_id"]):
+                raise BridgeError.invalid_argument("the selected job has changed.", field="job_id")
+            if action in {"pause", "cancel"}:
+                if job and action == "cancel":
                     job.status = "cancelled"
                     job.pause_reason = "user_cancelled"
                     job.recovery_hint = ""
                     store.write_job(session, job)
-                stop(payload)
-            return {"job": job.snapshot() if job else None}
+                with session.lock:
+                    if job and session.activity.get("job_id") == job.id:
+                        signal_stop(session)
+                return {"job": job.snapshot() if job else None}
+        with session.lock:
+            if session.running:
+                raise BridgeError.invalid_argument("this session is still working.", field="session_id")
         if action == "confirm_version_change":
             with session.store_lock:
                 job = store.read_job(session)
@@ -1101,7 +1126,7 @@ def build_assistant_handlers(
                 job = store.read_job(session)
             assert job is not None
             models()
-            start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base))
+            start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base), job_id=job.id)
             return {"job": job.snapshot(workspace)}
         if action == "confirm_targets":
             chosen_ids = payload.get("target_ids")
@@ -1136,7 +1161,7 @@ def build_assistant_handlers(
             )
             with session.store_lock:
                 store.write_job(session, rebuilt)
-            start(session, lambda: _run_job_worker(session, rebuilt, backoff_base=backoff_base))
+            start(session, lambda: _run_job_worker(session, rebuilt, backoff_base=backoff_base), job_id=rebuilt.id)
             return {"job": rebuilt.snapshot(workspace), "sources": sources}
 
         with session.store_lock:
@@ -1164,7 +1189,7 @@ def build_assistant_handlers(
                         unit.error = ""
                 store.write_job(session, job)
         models()
-        start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base))
+        start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base), job_id=job.id)
         return {"job": job.snapshot()}
 
     def set_backup(payload: Mapping[str, object]) -> dict[str, object]:
@@ -1349,7 +1374,7 @@ def build_assistant_handlers(
 
             run_async(session, main)
 
-        start(session, work)
+        start(session, work, compacting=True)
         return session.summary()
 
     def context(payload: Mapping[str, object]) -> dict[str, object]:

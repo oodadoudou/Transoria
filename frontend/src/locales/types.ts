@@ -1188,6 +1188,10 @@ export interface Messages {
     confirmVersionChange: string;
     termGlobal: string;
     dropHint: string;
+    turnPlan: string;
+    checkPassages: string;
+    summarizeFindings: string;
+    stoppingTurn: string;
     jobRunning: string;
     jobPaused: string;
     jobCompleted: string;

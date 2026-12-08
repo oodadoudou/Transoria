@@ -606,6 +606,43 @@ def test_interrupt_background_review_records_actual_checkpoint(tmp_path: Path, a
     assert checkpoint["reason"] == reason and checkpoint["done"] == 0 < checkpoint["total"]
 
 
+def test_paused_job_controls_cannot_interrupt_a_later_chat_turn(tmp_path: Path) -> None:
+    transport = BlockingTransport()
+    env = _env(tmp_path, transport)
+    sid = env.call("send", {"message": "整书校对", "mode": "job", "sources": [TASK_SOURCE]})["session_id"]
+
+    def wait_for_call(expected: int) -> dict:
+        deadline = time.monotonic() + 5
+        while len(transport.started) < expected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(transport.started) == expected
+        return env.call("poll", {"session_id": sid})
+
+    state = wait_for_call(1)
+    job_id = state["job"]["id"]
+    assert state["activity"] == {"kind": "job", "job_id": job_id}
+    command = {"session_id": sid, "job_id": job_id}
+    with pytest.raises(BridgeError):
+        env.call("job_action", {**command, "job_id": "older", "action": "pause"})
+    assert not env.call("poll", {"session_id": sid})["stopping"]
+    env.call("job_action", {**command, "action": "pause"})
+    assert env.wait(sid)["job"]["status"] == "paused"
+
+    env.call("send", {"session_id": sid, "message": "只判断性别错误", "mode": "chat"})
+    chat = wait_for_call(2)
+    user = next(e for e in reversed(chat["events"]) if e["kind"] == "user")
+    assert chat["activity"] == {"kind": "chat", "from_seq": user["seq"]}
+    with pytest.raises(BridgeError):
+        env.call("job_action", {**command, "action": "resume", "budget_tokens": 12345})
+    assert env.call("job_action", {**command, "action": "pause"})["job"]["status"] == "paused"
+    assert env.call("job_action", {**command, "action": "cancel"})["job"]["status"] == "cancelled"
+    env.call("stop", {"session_id": sid, "activity": state["activity"]})
+    live = env.call("poll", {"session_id": sid})
+    assert live["running"] and not live["stopping"] and live["job"]["budget_tokens"] == 0
+    env.call("stop", {"session_id": sid})
+    assert env.wait(sid)["activity"] is None
+
+
 def test_overlapping_session_saves_survive_reopen(tmp_path: Path) -> None:
     from concurrent.futures import ThreadPoolExecutor
     from transoria.bridge.handlers.assistant_store import SessionStore

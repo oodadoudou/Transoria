@@ -1539,3 +1539,41 @@
   color: var(--muted);
   font-size: 13px;
 }
+
+.progressPlan {
+  flex: none;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.planToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.planToggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.planToggle strong, .planToggle svg { flex: none; }
+.planNow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.livePlanList {
+  position: relative;
+  max-height: min(17vh, 156px);
+  overflow-y: auto;
+  list-style: none;
+  margin: 3px 0;
+  padding: 0 0 0 20px;
+}
+
+.livePlanList .planStep { padding: 1px 0; overflow-wrap: anywhere; }
+.livePlanList [data-status="failed"] .planMark { color: var(--danger); }
+.livePlanList [data-status="doing"] .planMark { color: var(--ink); font-size: 9px; }

@@ -107,6 +107,8 @@ class Session:
     backup: bool | None = None
     backed_up: list[str] = field(default_factory=list)
     running: bool = False
+    activity: dict[str, object] = field(default_factory=dict)
+    command_lock: threading.RLock = field(default_factory=threading.RLock)
     doing: dict[str, object] = field(default_factory=dict)
     stop: threading.Event = field(default_factory=threading.Event)
     loop: asyncio.AbstractEventLoop | None = None
@@ -319,7 +321,7 @@ class SessionStore:
         if not data or not data.get("id"):
             return None
         job = JobState.from_dict(data)
-        if not session.running and job.recover_after_restart():
+        if session.activity.get("job_id") != job.id and job.recover_after_restart():
             self.write_job(session, job)
         return job
 

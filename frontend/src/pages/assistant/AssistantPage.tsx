@@ -15,6 +15,7 @@ import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfile
 import { useModuleSettings, useSettingsStore } from "@/store/useSettingsStore";
 import { useTaskStore } from "@/store/useTaskStore";
 import { Chat } from "./Chat";
+import { ProgressPlan } from "./ProgressPlan";
 import { Composer } from "./Composer";
 import { BackupDialog, ChangesDialog, ContextDialog, compactNumber } from "./Dialogs";
 import { localId } from "./ProposalCard";
@@ -344,16 +345,20 @@ export function AssistantPage() {
   const message = session.error ?? notice;
   const success = !session.error && feedback?.success;
   const job = session.job;
-  const jobStatusLabel = job
+  const ownsJob = !!job && session.activity?.kind === "job" && session.activity.job_id === job.id;
+  const chatStart = session.activity?.kind === "chat" ? session.activity.from_seq : undefined;
+  let jobStatusLabel = job
     ? {
-        running: m.jobRunning,
-        paused: m.jobPaused,
-        completed: m.jobCompleted,
+        running: messages.status.running,
+        paused: messages.status.paused,
+        completed: messages.status.completed,
         partial: m.jobPartial,
         pending_confirm: m.jobPendingConfirm,
         cancelled: m.jobCancelled,
       }[job.status]
     : "";
+  if (ownsJob && session.stopping) jobStatusLabel = messages.status.pausing;
+  else if (ownsJob && job.status === "paused" && session.doing.what === "loading") jobStatusLabel = m.loading;
 
   return (
     <div
@@ -445,16 +450,11 @@ export function AssistantPage() {
         {job ? (
           <div className={styles.jobStrip}>
             <div className={styles.jobStripMain}>
-              <span className={styles.jobStatus}>{jobStatusLabel}</span>
+              <span className={styles.jobStatus}>{m.wholeBookJob} · {jobStatusLabel}</span>
               <span className={styles.jobProgress}>
                 {format(m.jobUnits, { done: job.counts.done, total: job.counts.total })}
               </span>
-              {job.current_unit ? (
-                <span className={styles.jobCurrent}>
-                  {job.current_unit.work} · {job.current_unit.chapter}
-                </span>
-              ) : null}
-              {job.status === "paused" && job.recovery_hint && (
+              {job.status === "paused" && job.pause_reason !== "user_paused" && job.recovery_hint && (
                 <span className={styles.jobCurrent}>{job.recovery_hint}</span>
               )}
               <span className={styles.jobCoverage}>
@@ -464,7 +464,7 @@ export function AssistantPage() {
               </span>
             </div>
             <span className={styles.jobStripActions}>
-              {session.running ? (
+              {ownsJob && job.status === "running" && !session.stopping ? (
                 <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("pause")}>
                   {m.jobPause}
                 </button>
@@ -506,11 +506,19 @@ export function AssistantPage() {
             </span>
           </div>
         ) : null}
+        {chatStart !== undefined ? (
+          <ProgressPlan key={`chat-${session.sessionId}-${chatStart}`} events={session.events}
+            chatStart={chatStart} doing={session.doing} stopping={session.stopping} />
+        ) : job && (!session.running || ownsJob) && job.units.length > 0 ? (
+          <ProgressPlan key={`${job.id}-${ownsJob}`} job={job} active={ownsJob} />
+        ) : null}
         <div className={styles.scroll} ref={scrollRef}>
           <Chat
             events={session.events}
             running={session.running}
             doing={session.doing}
+            stopping={session.stopping}
+            chatStart={chatStart}
             canAnswer={!!model}
             busy={busy}
             inlineProposals={proposals}

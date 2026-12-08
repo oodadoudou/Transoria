@@ -653,7 +653,7 @@ export type AssistantEvent = { seq: number; at: string } & (
     }
   | { kind: "ask"; question: string; options: string[] }
   | { kind: "note"; text: string }
-  | { kind: "plan"; steps: PlanStep[] }
+  | { kind: "plan"; job_id?: string; steps: PlanStep[] }
   | { kind: "proposals"; count: number }
   | { kind: "uncertainties"; count: number }
   | { kind: "job_checkpoint"; reason: string; message: string; done: number; total: number }
@@ -711,6 +711,8 @@ export interface AssistantSessionSummary {
 }
 
 export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> {
+  activity: { kind: "chat"; from_seq: number } | { kind: "job"; job_id: string } | { kind: "compact" } | null;
+  stopping: boolean;
   events: AssistantEvent[];
   cursor: number;
   doing: {
@@ -828,8 +830,8 @@ export const assistantBridge = {
   poll(sessionId: string, cursor: number): Promise<AssistantPoll> {
     return call("assistant.poll", { session_id: sessionId, cursor });
   },
-  stop(sessionId: string): Promise<AssistantSessionSummary> {
-    return call("assistant.stop", { session_id: sessionId });
+  stop(sessionId: string, activity?: AssistantPoll["activity"]): Promise<AssistantSessionSummary> {
+    return call("assistant.stop", { session_id: sessionId, activity });
   },
   sessions(): Promise<{ sessions: AssistantSessionSummary[] }> {
     return call("assistant.sessions", {});
@@ -905,7 +907,7 @@ export const assistantBridge = {
   jobAction(
     sessionId: string,
     action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets" | "confirm_version_change",
-    extra?: { target_ids?: string[]; budget_tokens?: number },
+    extra?: { target_ids?: string[]; budget_tokens?: number; job_id?: string },
   ): Promise<{ job: AssistantJobSnapshot | null; sources?: AssistantSource[] }> {
     return call("assistant.job_action", { session_id: sessionId, action, ...(extra ?? {}) });
   },
