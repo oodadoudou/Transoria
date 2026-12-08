@@ -52,7 +52,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   const [identity, setIdentity] = useState("");
   const [job, setJob] = useState<AssistantJobSnapshot | null>(null);
   const [ambiguousWorks, setAmbiguousWorks] = useState<AmbiguousWork[]>([]);
-  const [uncertaintyCount, setUncertaintyCount] = useState(0);
   const [termDecisions, setTermDecisions] = useState<AssistantTermDecision[]>([]);
   const [error, setError] = useState<string | null>(null);
   const cursorRef = useRef(0);
@@ -122,7 +121,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     setIdentity(poll.identity);
     setJob(poll.job ?? null);
     setAmbiguousWorks(poll.ambiguous_works ?? []);
-    setUncertaintyCount(poll.uncertainty_count ?? 0);
     setTermDecisions(poll.term_decisions ?? []);
   }, []);
 
@@ -152,7 +150,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     setBackup(null);
     setJob(null);
     setAmbiguousWorks([]);
-    setUncertaintyCount(0);
     setTermDecisions([]);
     setError(null);
     if (!sessionId) return;
@@ -351,7 +348,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     job,
     ambiguousWorks,
     setAmbiguousWorks,
-    uncertaintyCount,
     termDecisions,
     error,
     setError,

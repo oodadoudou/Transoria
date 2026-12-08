@@ -5,8 +5,9 @@ import { CheckIcon, CloseIcon, EditIcon } from "@/components/Icon";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useMessages } from "@/locales";
 import { MiniMarkdown } from "./MiniMarkdown";
-import { Action, BatchCard, InlineDiff, ProposalCard, localId, type Resolve } from "./ProposalCard";
-import { readReviewView, saveReviewView, type ReviewFilter, type ReviewTab } from "./reviewView";
+import { splitDiff } from "../translation/AiReviewPanel";
+import { Action, BatchCard, ProposalCard, localId, type Resolve } from "./ProposalCard";
+import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewFilter, type ReviewTab } from "./reviewView";
 import styles from "./Panels.module.css";
 
 export type ResolveUncertainty = (
@@ -172,7 +173,9 @@ export function Proposals({
     [visible, issues, m.table, m.epubOps],
   );
   const status = useMemo(() => new Map(proposals.map((item) => [item.id, item.status])), [proposals]);
-  const pendingCount = proposals.filter((item) => item.status === "pending").length;
+  const counts = proposalCounts(proposals, rejected);
+  const pendingCount = counts.pending;
+  const complete = filter === "pending" && !pendingCount && counts.accepted + counts.rejected > 0;
 
   const units = useMemo(() => {
     const list: Unit[] = [];
@@ -330,15 +333,15 @@ export function Proposals({
             <CloseIcon size={14} />
           </button>
         </div>
-        {tab === "proposals" && (
+        {tab === "proposals" && !complete && (
           <div className={styles.reviewToolbar}>
             <select aria-label={m.reviewStatus} value={filter}
               onChange={(event) => changeView(tab, event.target.value as ReviewFilter)}>
               <option value="pending">{m.reviewPending} ({pendingCount})</option>
-              <option value="accepted">{m.accepted} ({proposals.filter((item) => item.status === "accepted").length})</option>
+              <option value="accepted">{m.accepted} ({counts.accepted})</option>
               <option value="rejected">{m.reviewRejected} ({rejected.length})</option>
             </select>
-            {filter === "pending" && (
+            {filter === "pending" && pendingCount > 0 && (
               <span className={styles.groupActions}>
                 {pendingSelected > 0 && <>
                   <Button size="sm" variant="quiet" disabled={busy} onClick={() => resolveSelected("reject")}>
@@ -365,7 +368,16 @@ export function Proposals({
               <UncertaintyCard key={item.id} item={item} busy={busy} onResolve={onResolveUncertainty} />
             ))}
           </> : <>
-            {sections.length === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
+            {complete ? (
+              <div className={styles.reviewComplete}>
+                <strong role="status"><CheckIcon size={16} />{reviewLabel(m, counts)}</strong>
+                <div>
+                  {counts.accepted > 0 && <Button size="sm" variant="ghost" onClick={() => changeView(tab, "accepted")}>{m.accepted} ({counts.accepted})</Button>}
+                  {counts.rejected > 0 && <Button size="sm" variant="ghost" onClick={() => changeView(tab, "rejected")}>{m.reviewRejected} ({counts.rejected})</Button>}
+                  {openUncertainties > 0 && <Button size="sm" variant="ghost" onClick={() => changeView("uncertainties")}>{m.uncertainties} ({openUncertainties})</Button>}
+                </div>
+              </div>
+            ) : sections.length === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
             {sections.map((section) => {
               const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);
               return (
@@ -415,6 +427,13 @@ export function Proposals({
   );
 }
 
+function repeatsReplacement(candidate: string, before: string, replacements: string[]): boolean {
+  if (replacements.includes(candidate)) return true;
+  const parts = candidate.split(/\s*(?:→|->)\s*/);
+  if (parts.length !== 2 || !parts[0] || !before.includes(parts[0])) return false;
+  return replacements.includes(before.replace(parts[0], () => parts[1]));
+}
+
 function UncertaintyCard({
   item,
   busy,
@@ -443,54 +462,77 @@ function UncertaintyCard({
           ? m.resolvedTerm
           : "";
 
+  const replacements = item.replacements ?? [];
+  const edited = item.status === "edited" && !!item.resolution;
+  const options = edited ? [item.resolution!] : replacements;
+  const comparisons = options.map(text => ({ text, diff: splitDiff(item.dst, text) }));
+  const before = comparisons.length === 1 ? comparisons[0].diff.before : null;
+  const candidates = item.candidates.filter(text => text !== item.dst && !repeatsReplacement(text, item.dst, options));
+  const evidence = item.evidence?.trim();
+  const context = item.context_quote?.trim();
+
   return (
-    <article className={`${styles.card} ${resolved ? styles.cardDone : ""}`.trim()}>
-      <div className={styles.cardHead}>
-        <span className={styles.targetMeta}>{alignment ? m.alignmentFinding : item.src?.trim() ? m.modelFinding : m.contextOnly}</span>
-        <span className={styles.segmentId}>{localId(item.segment_id)}{rangeEnd && ` – ${rangeEnd}`}</span>
-        {item.source_label ? <span className={styles.targetMeta}>{item.source_label}</span> : null}
-        {item.ref_segment_id ? (
-          <span className={styles.refMeta}>
-            {m.refSegment} {localId(item.ref_segment_id)}
-          </span>
-        ) : null}
-        {statusLabel ? <span className={styles.changeMeta}>{statusLabel}</span> : null}
-      </div>
-      <p className={styles.uncertaintyQuestion}>{item.question}</p>
-      {item.reason ? <p className={styles.reason}>{!alignment && <strong>{m.uncertaintyReason} · </strong>}{item.reason}</p> : null}
-      {item.evidence && <blockquote className={styles.source}>{item.evidence}</blockquote>}
-      {item.context_quote && <blockquote className={styles.source}>{localId(item.context_segment_id ?? "")} · {item.context_quote}</blockquote>}
-      {item.model_reply && <details open>
-        <summary>{m.turnReply}</summary>
-        <MiniMarkdown text={item.model_reply} />
-      </details>}
-      {item.replacements?.map((text) => (
-        <div key={text} className={styles.groupHead}>
-          <InlineDiff before={item.dst} after={text} />
-          {!resolved && onResolve && <Button size="sm" variant="ghost" disabled={busy}
-            onClick={() => onResolve(item.id, "edit", { dst: text })}>{m.accept}</Button>}
+    <article className={`${styles.card} ${styles.doubtCard} ${resolved ? styles.cardDone : ""}`.trim()}>
+      <header className={styles.doubtHeader}>
+        <div className={styles.doubtMeta}>
+          <span className={styles.segmentId}>{localId(item.segment_id)}{rangeEnd && ` – ${rangeEnd}`}</span>
+          <span>{alignment ? m.alignmentFinding : item.src?.trim() ? m.modelFinding : m.contextOnly}</span>
+          <span className={styles.targetMeta} title={item.source_label}>{item.source_label}</span>
+          {statusLabel && <strong>{statusLabel}</strong>}
         </div>
-      ))}
-      {item.candidates.length > 0 && <div>
-        <span className={styles.source}>{m.possibleReadings}</span>
-        <ul>{item.candidates.map((text, i) => (
-          <li key={i}>{text}{" "}
-            {!resolved && !alignment && onResolve && !item.replacements?.length && item.candidates.includes(item.dst)
-              && item.dst.trim() && text !== item.dst && text.includes(item.dst) && (
-                <Action label={m.manualEdit} disabled={busy} onClick={() => { setDraft(text); setMode("edit"); }}>
-                  <EditIcon size={14} />
-                </Action>
-              )}
-          </li>
-        ))}</ul>
-      </div>}
-      {item.missing_evidence ? (
-        <p className={styles.source}>
-          {m.missingEvidence}: {item.missing_evidence}
-        </p>
-      ) : null}
-      {item.src ? <p className={styles.source}>{item.src}</p> : null}
-      {item.status === "edited" && item.resolution ? <InlineDiff before={item.dst} after={item.resolution} /> : item.dst ? <p className={styles.inlineDiff}>{rangeEnd && <span className={styles.source}>{m.firstParagraph} · </span>}{item.dst}</p> : null}
+        <h3 className={styles.uncertaintyQuestion}>{item.question}</h3>
+      </header>
+
+      <dl className={styles.doubtPassages}>
+        {!!item.src?.trim() && <div>
+          <dt>{m.termSrc}</dt>
+          <dd>{item.src}{item.ref_segment_id && <small>{m.refSegment} {localId(item.ref_segment_id)}</small>}</dd>
+        </div>}
+        {item.dst && <div>
+          <dt>{edited ? m.beforeEdit : m.currentTranslation}</dt>
+          <dd>{rangeEnd && <small>{m.firstParagraph}</small>}
+            {before ? <>{before[0]}{before[1] && <del>{before[1]}</del>}{before[2]}</> : item.dst}
+          </dd>
+        </div>}
+        {comparisons.map(({ text, diff }) => (
+          <div className={styles.doubtSuggestion} key={text}>
+            <dt>{edited ? m.appliedTranslation : m.suggestedTranslation}</dt>
+            <dd>{diff.after[0]}{diff.after[1] && <ins>{diff.after[1]}</ins>}{diff.after[2]}</dd>
+            {!resolved && onResolve && <Button size="sm" disabled={busy}
+              onClick={() => onResolve(item.id, "edit", { dst: text })}>{m.accept}</Button>}
+          </div>
+        ))}
+        {item.status === "term_decided" && item.resolution && <div>
+          <dt>{m.resolvedTerm}</dt><dd>{item.resolution}</dd>
+        </div>}
+        {candidates.length > 0 && <div>
+          <dt>{m.possibleReadings}</dt>
+          <dd><ul className={styles.doubtCandidates}>{candidates.map(text => (
+            <li key={text}>{text}
+              {!resolved && !alignment && onResolve && !replacements.length && item.candidates.includes(item.dst)
+                && item.dst.trim() && text.includes(item.dst) && (
+                  <Action label={m.manualEdit} disabled={busy} onClick={() => { setDraft(text); setMode("edit"); }}>
+                    <EditIcon size={14} />
+                  </Action>
+                )}
+            </li>
+          ))}</ul></dd>
+        </div>}
+      </dl>
+
+      <div className={styles.doubtBasis}>
+        {item.reason && <p><strong>{m.uncertaintyReason}</strong>{item.reason}</p>}
+        {item.missing_evidence && <p><strong>{m.missingEvidence}</strong>{item.missing_evidence}</p>}
+        {(evidence || context) && <details>
+          <summary>{m.reviewEvidence}</summary>
+          {evidence && <blockquote>{evidence}</blockquote>}
+          {context && <blockquote><strong>{m.context} {localId(item.context_segment_id ?? "")}</strong>{context}</blockquote>}
+        </details>}
+        {item.model_reply && <details>
+          <summary>{m.turnReply}</summary>
+          <MiniMarkdown text={item.model_reply} />
+        </details>}
+      </div>
       {!resolved && onResolve ? (
         mode === "edit" ? (
           <div className={styles.uncertaintyForm}>

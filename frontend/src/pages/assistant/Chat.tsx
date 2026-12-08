@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { AmbiguousWork, AssistantEvent, AssistantPoll, AssistantProposal, PlanStep, TextProposal } from "@/bridge";
+import type { AmbiguousWork, AssistantEvent, AssistantJobSnapshot, AssistantPoll, AssistantProposal, PlanStep, TextProposal } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
 import { reviewFailureReason } from "@/components/failureType";
 import { format, useMessages } from "@/locales";
@@ -85,7 +85,10 @@ interface ChatProps {
   canAnswer: boolean;
   busy?: boolean;
   inlineProposals?: AssistantProposal[];
-  currentReview?: { jobId: string; pending: number; uncertainties: number; failed: number };
+  reviewTitle: string;
+  hasEdits: boolean;
+  openUncertainties: number;
+  currentJob?: AssistantJobSnapshot | null;
   onResolve?: Resolve;
   onConfirmTargets?: (targetIds: string[]) => void;
   onRetryFailed?: () => void;
@@ -105,7 +108,10 @@ export function Chat({
   canAnswer,
   busy = false,
   inlineProposals = [],
-  currentReview,
+  reviewTitle,
+  hasEdits,
+  openUncertainties,
+  currentJob,
   onResolve,
   onConfirmTargets,
   onRetryFailed,
@@ -118,8 +124,9 @@ export function Chat({
   const m = useMessages().assistant;
   const blocks = buildBlocks(events).filter((block) =>
     !("event" in block && block.event.kind === "plan" &&
-      ((block.event.job_id && block.event.job_id === currentReview?.jobId) ||
+      ((block.event.job_id && block.event.job_id === currentJob?.id) ||
        (chatStart !== undefined && block.event.seq >= chatStart))));
+  const latestReview = blocks.filter(block => "review" in block || ("event" in block && block.event.kind === "job_summary")).at(-1);
   const latestSummary = events.filter((event) => event.kind === "job_summary").at(-1);
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
   const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending");
@@ -130,9 +137,10 @@ export function Chat({
       {blocks.map((block, position) => {
         if ("steps" in block) return <Steps key={block.key} steps={block.steps} />;
         if ("review" in block) {
+          if (block !== latestReview || !hasEdits) return null;
           return (
             <button key={block.key} type="button" className={styles.reviewLink} onClick={() => onOpenProposals("proposals")}>
-              {format(m.reviewProposals, { n: block.review })}
+              {reviewTitle}
             </button>
           );
         }
@@ -140,9 +148,9 @@ export function Chat({
         return (
           <EventBlock
             key={block.key}
-            event={block.event.kind === "job_summary" && block.event.seq === latestSummary?.seq && currentReview?.jobId === block.event.job_id
-              ? { ...block.event, pending_proposals: currentReview.pending, open_uncertainties: currentReview.uncertainties }
-              : block.event}
+            event={block.event}
+            reviewTitle={block === latestReview && hasEdits ? reviewTitle : undefined}
+            openUncertainties={block === latestReview ? openUncertainties : 0}
             answerable={canAnswer && !running && position > lastUser}
             canRewind={!running}
             onAnswer={onAnswer}
@@ -151,7 +159,7 @@ export function Chat({
             onOpenProposals={onOpenProposals}
             onConfirmTargets={onConfirmTargets}
             onRetryFailed={block.event.kind === "job_summary" && block.event.seq === latestSummary?.seq &&
-              currentReview?.jobId === block.event.job_id && currentReview.failed > 0 ? onRetryFailed : undefined}
+              currentJob?.id === block.event.job_id && currentJob.counts.failed > 0 ? onRetryFailed : undefined}
             onRewind={onRewind}
           />
         );
@@ -227,6 +235,8 @@ export function Chat({
 
 function EventBlock({
   event,
+  reviewTitle,
+  openUncertainties,
   answerable,
   canRewind,
   onAnswer,
@@ -238,6 +248,8 @@ function EventBlock({
   onRewind,
 }: {
   event: ShownEvent;
+  reviewTitle?: string;
+  openUncertainties: number;
   answerable: boolean;
   canRewind: boolean;
   onAnswer: (text: string) => void;
@@ -381,12 +393,14 @@ function EventBlock({
             );
           })}
           <div className={styles.options}>
-            <button type="button" className={styles.option} onClick={() => onOpenProposals("proposals")}>
-              {format(m.jobPendingReview, { n: event.pending_proposals })}
-            </button>
-            {event.open_uncertainties > 0 ? (
+            {reviewTitle && (
+              <button type="button" className={styles.option} onClick={() => onOpenProposals("proposals")}>
+                {reviewTitle}
+              </button>
+            )}
+            {openUncertainties > 0 ? (
               <button type="button" className={styles.option} onClick={() => onOpenProposals("uncertainties")}>
-                {m.uncertainties} ({event.open_uncertainties})
+                {m.uncertainties} ({openUncertainties})
               </button>
             ) : null}
             {event.failed > 0 && onRetryFailed ? (

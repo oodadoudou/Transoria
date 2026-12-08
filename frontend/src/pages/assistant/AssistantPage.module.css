@@ -1583,14 +1583,14 @@
 .inlineProposalList {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .inlineProposalCard {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
+  gap: 3px;
+  padding: 5px 9px;
   border: 1px solid var(--hairline);
   border-radius: 10px;
   background: var(--panel-soft);

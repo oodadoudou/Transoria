@@ -39,6 +39,9 @@
   word-break: break-word;
 }
 
+.reviewComplete { display: grid; gap: 12px; padding: 14px 6px; }
+.reviewComplete strong, .reviewComplete > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
 .empty {
   margin: 0;
   color: var(--muted);
@@ -53,7 +56,7 @@
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
   min-height: 0;
   overflow-y: auto;
   padding: 10px;
@@ -62,7 +65,7 @@
 .group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .groupHead {
@@ -93,8 +96,8 @@
 .card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 8px 8px 10px;
+  gap: 3px;
+  padding: 5px 9px;
   border: 1px solid var(--hairline);
   border-radius: 8px;
   background: var(--panel);
@@ -215,7 +218,7 @@
   margin: 0;
   color: var(--ink);
   font-size: 13px;
-  line-height: 1.65;
+  line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -615,26 +618,91 @@
   font-family: var(--font-mono);
 }
 
+.doubtCard {
+  --control-height-sm: 24px;
+  container-type: inline-size;
+  gap: 7px;
+  padding: 9px 12px;
+  overflow-wrap: anywhere;
+}
+
+.doubtHeader { display: grid; gap: 2px; }
+.doubtMeta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.doubtMeta .targetMeta { flex: 1; min-width: 0; }
+.doubtMeta .segmentId, .doubtMeta strong { flex: none; }
+
 .uncertaintyQuestion {
   margin: 0;
   color: var(--ink);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.5;
+}
+
+.doubtPassages { display: grid; gap: 4px; margin: 0; }
+.doubtPassages > div {
+  display: grid;
+  grid-template-columns: 6.5em minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 10px;
+}
+.doubtPassages dt, .doubtBasis strong {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.doubtPassages dd {
+  grid-column: 2 / -1;
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.doubtSuggestion:has(button) dd { grid-column: 2; }
+.doubtPassages small { margin-inline: 5px; color: var(--muted); font-size: 11px; }
+.doubtPassages del { background: color-mix(in srgb, var(--accent-danger) 12%, transparent); color: var(--accent-danger); }
+.doubtPassages ins { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); text-decoration: none; font-weight: 600; }
+.doubtCandidates { display: grid; gap: 4px; padding: 0; margin: 0; list-style: none; }
+.doubtBasis {
+  display: grid;
+  gap: 3px;
+  border-top: 1px solid var(--hairline);
+  padding-top: 5px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.doubtBasis:empty { display: none; }
+.doubtBasis p { margin: 0; }
+.doubtBasis strong { margin-inline-end: 8px; }
+.doubtBasis summary { width: fit-content; color: var(--ink-soft); cursor: pointer; }
+.doubtBasis blockquote { margin: 6px 0 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--hairline); white-space: pre-wrap; }
+
+@container (max-width: 460px) {
+  .doubtPassages > div { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+  .doubtPassages dt { grid-column: 1 / -1; }
+  .doubtPassages dd, .doubtSuggestion:has(button) dd { grid-column: 1 / -1; }
+  .doubtSuggestion button { justify-self: start; }
+  .doubtCard .termFields { grid-template-columns: 1fr; }
 }
 
 .uncertaintyForm {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-top: 4px;
 }
 
 .uncertaintyActions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 4px;
 }
 
 .termFields {

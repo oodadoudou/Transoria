@@ -24,7 +24,7 @@ import { Sessions } from "./Sessions";
 import { Sources, parsePathsInput } from "./Sources";
 import { TextModal } from "./TextModal";
 import { errorText, useAssistantSession } from "./useAssistantSession";
-import { readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
+import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
 import styles from "./AssistantPage.module.css";
 
 type Dialog = "proposals" | "changes" | "context" | "instructions" | "identity" | null;
@@ -274,8 +274,13 @@ export function AssistantPage() {
   const openReview = (tab?: ReviewTab) => {
     if (!session.sessionId) return;
     const defaultTab = pendingCount === 0 && openUncertainties > 0 ? "uncertainties" : "proposals";
-    const next = tab ?? readReviewView(session.sessionId, defaultTab).tab;
-    saveReviewView(session.sessionId, { open: true, tab: next, ...(tab === "proposals" && { filter: "pending" }) });
+    const saved = readReviewView(session.sessionId);
+    const next = tab ?? (pendingCount && openUncertainties ? saved.tab : defaultTab);
+    let filter = saved.filter;
+    if (pendingCount || (!counts.accepted && !counts.rejected)) filter = "pending";
+    else if (!counts.rejected) filter = "accepted";
+    else if (!counts.accepted) filter = "rejected";
+    saveReviewView(session.sessionId, { open: true, tab: next, ...(next === "proposals" && { filter }) });
     setReviewTab(next);
     setDialog("proposals");
   };
@@ -331,11 +336,10 @@ export function AssistantPage() {
   };
 
   const hasNote = (text: string) => instructions.split("\n").some((line) => line.trim() === text.trim());
-  const pendingCount = proposals.filter((item) => item.status === "pending").length;
-  const openUncertainties = Math.max(
-    session.uncertaintyCount,
-    uncertainties.filter((item) => item.status === "open").length,
-  );
+  const counts = proposalCounts(proposals, rejected);
+  const pendingCount = counts.pending;
+  const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
+  const reviewTitle = reviewLabel(m, counts);
   const reviewTotal = pendingCount + openUncertainties;
   const share = session.context.window ? Math.min(1, session.context.tokens / session.context.window) : 0;
   const title = session.sessions.find((item) => item.session_id === session.sessionId)?.title ?? m.newSession;
@@ -398,7 +402,7 @@ export function AssistantPage() {
               disabled={!session.sessionId}
               onClick={() => openReview()}
             >
-              {m.proposals}
+              {openUncertainties ? (pendingCount ? m.reviewHub : m.uncertainties) : pendingCount ? m.proposals : reviewTitle}
               {reviewTotal > 0 ? <span className={styles.badge}>{reviewTotal}</span> : null}
             </button>
             <span className={styles.headerDivider} aria-hidden="true" />
@@ -520,7 +524,10 @@ export function AssistantPage() {
             canAnswer={!!model}
             busy={busy}
             inlineProposals={proposals}
-            currentReview={job ? { jobId: job.id, pending: pendingCount, uncertainties: openUncertainties, failed: job.counts.failed } : undefined}
+            reviewTitle={reviewTitle}
+            hasEdits={pendingCount + counts.accepted + counts.rejected > 0}
+            openUncertainties={openUncertainties}
+            currentJob={job}
             onResolve={resolve}
             onConfirmTargets={(targetIds) => void session.runJobAction("confirm_targets", { target_ids: targetIds })}
             onRetryFailed={() => void session.runJobAction("retry_failed")}

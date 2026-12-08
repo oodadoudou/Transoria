@@ -1141,6 +1141,9 @@ export interface Messages {
     close: string;
     save: string;
     accepted: string;
+    reviewAllApplied: string;
+    reviewHandled: string;
+    reviewHub: string;
     reviewApplied: string;
     reviewStatus: string;
     reviewPending: string;
@@ -1234,6 +1237,11 @@ export interface Messages {
     modelFinding: string;
     contextOnly: string;
     alignmentFinding: string;
+    beforeEdit: string;
+    currentTranslation: string;
+    appliedTranslation: string;
+    suggestedTranslation: string;
+    reviewEvidence: string;
     uncertaintyReason: string;
     possibleReadings: string;
     firstParagraph: string;

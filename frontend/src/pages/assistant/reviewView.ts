@@ -1,5 +1,25 @@
+import type { AssistantProposal } from "@/bridge";
+import { format } from "@/locales";
+import type { Messages } from "@/locales/types";
+
 export type ReviewTab = "proposals" | "uncertainties";
 export type ReviewFilter = "pending" | "accepted" | "rejected";
+
+export function proposalCounts(proposals: AssistantProposal[], rejected: AssistantProposal[]) {
+  return {
+    pending: proposals.filter(item => item.status === "pending").length,
+    accepted: proposals.filter(item => item.status === "accepted").length,
+    rejected: rejected.length,
+  };
+}
+
+export function reviewLabel(m: Messages["assistant"], counts: ReturnType<typeof proposalCounts>) {
+  if (counts.pending) return format(m.jobPendingReview, { n: counts.pending });
+  if (counts.accepted && !counts.rejected) return format(m.reviewAllApplied, { n: counts.accepted });
+  if (counts.rejected && !counts.accepted) return `${m.reviewRejected} (${counts.rejected})`;
+  if (counts.accepted && counts.rejected) return format(m.reviewHandled, { n: counts.accepted + counts.rejected });
+  return m.proposals;
+}
 
 interface ReviewView {
   open: boolean;
