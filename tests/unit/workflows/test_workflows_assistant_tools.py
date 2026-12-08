@@ -206,6 +206,35 @@ def test_task_glossaries_override_shared_rules_only_for_their_own_book() -> None
     assert not run_tool(workspace, _call("term_usage", src="alpha")).ok
 
 
+def test_read_sparse_list_delivers_only_exact_hits_and_reports_all_small_gaps():
+    index = _workspace([{"segment_id": f"1/2:{n}", "dst": f"paragraph {n}"} for n in (368, 370, 372, 380)], [])
+    requested = [f"1/2:{n}" for n in (372, 369, 368, 369, 371, 368)]
+    read = run_tool(index, _call("read", segment_ids=requested))
+    assert read.ok and read.read_ids == ("1/2:368", "1/2:372")
+    assert "Skipped 2 unknown IDs: 1/2:369, 1/2:371" in read.text
+    assert "paragraph 370" not in read.text and "paragraph 380" not in read.text
+    none = run_tool(index, _call("read", segment_ids=["1/2:369", "1/2:371"]))
+    assert not none.ok and not none.read_ids and "1/2:368, 1/2:370" in none.text
+    assert not run_tool(index, _call("read", book="2", segment_ids=requested)).ok
+    assert not run_tool(index, _call("replace_text", find="paragraph", replace="text", segment_ids=requested)).ok
+
+
+def test_sparse_read_warning_preserves_pagination_and_fragment_budget(monkeypatch):
+    from transoria.workflows.assistant import tools
+
+    monkeypatch.setattr(tools, "MAX_LIST", 1)
+    index = _index()
+    read = run_tool(index, _call("read", segment_ids=["1/0:0", "1/0:800", "1/0:2"]))
+    assert read.ok and read.read_ids == ("1/0:0",)
+    assert "remaining requested segment_ids starting at 1/0:2" in read.text
+    index = _workspace([{"segment_id": "1/0:0", "dst": "文" * tools.MAX_RESULT_CHARS}], [])
+    ids = ["1/0:0", *(f"1/0:{n}" for n in range(1, 200))]
+    read = run_tool(index, _call("read", segment_ids=ids))
+    assert read.ok and not read.read_ids and read.fragment
+    assert len(read.text) <= tools.MAX_RESULT_CHARS and "Skipped 199 unknown IDs" in read.text
+    assert f"char_offset={read.fragment[2]}" in read.text
+
+
 def test_read_checkpoint_ids_take_precedence_over_a_display_unit_label() -> None:
     index = _workspace([{"segment_id": "1/2:8", "src": "", "dst": "起点"},
                         {"segment_id": "1/2:11", "src": "", "dst": "终点"}], [])

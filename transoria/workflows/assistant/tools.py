@@ -132,7 +132,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         name="read",
         description=(
             "Read full original and translation of segments, with neighbours from the same chapter. "
-            "Use one selector: book + chapter, an exact segment_id with neighbours, segment_ids, or start_id and end_id. Copy IDs from the checkpoint or overview; chapter indices need not start at 1. Follow pagination cursors."
+            "IDs can skip numbers. Choose book + chapter, exact start_id/end_id, or segment_id with neighbours. "
+            "For scattered passages copy exact segment_ids from results. Follow pagination cursors."
         ),
         parameters=_object(
             {
@@ -478,8 +479,18 @@ def _unknown_id(workspace: Workspace, segment_id: str) -> str:
     chapter = _chapter_of(segment_id)
     ids = [segment.segment_id for segment in workspace.segments if _chapter_of(segment.segment_id) == chapter]
     if ids:
-        return f"unknown segment id {segment_id!r}; {chapter} runs from {ids[0]} to {ids[-1]}. Read the chapter with book={ids[0].split('/')[0]} chapter={chapter.split('/')[-1]}, or copy an exact ID."
-    return f"unknown segment id {segment_id!r}; ids are <book id>/<chapter>:<index>, book ids: {', '.join(workspace.books) or 'none'}"
+        index = segment_id.rsplit(":", 1)[-1]
+        nearby = ids[:1]
+        if re.fullmatch(r"[0-9]{1,16}", index):
+            target = int(index)
+            numbered = [(int(suffix), sid) for sid in ids
+                        if re.fullmatch(r"[0-9]{1,16}", suffix := sid.rsplit(":", 1)[-1])]
+            before = max((pair for pair in numbered if pair[0] <= target), default=None)
+            after = min((pair for pair in numbered if pair[0] > target), default=None)
+            nearby = [pair[1] for pair in (before, after) if pair] or nearby
+        return (f"unknown segment id {segment_id[:80]!r}; {chapter[:80]} runs from {ids[0]} to {ids[-1]}. "
+                f"IDs can skip numbers. Nearby IDs for read: {', '.join(nearby)}.")
+    return f"unknown segment id {segment_id[:80]!r}; ids are <book id>/<chapter>:<index>, book ids: {', '.join(workspace.books) or 'none'}"
 
 
 def _readonly_error(workspace: Workspace, book_id: str) -> str:
@@ -568,8 +579,17 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     raw_ids = arguments.get("segment_ids")
     start_id = str(arguments.get("start_id") or "")
     end_id = str(arguments.get("end_id") or "")
+    skipped = ""
     if isinstance(raw_ids, list) and raw_ids:
-        picked = _known_ids(workspace, raw_ids)
+        requested = dict.fromkeys(str(item) for item in raw_ids)
+        picked = sorted(workspace.position[sid] for sid in requested if sid in workspace.position)
+        missing = [sid for sid in requested if sid not in workspace.position]
+        if not picked:
+            raise ValueError(f"No requested IDs found ({len(missing)}). " + _unknown_id(workspace, missing[0]))
+        if missing:
+            sample = ", ".join(sid[:48] for sid in missing[:4])
+            extra = f" (+{len(missing) - 4} more)" if len(missing) > 4 else ""
+            skipped = f"[Skipped {len(missing)} unknown IDs: {sample}{extra}. IDs can skip numbers.]"
     elif "chapter" in arguments and not (start_id or arguments.get("segment_id")):
         book = str(arguments.get("book") or "")
         if not book:
@@ -607,11 +627,11 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     char_offset = _int(arguments, "char_offset", 0, low=0, high=2**31 - 1)
     if char_offset:
         sid = str(arguments.get("segment_id", ""))
-        if sid not in workspace.position:
-            raise ValueError("char_offset requires segment_id")
+        if sid not in workspace.position or start_id or raw_ids:
+            raise ValueError("use char_offset with a single segment_id")
         picked = [workspace.position[sid]]
     lines = []
-    remaining = MAX_RESULT_CHARS - 200
+    remaining = MAX_RESULT_CHARS - 200 - len(skipped)
     fragment = None
     read_ids: list[str] = []
     for position in picked:
@@ -639,6 +659,8 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
         lines.append(entry)
         read_ids.append(segment.segment_id)
         remaining -= len(entry) + 1
+    if skipped:
+        lines.insert(0, skipped)
     return ToolOutcome(text="\n".join(lines), summary=str(len(read_ids)), read_ids=tuple(read_ids), fragment=fragment)
 
 
