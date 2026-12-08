@@ -91,7 +91,7 @@
 
 .templateGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
   gap: 10px;
 }
 
@@ -163,10 +163,17 @@
   font-weight: 500;
 }
 
-.formatLockedHint {
-  font-size: 11.5px;
-  color: var(--muted, #7a7166);
-  font-style: italic;
+.formatRow [role="radiogroup"] {
+  max-width: 100%;
+  width: fit-content;
+  flex-wrap: wrap;
+  justify-self: end;
+}
+
+.reasoning {
+  display: grid;
+  gap: 12px;
+  padding: 14px 0;
 }
 
 .modelIdRow {
@@ -185,9 +192,8 @@
 .modelPicker {
   align-self: flex-start;
   margin-left: 172px;
-  max-width: 100%;
+  max-width: calc(100% - 172px);
 }
-
 
 .actionRow {
   display: flex;
@@ -263,23 +269,13 @@
 .gridTwo {
   margin-top: 12px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 12px;
 }
 
-.fieldRow {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.fieldRowField {
-  flex: 1;
+.gridTwo > * {
+  position: relative;
   min-width: 0;
-}
-
-.fieldRowHint {
-  margin-bottom: 6px;
 }
 
 .footer {
@@ -298,42 +294,12 @@
 }
 
 .optionalRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
   padding: 10px 0;
   border-top: 1px solid var(--hairline, #ece8e2);
 }
 
-.optionalText {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.optionalLabel {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.optionalHelp {
-  font-size: 11.5px;
-  color: var(--muted);
-  line-height: 1.45;
-}
-
-.optionalControls {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
 .optionalInput {
-  width: 90px;
+  width: 96px;
   font: inherit;
   font-size: 12.5px;
   padding: 6px 10px;
@@ -364,4 +330,19 @@
   font-size: 11.5px;
   color: var(--danger);
   font-family: var(--font-mono);
+}
+
+@media (max-width: 620px) {
+  .formatRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .formatRow [role="radiogroup"] {
+    justify-self: start;
+  }
+
+  .fetchButtonRow { padding-left: 0; }
+  .modelPicker { margin-left: 0; max-width: 100%; }
+  .footer { flex-wrap: wrap; }
 }

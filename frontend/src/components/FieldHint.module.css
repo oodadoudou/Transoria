@@ -1,5 +1,4 @@
 .wrap {
-  position: relative;
   display: inline-flex;
   align-items: center;
 }
@@ -37,11 +36,11 @@
 
 .popover {
   position: absolute;
-  top: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  min-width: 240px;
-  max-width: 320px;
+  top: calc(100% + 4px);
+  inset-inline-start: 0;
+  width: min(100%, 320px);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   background: var(--panel, #fff);
   border: 1px solid var(--hairline, #ece8e2);

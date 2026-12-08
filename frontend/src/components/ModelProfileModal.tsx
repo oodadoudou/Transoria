@@ -1,5 +1,4 @@
 import { ModalOverlay } from "@/components/ModalOverlay";
-import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMessages } from "@/locales";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
@@ -657,25 +656,20 @@ function FormStep({
           label={model.displayName}
           value={draft.display_name}
           onChange={(v) => update("display_name", v)}
-          placeholder={model.displayName}
         />
         <div className={styles.formatRow}>
           <span className={styles.formatLabel}>{model.apiFormatLabel}</span>
           <div className={styles.formatControl}>
-            <Segmented<ProviderFormat>
-              ariaLabel={model.apiFormatLabel}
-              options={PROVIDER_OPTIONS}
-              value={draft.provider_format}
-              onChange={(v) => {
-                if (providerLocked) return;
-                update("provider_format", v);
-              }}
-            />
             {providerLocked ? (
-              <span className={styles.formatLockedHint}>
-                ({hintTemplate?.display_name})
-              </span>
-            ) : null}
+              <span>{PROVIDER_OPTIONS.find((option) => option.id === draft.provider_format)?.label}</span>
+            ) : (
+              <Segmented<ProviderFormat>
+                ariaLabel={model.apiFormatLabel}
+                options={PROVIDER_OPTIONS}
+                value={draft.provider_format}
+                onChange={(v) => update("provider_format", v)}
+              />
+            )}
           </div>
         </div>
         <TextField
@@ -715,6 +709,7 @@ function FormStep({
           {fetchedModels && fetchedModels.length > 0 ? (
             <select
               className={styles.modelPicker}
+              aria-label={model.modelId}
               value={
                 fetchedModels.some((entry) => entry.id === draft.model_id)
                   ? draft.model_id
@@ -777,54 +772,50 @@ function FormStep({
       <details className={styles.details}>
         <summary>{m.runtimeTuningLabel}</summary>
         <div className={styles.gridTwo}>
-          <FieldRow hint={renderHint("concurrency_limit")}>
-            <NumberField
-              label={model.concurrency}
-              value={draft.concurrency_limit}
-              onChange={(v) => update("concurrency_limit", v)}
-            />
-          </FieldRow>
-          <FieldRow hint={renderHint("rpm_limit")}>
-            <NumberField
-              label={model.rpm}
-              value={draft.rpm_limit}
-              onChange={(v) => update("rpm_limit", v)}
-            />
-          </FieldRow>
-          <FieldRow hint={renderHint("tpm_limit")}>
-            <NumberField
-              label={model.tpm}
-              value={draft.tpm_limit}
-              onChange={(v) => update("tpm_limit", v)}
-            />
-          </FieldRow>
+          <NumberField
+            label={model.concurrency}
+            value={draft.concurrency_limit}
+            onChange={(v) => update("concurrency_limit", v)}
+            labelExtra={renderHint("concurrency_limit")}
+          />
+          <NumberField
+            label={model.rpm}
+            value={draft.rpm_limit}
+            onChange={(v) => update("rpm_limit", v)}
+            labelExtra={renderHint("rpm_limit")}
+          />
+          <NumberField
+            label={model.tpm}
+            value={draft.tpm_limit}
+            onChange={(v) => update("tpm_limit", v)}
+            labelExtra={renderHint("tpm_limit")}
+          />
         </div>
       </details>
 
       <details className={styles.details}>
         <summary>{m.samplingLabel}</summary>
         <div className={styles.gridTwo}>
-          <FieldRow hint={renderHint("input_token_limit")}>
-            <NumberField
-              label={model.inputTokenLimit}
-              value={draft.input_token_limit}
-              onChange={(v) => update("input_token_limit", v)}
-            />
-          </FieldRow>
-          <FieldRow hint={renderHint("context_window")}>
-            <NumberField
-              label={model.contextWindow}
-              value={draft.context_window}
-              onChange={(v) => update("context_window", v)}
-            />
-          </FieldRow>
-          <FieldRow hint={renderHint("max_output_tokens")}>
-            <NumberField
-              label={model.outputTokenLimit}
-              value={draft.max_output_tokens}
-              onChange={(v) => update("max_output_tokens", v)}
-            />
-          </FieldRow>
+          <NumberField
+            label={model.inputTokenLimit}
+            value={draft.input_token_limit}
+            onChange={(v) => update("input_token_limit", v)}
+            labelExtra={renderHint("input_token_limit")}
+          />
+          <NumberField
+            label={model.contextWindow}
+            value={draft.context_window}
+            onChange={(v) => update("context_window", v)}
+            labelExtra={renderHint("context_window")}
+          />
+          <NumberField
+            label={model.outputTokenLimit}
+            value={draft.max_output_tokens}
+            onChange={(v) => update("max_output_tokens", v)}
+            labelExtra={renderHint("max_output_tokens")}
+          />
+        </div>
+        <div className={styles.reasoning}>
           <div className={styles.formatRow}>
             <span className={styles.formatLabel}>{model.thinkingLevel}</span>
             <Segmented<ThinkingLevel>
@@ -914,22 +905,18 @@ function OptionalNumberRow({
   const display = draft ?? (value ?? "").toString();
   return (
     <div className={styles.optionalRow}>
-      <div className={styles.optionalText}>
-        <div className={styles.optionalLabel}>{label}</div>
-        <div className={styles.optionalHelp}>{help}</div>
-      </div>
-      <div className={styles.optionalControls}>
-        <ToggleSwitch
-          label=""
-          checked={enabled}
-          onChange={(next) => {
-            setDraft(null);
-            onChange(next ? defaultValue : null);
-          }}
-        />
-        {enabled ? (
+      <ToggleSwitch
+        label={label}
+        help={help}
+        checked={enabled}
+        onChange={(next) => {
+          setDraft(null);
+          onChange(next ? defaultValue : null);
+        }}
+        trailing={
           <input
             type="number"
+            aria-label={label}
             className={styles.optionalInput}
             value={display}
             step={step}
@@ -942,8 +929,8 @@ function OptionalNumberRow({
             }}
             onBlur={() => setDraft(null)}
           />
-        ) : null}
-      </div>
+        }
+      />
     </div>
   );
 }
@@ -1016,23 +1003,6 @@ function CustomHeadersEditor({
       {parseError ? (
         <div className={styles.customHeadersError}>{parseError}</div>
       ) : null}
-    </div>
-  );
-}
-
-interface FieldRowProps {
-  hint: React.ReactNode;
-  children: React.ReactNode;
-}
-
-/** Row that places a `FieldHint` popover next to a `NumberField`. The
- * NumberField doesn't expose a slot for trailing content, so we lay
- * them out in a flex container instead. */
-function FieldRow({ hint, children }: FieldRowProps) {
-  return (
-    <div className={styles.fieldRow}>
-      <div className={styles.fieldRowField}>{children}</div>
-      {hint ? <div className={styles.fieldRowHint}>{hint}</div> : null}
     </div>
   );
 }

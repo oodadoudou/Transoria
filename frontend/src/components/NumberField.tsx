@@ -1,4 +1,4 @@
-import { type CSSProperties, useState } from "react";
+import { type CSSProperties, type ReactNode, useState } from "react";
 import { HelpTip } from "./HelpTip";
 import styles from "./NumberField.module.css";
 
@@ -6,6 +6,7 @@ const NUM = new Intl.NumberFormat("en");
 
 interface NumberFieldProps {
   label: string;
+  labelExtra?: ReactNode;
   value: number;
   onChange?: (v: number) => void;
   /** When set, a `?` button toggles this hint inline below the row. */
@@ -26,6 +27,7 @@ interface NumberFieldProps {
  */
 export function NumberField({
   label,
+  labelExtra,
   value,
   onChange,
   help,
@@ -71,11 +73,13 @@ export function NumberField({
       <div className={styles.row}>
         <div className={styles.labelWrap}>
           <span className={styles.label}>{label}</span>
+          {labelExtra}
           {help ? <HelpTip>{help}</HelpTip> : null}
         </div>
         <div className={styles.inputWrap}>
           <input
             type="text"
+            aria-label={label}
             inputMode="numeric"
             className={`${styles.input} tnum`}
             value={display}
