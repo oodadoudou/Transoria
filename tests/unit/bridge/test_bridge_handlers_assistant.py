@@ -610,3 +610,128 @@ def test_overlapping_session_saves_survive_reopen(tmp_path: Path) -> None:
         list(pool.map(append_and_save, range(32)))
     reopened = SessionStore(tmp_path).load(session.id)
     assert reopened.events == session.events and len(reopened.events) == 32
+
+
+def test_workspace_editor_api_preserves_external_edits_and_rejects_host_tools(tmp_path: Path) -> None:
+    env = _env(tmp_path, QueuedTransport(responses=[]))
+    path = write_epub(tmp_path / "edition.epub", "<p>第一章。</p>")
+    sid = env.call("create_workspace", {"paths": [str(path)]})["session_id"]
+    assert {"epub_inspect", "epub_fix", "book_export", "table_edit"} <= {x["name"] for x in env.call("list_tools")["tools"]}
+
+    def invoke(name, **args):
+        return env.call("call_tool", {"session_id": sid, "name": name, "arguments": {"book": "1", **args}})
+
+    assert "OEBPS/one.xhtml" in invoke("epub_inspect", view="files")["text"]
+    assert "第一章" in invoke("epub_inspect", view="read", path="OEBPS/one.xhtml")["text"]
+    assert not invoke("epub_fix", operation="epubcheck", reason="unknown")["ok"]
+    assert not invoke("epub_inspect", view="read", path=str(tmp_path / "private.txt"))["ok"]
+    for title in ("新章", "终章"):
+        options = {"path": f"OEBPS/{title}.xhtml", "title": title, "body_text": "正文"}
+        assert invoke("epub_fix", operation="create_chapter", options_json=json.dumps(options), reason=title)["proposed"] == 1
+    assert len(env.proposals(sid)) == 2
+    from transoria.tools.epub_content import ContentSession
+    draft = ContentSession.open(str(path))
+    draft.write("OEBPS/one.xhtml", draft.read("OEBPS/one.xhtml")["content"].replace("第一章", "编辑器草稿"))
+    [entry, second] = env.proposals(sid)
+    assert env.call("resolve", {"session_id": sid, "action": "accept", "ids": [entry["id"]]})["skipped"] == []
+    with pytest.raises(ValueError, match="changed on disk"):
+        draft.save(str(path), overwrite=True)
+    assert "新章" in invoke("epub_inspect", view="spine")["text"]
+    changed = write_epub(path, "<p>外部编辑器的新内容</p>").read_bytes()
+    result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [second["id"]]})
+    assert result["skipped"] == [second["id"]] and path.read_bytes() == changed
+
+    assert invoke("epub_fix", operation="set_metadata", options_json='{"title":"新版书名"}', reason="title")["proposed"] == 1
+    entry = next(item for item in env.proposals(sid) if item["operation"] == "set_metadata")
+    assert not env.call("resolve", {"session_id": sid, "action": "accept", "ids": [entry["id"]]})["skipped"]
+    assert "新版书名" in invoke("epub_inspect", view="metadata")["text"]
+
+
+@pytest.mark.parametrize("operation", ["export_txt", "export_epub", "merge_books", "compress_epub", "repair_epub"])
+def test_workspace_export_requires_accept_and_undo_preserves_changed_files(tmp_path: Path, operation: str) -> None:
+    env = _env(tmp_path, QueuedTransport(responses=[]))
+    path = tmp_path / "book.txt" if operation == "export_epub" else tmp_path / "book.epub"
+    if path.suffix == ".txt":
+        path.write_text("第一章\n这是正文。\n", encoding="utf-8")
+    else:
+        write_epub(path, "<p>这是正文。</p>")
+    paths = [path]
+    if operation == "merge_books":
+        paths.append(write_epub(tmp_path / "sequel.epub", "<p>续集内容</p>"))
+    originals = [p.read_bytes() for p in paths]
+    session = env.call("create_workspace", {"paths": [str(p) for p in paths]})
+    sid = session["session_id"]
+    result = env.call("call_tool", {"session_id": sid, "name": "book_export", "arguments": {
+        "books": [s["id"] for s in session["sources"]], "operation": operation, "reason": "导出副本"}})
+    assert result["proposed"] == 1, result
+    [entry] = env.proposals(sid)
+    output = tmp_path / entry["options"]["output"]
+    assert not output.exists()
+    result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [entry["id"]]})
+    assert result["skipped"] == [], result
+    assert output.is_file() and all(p.read_bytes() == data for p, data in zip(paths, originals))
+    if output.suffix == ".epub":
+        assert load_book(output).segments
+    else:
+        assert "这是正文" in output.read_text("utf-8")
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    if operation == "export_txt":
+        output.write_text("用户后来改过", encoding="utf-8")
+        assert env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})["skipped"]
+        assert output.read_text("utf-8") == "用户后来改过"
+    else:
+        env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})
+        assert not output.exists()
+
+
+def test_imported_xlsx_and_agent_agree_on_aliases_disabled_terms_and_blank_cells(tmp_path: Path) -> None:
+    from transoria.bridge.handlers.glossary_imports import import_rules
+    env = _env(tmp_path, QueuedTransport(responses=[]))
+    path = tmp_path / "terms.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["原文", "译文", "备注", "enabled", "regex", "case_sensitive"])
+    sheet.append(["Alpha", "阿尔法", "保留", "true", "false", "true"])
+    sheet.append(["Beta", "贝塔", None, "false", "false", "false"])
+    sheet.append([None, "空值", None, True, False, False])
+    workbook.save(path)
+    entries = import_rules({"path": str(path)})["entries"]
+    assert [(r["src"], r["enabled"], r["regex"], r["case_sensitive"]) for r in entries] == [
+        ("Alpha", True, False, True), ("Beta", False, False, False)]
+    sid = env.call("create_workspace", {"paths": [str(path)]})["session_id"]
+    result = env.call("call_tool", {"session_id": sid, "name": "glossary", "arguments": {}})
+    assert "Alpha" in result["text"] and "Beta" not in result["text"] and "空值" not in result["text"]
+
+
+def test_glossary_deletion_undo_restores_translation_rule_flags(tmp_path: Path) -> None:
+    env = _env(tmp_path, QueuedTransport(responses=[]))
+    record = {"src": "A+", "dst": "甲", "info": "备注", "enabled": False, "regex": True, "case_sensitive": True, "frequency": 18}
+    neighbor = {**record, "src": "B", "dst": "乙"}
+    env.settings.save_partial("translation", {"translation_glossary": [record, neighbor]})
+    sid = env.call("create_workspace", {"glossary": True})["session_id"]
+    result = env.call("call_tool", {"session_id": sid, "name": "table_edit",
+                      "arguments": {"table": "1", "edits": [{"action": "delete", "row": 1}], "reason": "删除"}})
+    assert result["proposed"] == 1
+    [p] = env.proposals(sid)
+    assert not env.call("resolve", {"action": "accept", "session_id": sid, "ids": [p["id"]]})["skipped"]
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})
+    assert env.settings.load_all().translation.translation_glossary == (record, neighbor)
+
+def test_accept_independent_epub_searches_in_one_batch(tmp_path: Path) -> None:
+    env = _env(tmp_path, QueuedTransport(responses=[]))
+    path = write_epub(tmp_path / "edition.epub", "<p>第一章。</p>")
+    original = path.read_bytes()
+    sid = env.call("create_workspace", {"paths": [str(path)]})["session_id"]
+    for chapter, query, replacement in (("one", "第一章", "第一卷"), ("two", "第二章", "第二卷"), ("one", "第一章", "序幕")):
+        rule = {"query": query, "replacement": replacement, "paths": [f"OEBPS/{chapter}.xhtml"]}
+        result = env.call("call_tool", {"session_id": sid, "name": "epub_fix", "arguments": {
+            "book": "1", "operation": "replace_sequence", "options_json": json.dumps({"rules": [rule]}), "reason": "章节名"}})
+        assert result["proposed"] == 1, result
+    ids = [p["id"] for p in env.proposals(sid)]
+    result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": ids})
+    assert result["skipped"] == ids[2:]
+    assert [s.dst for s in load_book(path).segments] == ["第一卷。", "第二卷。"]
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    assert not env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})["skipped"]
+    assert path.read_bytes() == original

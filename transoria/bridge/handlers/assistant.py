@@ -26,7 +26,7 @@ from transoria.llm.client import LlmRequestError
 from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW, known_context_window
-from transoria.llm.tools import ChatMessage
+from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.prompts import PromptKind, PromptPreset
 from transoria.workflows.assistant.align import (
     VALID_ROLES,
@@ -53,7 +53,9 @@ from transoria.workflows.assistant.session import (
     summary_history,
     summarize_partial_turn,
 )
-from transoria.workflows.assistant.tools import OpProposal, Proposal, RowProposal, UncertaintyProposal
+from transoria.workflows.assistant.tools import (
+    WORKSPACE_TOOL_SPECS, OpProposal, Proposal, RowProposal, UncertaintyProposal, run_tool, describe_arguments,
+)
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, build_review_system_prompt
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions
@@ -209,7 +211,7 @@ def _replaces(entry: Mapping[str, object], pending: Mapping[str, object]) -> boo
         return entry.get("segment_id") == pending.get("segment_id")
     if entry.get("kind") == "row":
         return entry.get("before") is not None and entry.get("before") == pending.get("before")
-    return entry.get("operation") == pending.get("operation")
+    return _same_change(entry, pending)
 
 
 def _identity(payload: Mapping[str, object]) -> str:
@@ -385,7 +387,7 @@ def build_assistant_handlers(
                 on_usage=on_usage,
                 book=by_book[first.book],
                 positions=[local_positions[position] for position in positions],
-                glossary=workspace.glossary,
+                glossary=workspace.glossary_for(first.book),
                 source_language=source_language,
                 target_language=target_language,
                 log_label="assistant review",
@@ -1362,10 +1364,44 @@ def build_assistant_handlers(
             "sources": sources,
         }
 
+    def list_tools(_payload: Mapping[str, object]) -> dict[str, object]:
+        return {"tools": [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in WORKSPACE_TOOL_SPECS]}
+
+    def create_workspace(payload: Mapping[str, object]) -> dict[str, object]:
+        # Source IDs are always assigned by the session, just as in the chat UI.
+        resolved = resolve_sources({key: payload[key] for key in ("paths", "tasks", "glossary", "glossary_label") if key in payload})
+        session = store.create(uuid.uuid4().hex[:12], str(payload.get("title") or "Workspace")[:TITLE_CHARS])
+        session.add_sources(resolved["sources"])
+        store.persist(session)
+        return {**session.summary(), "sources": session.sources, "warnings": resolved["errors"]}
+
+    def call_tool(payload: Mapping[str, object]) -> dict[str, object]:
+        session = session_of(payload)
+        name = expect_string(payload, "name")
+        arguments = payload.get("arguments", {})
+        if not isinstance(arguments, Mapping) or not any(tool.name == name for tool in WORKSPACE_TOOL_SPECS):
+            raise BridgeError.invalid_argument("Use a workspace tool from assistant.list_tools and an arguments object")
+        with session.lock:
+            sources = [dict(source) for source in session.sources]
+        workspace, warnings = load_workspace(service, sources, tasks)
+        call = ToolCall(id=uuid.uuid4().hex[:12], name=name, arguments=dict(arguments))
+        outcome = run_tool(workspace, call)
+        skipped = save(session, workspace, outcome.proposals) if outcome.proposals else []
+        proposed = len(outcome.proposals) - len(skipped)
+        doubts = save_uncertainties(session, workspace, outcome.uncertainties) if outcome.uncertainties else 0
+        data = {"call_id": call.id, "tool": name, "ok": outcome.ok, "summary": outcome.summary,
+                "arguments": describe_arguments(call), "proposed": proposed,
+                "evidence": outcome.text[:1600], "rejected": [r.to_dict() for r in outcome.rejections[:MAX_REPORTED]]}
+        emit(session, "tool", data)
+        return {**data, "text": outcome.text, "uncertainties": doubts, "warnings": warnings}
+
     def defaults(_payload: Mapping[str, object]) -> dict[str, object]:
         return {"instructions": DEFAULT_INSTRUCTIONS}
 
     return {
+        "assistant.create_workspace": create_workspace,
+        "assistant.list_tools": list_tools,
+        "assistant.call_tool": call_tool,
         "assistant.send": send,
         "assistant.poll": poll,
         "assistant.stop": stop,

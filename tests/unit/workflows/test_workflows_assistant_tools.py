@@ -189,3 +189,18 @@ def test_uncertainty_replacements_require_grounded_issue_and_independent_valid_e
     assert not record(evidence="书中没有的引文").ok
     assert not record(replacements=[{"old": "敏智", "new": "敏之"}]).ok
     assert not record(replacements=[{"old": "民智", "new": "换行\n敏智"}]).ok
+
+
+def test_task_glossaries_override_shared_rules_only_for_their_own_book() -> None:
+    books = [
+        (BookInfo(bid, bid, "task", None, None), [{"segment_id": "0:0", "src": "ALPHA", "dst": label}])
+        for bid, label in [("1", "甲"), ("2", "乙")]
+    ]
+    workspace = Workspace.build(books, glossary=[{"src": "alpha", "dst": "通用"}],
+                                scoped={"1": [{"src": "alpha", "dst": "甲"}], "2": [{"src": "alpha", "dst": "乙"}]})
+    for bid, label in [("1", "甲"), ("2", "乙")]:
+        assert [t.dst for t in workspace.matched_terms("ALPHA", bid)] == [label]
+        outcome = run_tool(workspace, _call("term_usage", book=bid, src="alpha"))
+        assert f"contains '{label}': 1" in outcome.text
+        assert "通用" not in run_tool(workspace, _call("glossary", book=bid)).text
+    assert not run_tool(workspace, _call("term_usage", src="alpha")).ok

@@ -3,6 +3,7 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
+import pytest
 from openpyxl import Workbook, load_workbook
 
 from transoria.llm.tools import ToolCall
@@ -200,3 +201,18 @@ def test_epub_operations_preview_and_apply(tmp_path: Path) -> None:
 
     epub_ops.apply(path, "chinese_script", {"conversion": "t2s"})
     assert "进来" in load_book(path).segments[0].dst
+
+def test_editor_save_during_assistant_book_edit_is_preserved(tmp_path: Path, monkeypatch) -> None:
+    from transoria.workflows.assistant import books
+
+    path = write_epub(tmp_path / "edition.epub", "<p>第一章。</p>")
+    writer = books.write_epub_to_path
+
+    def external_save(document, translations, candidate):
+        writer(document, translations, candidate)
+        write_epub(path, "<p>编辑器刚保存的新版本。</p>")
+
+    monkeypatch.setattr(books, "write_epub_to_path", external_save)
+    with pytest.raises(ValueError, match="文件已变化"):
+        write_book_edits(path, {"0:0": ("第一章。", "第一卷。")})
+    assert load_book(path).segments[0].dst == "编辑器刚保存的新版本。"

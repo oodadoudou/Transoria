@@ -116,9 +116,9 @@ class Glossary:
                     src=src,
                     dst=dst,
                     info=str(record.get("info", "")),
-                    regex=_coerce_bool(record.get("regex", False)),
-                    case_sensitive=_coerce_bool(record.get("case_sensitive", False)),
-                    enabled=_coerce_bool(record.get("enabled", True)),
+                    regex=rule_flag(record.get("regex", False)),
+                    case_sensitive=rule_flag(record.get("case_sensitive", False)),
+                    enabled=rule_flag(record.get("enabled", True)),
                 )
             )
         return cls(entries=tuple(entries))
@@ -145,7 +145,7 @@ class Glossary:
         return cls.from_records(records)
 
 
-def _coerce_bool(value: object) -> bool:
+def rule_flag(value: object) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, str):

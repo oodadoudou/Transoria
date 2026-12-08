@@ -21,7 +21,7 @@
 - **保留原书结构的翻译**：输入 EPUB 或 TXT，输出章节、样式与排版完整的同一本书，中断后可续译。
 - **一致的术语体系**：提取、审校并应用术语表，人名与专有名词全书统一。
 - **内置校对**：逐段比对原文，定位原文残留、漏译与译名不一致，并支持一键重译。
-- **Agent 助手 (beta)**：添加文件或多个文件夹，为中文版配对双语参考。全书任务支持断点续跑。普通对话中断时会显示原因和本轮结果。有具体依据的存疑可查看理由、预览并采用候选译法。按对话保留审阅记录，可逐条、分组或一键采用全部待处理建议，并撤销已采用的修改。
+- **Agent 助手 (beta)**：添加文件或多个文件夹，为中文版配对双语参考。全书任务支持断点续跑。普通对话中断时会显示原因和本轮结果。有具体依据的存疑可查看理由、预览并采用候选译法。按对话保留审阅记录，可逐条、分组或一键采用全部待处理建议，并撤销已采用的修改。助手按书匹配术语，可提议调整章节、目录、样式和书籍信息，也可生成格式转换、合并、压缩或修复后的副本。
 - **自选模型**：兼容主流服务商与 OpenAI 兼容接口，支持预设、多线路并发、速率控制与自动兜底。
 - **完整的 EPUB 工具链**：内容编辑、批量替换、压缩、合并、格式转换、修复与元数据编辑。
 
@@ -56,6 +56,10 @@ uv sync --extra gui --extra dev          # Windows: python -m pip install -e ".[
 cd frontend && npm install && cd ..
 uv run --no-sync python app.py           # Windows: python app.py
 ```
+
+### 本地工具 API
+
+启动本地服务 `python -m transoria.bridge.http_server --no-static`。向 `/api/assistant.create_workspace` 提交包含 `paths` 的 JSON 获取会话，再用 `assistant.list_tools` 查看工具与参数。向 `/api/assistant.call_tool` 提交 `session_id`、`name` 和 `arguments` 即可查询或生成建议。建议可在同一工作区审阅，也可通过 `assistant.proposals` 查看、`assistant.resolve` 采用、`assistant.undo` 撤销。
 
 ### 社区
 

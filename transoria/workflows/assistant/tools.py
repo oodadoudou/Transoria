@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import json
 import re
+import zipfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from transoria.llm.tools import ToolCall, ToolSpec
 from transoria.tools.replacement import ReplacementRule, apply_rules
-from transoria.workflows.assistant import epub_ops
+from transoria.workflows.assistant import epub_ops, exports
 from transoria.workflows.assistant.workspace import Segment, Workspace
 from transoria.workflows.translation.review import (
     ISSUE_TYPES,
@@ -54,7 +55,7 @@ class RowProposal:
 class OpProposal:
     book: str
     operation: str
-    options: Mapping[str, str]
+    options: Mapping[str, object]
     count: int
     files: tuple[str, ...]
     reason: str
@@ -152,7 +153,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="glossary",
         description="Glossary entries (original, translation, note) from translation tasks and glossary tables, optionally filtered by text.",
-        parameters=_object({"query": _STR}),
+        parameters=_object({"query": _STR, "book": _BOOK}),
     ),
     ToolSpec(
         name="term_usage",
@@ -281,17 +282,28 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         parameters=_object({"book": _STR}, ["book"]),
     ),
     ToolSpec(
+        name="book_export",
+        description="Propose creating a new file beside the first target. Convert EPUB to TXT or TXT to EPUB, merge books in the given order, or create a compressed or repaired EPUB. Uses local tools. Returns the output name for user approval.",
+        parameters=_object({"operation": {"type": "string", "enum": list(exports.OPERATIONS)},
+            "books": {"type": "array", "items": _STR}, "reason": _STR}, ["operation", "books", "reason"]),
+    ),
+    ToolSpec(
+        name="epub_inspect",
+        description="Inspect EPUB editor tools and arguments, archive resources, source, reading order, navigation or text diagnostics. Page with offset (characters for read, rows otherwise).",
+        parameters=_object({
+            "book": _STR, "view": {"type": "string", "enum": ["tools", "files", "spine", "toc", "read", "anchors", "references", "split_points", "style_split_points", "text_report", "metadata"]},
+            "path": _STR, "offset": _INT,
+        }, ["book", "view"]),
+    ),
+    ToolSpec(
         name="epub_fix",
-        description=(
-            "Propose a whole-book clean-up of an EPUB file: "
-            + "; ".join(f"{name}: {about}" for name, about in epub_ops.OPERATIONS.items())
-            + ". preview returns the change count without proposing."
-        ),
+        description="Preview or propose an EPUB editor operation. Use epub_inspect view=tools for argument names and files for internal paths. options_json is a JSON object encoded as text. Use preview=true to inspect before proposing.",
         parameters=_object(
             {
                 "book": _STR,
                 "operation": {"type": "string", "enum": list(epub_ops.OPERATIONS)},
                 "conversion": _STR,
+                "options_json": _STR,
                 "reason": _STR,
                 "preview": {"type": "boolean"},
             },
@@ -414,7 +426,7 @@ def run_tool(workspace: Workspace, call: ToolCall) -> ToolOutcome:
         return handler(workspace, _with_book_ids(workspace, call.arguments))
     except re.error as exc:
         return ToolOutcome(text=f"Error: invalid regular expression: {exc}", summary="invalid regex", ok=False)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, zipfile.BadZipFile) as exc:
         return ToolOutcome(text=f"Error: {exc}", summary=str(exc)[:80], ok=False)
 
 
@@ -630,7 +642,7 @@ def _glossary(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutc
     query = str(arguments.get("query") or "")
     rows = [
         record
-        for record in workspace.glossary_records
+        for record in workspace.records_for(str(arguments.get("book") or ""))
         if record.get("enabled", True) is not False
         and (not query or any(query in str(record.get(key, "")) for key in ("src", "dst", "info")))
     ]
@@ -645,12 +657,20 @@ def _term_usage(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
     term = str(arguments.get("src", "")).strip()
     if not term:
         raise ValueError("src is empty")
-    entries = [record for record in workspace.glossary_records if str(record.get("src", "")).strip() == term]
+    book = str(arguments.get("book") or "")
+    entries = [record for record in workspace.records_for(book) if str(record.get("src", "")).strip() == term]
+    if not book and len(workspace.books) > 1:
+        variants_by_book = {tuple(sorted({str(r.get("dst", "")) for r in workspace.records_for(bid) if r.get("src") == term}))
+                            for bid in workspace.books}
+        if len(variants_by_book) > 1:
+            return ToolOutcome(text="Glossary decisions differ across books; supply a book ID.", summary="select book", ok=False)
     raw_variants = arguments.get("variants")
     variants = [str(item) for item in raw_variants if str(item)] if isinstance(raw_variants, list) else []
     if not variants:
         variants = [str(record.get("dst", "")) for record in entries if record.get("dst")]
-    hits = [segment for segment in workspace.book_segments(str(arguments.get("book") or "")) if term in segment.src]
+    hits = [segment for segment in workspace.book_segments(book) if (
+        any(t.src == term for t in workspace.matched_terms(segment.src, segment.book)) if entries else term in segment.src
+    )]
     lines = [f"segments whose original contains {term!r}: {len(hits)}"]
     lines.extend(f"glossary note: {record['info']}" for record in entries if record.get("info"))
     for variant in variants:
@@ -683,7 +703,7 @@ def _gated(
             reason=reason,
         ),
         ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst),
-        glossary=workspace.matched_terms(segment.src),
+        glossary=workspace.matched_terms(segment.src, segment.book),
         source_language=source_language,
         target_language=target_language,
     )
@@ -998,7 +1018,7 @@ def _glossary_check(workspace: Workspace, arguments: Mapping[str, object]) -> To
     segments_by_term: dict[tuple[str, str, str], list[Segment]] = {}
     book_arg = str(arguments.get("book") or "")
     for segment in workspace.book_segments(book_arg):
-        for entry in workspace.glossary.match(segment.src) if segment.src else ():
+        for entry in workspace.matched_terms(segment.src, segment.book):
             if entry.dst:
                 segments_by_term.setdefault((entry.src, entry.dst, entry.info), []).append(segment)
     scanned = (book_arg,) if book_arg else tuple(workspace.books.keys())
@@ -1082,6 +1102,8 @@ def _table_edit(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
     raw_edits = arguments.get("edits")
     if not isinstance(raw_edits, list) or not raw_edits:
         raise ValueError("edits must be a non-empty list")
+    if table.role in {"reference", "bilingual_ref", "source_ref"}:
+        raise ValueError("Reference table is read-only")
     if len(raw_edits) > MAX_ROW_EDITS:
         raise ValueError(f"at most {MAX_ROW_EDITS} changes per call")
     headers = table.data.headers
@@ -1120,6 +1142,13 @@ def _table_edit(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
             proposals.append(RowProposal(table=table.id, before=before, after=after, reason=reason))
         else:
             lines.append(f"change {position}: action must be update, add or delete")
+    columns = table.data.glossary_columns()
+    if columns:
+        src, dst, _ = columns
+        valid = [item for item in proposals if item.after is None or (item.after[src].strip() and item.after[dst].strip())]
+        if len(valid) != len(proposals):
+            lines.append("A glossary row needs both a source term and a translation")
+        proposals = valid
     group = f"{table.label} · {reason[:40]}" if len(proposals) > 1 else ""
     proposals = [replace(item, group=group) for item in proposals]
     lines.insert(0, f"proposed {len(proposals)} of {len(raw_edits)} changes" + (" as one group" if group else ""))
@@ -1140,13 +1169,50 @@ def _epub_check(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
     return ToolOutcome(text=_bounded(epub_ops.check(info.path).splitlines()), summary=info.label[:40])
 
 
+def _book_export(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    ids = arguments.get("books")
+    if not isinstance(ids, list) or not ids or not all(isinstance(bid, str) and bid in workspace.books for bid in ids):
+        raise ValueError("books must be an ordered list of workspace book IDs")
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate input book")
+    books = [workspace.books[bid] for bid in ids]
+    if not workspace.is_editable_book(ids[0]) or any(b.path is None or b.kind not in {"epub", "txt"} for b in books):
+        raise ValueError("Select workspace book files with a target first")
+    operation = str(arguments.get("operation", ""))
+    paths = [b.path for b in books]
+    base = exports.destination(operation, paths)
+    output = base
+    index = 1
+    while output.exists():
+        index += 1
+        output = base.with_name(f"{base.stem} ({index}){base.suffix}")
+    proposal = OpProposal(book=ids[0], operation=operation,
+                          options={"books": ids, "hashes": [b.content_hash for b in books], "output": output.name},
+                          count=1, files=tuple(p.name for p in paths), reason=str(arguments.get("reason", "")))
+    return ToolOutcome(text=f"Proposed output: {output.name}", summary=output.name, proposals=(proposal,))
+
+
+def _epub_inspect(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    info = _epub_book(workspace, arguments)
+    offset = _int(arguments, "offset", 0, low=0, high=2**31 - 1)
+    view = str(arguments.get("view", "files"))
+    return ToolOutcome(text=epub_ops.inspect_book(info.path, view, str(arguments.get("path", "")), offset), summary=view)
+
+
 def _epub_fix(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     info = _epub_book(workspace, arguments)
     ro_err = _readonly_error(workspace, info.id)
     if ro_err:
         raise ValueError(ro_err)
     operation = str(arguments.get("operation", ""))
-    options = {"conversion": str(arguments.get("conversion", ""))} if operation == "chinese_script" else {}
+    raw = arguments.get("options_json", "{}")
+    if not isinstance(raw, str):
+        raise ValueError("options_json must be JSON text")
+    options = json.loads(raw)
+    if not isinstance(options, dict):
+        raise ValueError("options_json must encode an object")
+    if operation == "chinese_script" and "conversion" in arguments:
+        options["conversion"] = arguments["conversion"]
     count, files = epub_ops.preview(info.path, operation, options)
     if not count:
         return ToolOutcome(text=f"{operation} changes nothing in {info.label}", summary="0")
@@ -1237,9 +1303,14 @@ _HANDLERS = {
     "table_read": _table_read,
     "table_edit": _table_edit,
     "epub_check": _epub_check,
+    "epub_inspect": _epub_inspect,
+    "book_export": _book_export,
     "epub_fix": _epub_fix,
     "record_uncertainty": _record_uncertainty,
 }
+
+
+WORKSPACE_TOOL_SPECS = tuple(tool for tool in TOOL_SPECS if tool.name in _HANDLERS)
 
 
 def describe_arguments(call: ToolCall) -> str:

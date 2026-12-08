@@ -787,7 +787,7 @@ export interface AssistantChange {
   source_label: string;
   kind: "text" | "row" | "op";
   label: string;
-  items: Array<{ proposal: string; undone?: boolean; local_id?: string; before?: unknown; after?: unknown }>;
+  items: Array<{ proposal: string; output?: string; undone?: boolean; local_id?: string; before?: unknown; after?: unknown }>;
   undone?: boolean;
 }
 
@@ -810,6 +810,15 @@ export interface AssistantContext {
 }
 
 export const assistantBridge = {
+  listTools(): Promise<{ tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }> }> {
+    return call("assistant.list_tools", {});
+  },
+  createWorkspace(payload: { title?: string; paths?: string[]; glossary?: boolean; tasks?: Array<{ task_id: string; label?: string }> }): Promise<{ session_id: string; sources: AssistantSource[]; warnings: string[] }> {
+    return call("assistant.create_workspace", payload);
+  },
+  callTool(sessionId: string, name: string, args: Record<string, unknown>): Promise<{ ok: boolean; text: string; proposed: number; uncertainties: number; warnings: string[] }> {
+    return call("assistant.call_tool", { session_id: sessionId, name, arguments: args });
+  },
   send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity = "", budget = 0, wholeBook = false): Promise<AssistantSessionSummary> {
     return call("assistant.send", { message, budget_tokens: budget, ...(wholeBook ? { mode: "job" } : {}), ...(sessionId ? { session_id: sessionId } : { sources, identity }) });
   },

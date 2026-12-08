@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { assistantBridge, type AssistantChange, type AssistantContext } from "@/bridge";
+import { assistantBridge, dialogsBridge, type AssistantChange, type AssistantContext } from "@/bridge";
 import { Button } from "@/components/Button";
-import { ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
+import { ChevronDownIcon, CloseIcon, FolderIcon, UndoIcon } from "@/components/Icon";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { format, useI18n, useMessages } from "@/locales";
@@ -92,6 +92,18 @@ export function ChangesDialog({
                   {change.source_label} · {format(m.changeItems, { n: undone ? change.items.length : live })} · {time(change.at, locale)}
                 </span>
               </div>
+              {change.items.map(({ proposal, output, undone: reverted }) => output && !reverted && (
+                <button
+                  key={proposal}
+                  type="button"
+                  className={styles.action}
+                  title={output}
+                  aria-label={m.revealOutput + " · " + output}
+                  onClick={() => dialogsBridge.revealFile(output).catch((err) => setError(errorText(err)))}
+                >
+                  <FolderIcon size={14} />
+                </button>
+              ))}
               {undone ? (
                 <span className={styles.changeMeta}>{m.undone}</span>
               ) : (

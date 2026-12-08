@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import threading
@@ -19,6 +18,7 @@ from transoria.formats.epub_parser import (
 )
 from transoria.formats.epub_writer import write_epub_to_path
 from transoria.formats.text import parse_txt_file
+from transoria.utils.files import file_sha256, stage_revision
 
 BOOK_SUFFIXES = (".epub", ".txt")
 MAX_CACHED_BOOKS = 64
@@ -136,6 +136,7 @@ def write_book_edits(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[s
 
 
 def _write_epub(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
+    baseline = file_sha256(path)
     rows, _bilingual = _epub_ids(path)
     by_id = {local_id: (index, text) for local_id, index, text, _original in rows}
     translations: dict[int, str] = {}
@@ -148,16 +149,13 @@ def _write_epub(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
         translations[found[0]] = after
     if translations:
         document = parse_epub_file(path, buffer_archive=True)
-        temporary = path.with_name(f".{path.stem}.assistant-tmp.epub")
-        try:
+        with stage_revision(path, baseline) as temporary:
             write_epub_to_path(document, translations, temporary)
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
     return stale
 
 
 def _write_txt(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
+    baseline = file_sha256(path)
     document = parse_txt_file(path)
     texts = {f"0:{segment.index}": segment.text for segment in document.segments}
     changed: dict[str, str] = {}
@@ -175,9 +173,8 @@ def _write_txt(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
             data = body.encode(document.encoding)
         except (UnicodeEncodeError, LookupError):
             data = body.encode("utf-8")
-        temporary = path.with_name(f".{path.stem}.assistant-tmp.txt")
-        temporary.write_bytes(data)
-        os.replace(temporary, path)
+        with stage_revision(path, baseline) as temporary:
+            temporary.write_bytes(data)
     return stale
 
 

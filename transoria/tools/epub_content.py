@@ -2113,6 +2113,8 @@ class ContentSession:
                     raise ValueError(
                         f"New broken resource references: {', '.join(sorted(added_missing)[:5])}"
                     )
+                if _fingerprint(self.path) != self.fingerprint:
+                    raise ValueError("Source EPUB changed on disk; reopen it before saving.")
                 try:
                     publish_file(temp, output, overwrite=overwrite)
                 except FileExistsError as exc:

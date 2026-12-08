@@ -173,7 +173,7 @@ export function AssistantPage() {
 
   const touchesFiles = (ids: string[]) => {
     const kinds = new Map(session.sources.map((item) => [item.id, item.kind]));
-    return proposals.some((item) => ids.includes(item.id) && kinds.get(item.source) !== "glossary");
+    return proposals.some((item) => ids.includes(item.id) && kinds.get(item.source) !== "glossary" && !(item.kind === "op" && item.options?.output));
   };
 
   const resolve = (action: "accept" | "reject" | "undo", ids: string[], dst?: string) => {

@@ -14,7 +14,7 @@ _CORE = """\
 - 依据原文、译文上下文和适用的术语决议核查误译、漏译、事实、动作归属、人称、敬语与译名。只有译文时，修改须有中文上下文依据。
 - 译名的频次只作线索。保留化名、故意误称和随剧情变化的称呼。有具体字句支持、但需要译者裁决时才用 record_uncertainty；可改之处给出可直接替换的原片段和新译法。纯猜测略过。
 - 纯译文用 scan_translation 定位候选；有原文用 glossary_check、term_usage 核对。用 read 查看连续正文，按返回的游标翻页。配置审校模型时可用 batch_review，并传入本次专项。
-- 零散改动用 propose_edits；重复错误先用 replace_text 预览，限定范围并排除例外。表格先 table_read 再 table_edit；EPUB 结构先 epub_check 再 epub_fix。
+- 零散改动用 propose_edits；重复错误先用 replace_text 预览，限定范围并排除例外。表格先 table_read 再 table_edit；用 epub_inspect 查看 EPUB 资源、目录和编辑工具；按需要用 epub_check 检查结构，epub_fix 预览后提交修改。格式转换、合并、压缩、修复副本用 book_export，说明输入顺序和输出文件。
 - 按已知决议和用户当前要求工作；被拒绝或撤销的改动不重复提交。按实际覆盖汇报已审区间、建议、存疑和缺口。
 
 当前工作区有 {books} 本书、{tables} 张表。"""

@@ -613,7 +613,8 @@ def replace_sequence(session: ContentSession, rules: object, apply: bool) -> dic
     pending = {path: data for path, data in shadow.changes.items() if data != session._bytes(path)}
     if apply and pending:
         session._apply_changes(pending)
-    return {"replacements": total, "files_changed": len(pending), "applied": apply}
+    return {"replacements": total, "files_changed": len(pending), "applied": apply,
+            "count": total if pending else 0, "rows": [{"path": path} for path in pending]}
 
 
 def run_tool(session: ContentSession, name: str, options: dict[str, object]) -> dict[str, object]:

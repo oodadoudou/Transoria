@@ -9,7 +9,7 @@ from pathlib import Path
 from transoria.domain import Language
 from transoria.workflows.assistant.tables import TableData
 from transoria.workflows.translation.review import GlossaryTerm
-from transoria.workflows.translation.rules import Glossary
+from transoria.workflows.translation.rules import Glossary, rule_flag
 
 
 @dataclass(frozen=True)
@@ -81,12 +81,16 @@ class Workspace:
     position: Mapping[str, int] = field(default_factory=dict, compare=False)
     glossary: Glossary | None = field(default=None, compare=False)
 
+    book_glossaries: dict[str, Glossary] = field(default_factory=dict, compare=False)
+    book_records: dict[str, tuple[Mapping[str, object], ...]] = field(default_factory=dict, compare=False)
+
     @classmethod
     def build(
         cls,
         books: Sequence[tuple[BookInfo, Sequence[Mapping[str, object]]]],
         tables: Sequence[TableInfo] = (),
         glossary: Sequence[Mapping[str, object]] = (),
+        scoped: Mapping[str, Sequence[Mapping[str, object]]] | None = None,
     ) -> "Workspace":
         """Each book comes with items ``{segment_id, src, dst, tags}`` whose ids are local to the book."""
 
@@ -104,11 +108,25 @@ class Workspace:
             if isinstance(item, Mapping) and "segment_id" in item
         )
         records = tuple(dict(entry) for entry in glossary if isinstance(entry, Mapping))
+
+        def term_key(row: Mapping[str, object]) -> tuple[str, bool, bool]:
+            term = str(row.get("src") or "").strip()
+            regex = rule_flag(row.get("regex", False))
+            sensitive = rule_flag(row.get("case_sensitive", False))
+            return (term if regex or sensitive else term.casefold(), regex, sensitive)
+
+        by_book = {}
+        for bid, items in (scoped or {}).items():
+            local_keys = {term_key(item) for item in items}
+            by_book[bid] = (*items, *(row for row in records if term_key(row) not in local_keys))
+        all_records = (*records, *(item for items in (scoped or {}).values() for item in items))
         return cls(
             segments=segments,
             books={info.id: info for info, _items in books},
             tables={table.id: table for table in tables},
-            glossary_records=records,
+            glossary_records=all_records,
+            book_records={book.id: by_book.get(book.id, records) for book, _ in books},
+            book_glossaries={bid: Glossary.from_records(rows) for bid, rows in by_book.items()},
             position={segment.segment_id: index for index, segment in enumerate(segments)},
             glossary=Glossary.from_records(list(records)),
         )
@@ -121,10 +139,19 @@ class Workspace:
         info = self.books.get(segment.book)
         return (info.source_language, info.target_language) if info else (None, None)
 
-    def matched_terms(self, src: str) -> list[GlossaryTerm]:
-        if self.glossary is None or not src:
+    def records_for(self, book: str) -> Sequence[Mapping[str, object]]:
+        if book and book not in self.books:
+            raise ValueError(f"unknown book {book!r}")
+        return self.book_records.get(book, self.glossary_records)
+
+    def glossary_for(self, book: str) -> Glossary | None:
+        return self.book_glossaries.get(book, self.glossary)
+
+    def matched_terms(self, src: str, book: str = "") -> list[GlossaryTerm]:
+        glossary = self.glossary_for(book)
+        if glossary is None or not src:
             return []
-        return [GlossaryTerm(src=entry.src, dst=entry.dst, info=entry.info) for entry in self.glossary.match(src)]
+        return [GlossaryTerm(src=entry.src, dst=entry.dst, info=entry.info) for entry in glossary.match(src)]
 
     def book_segments(self, book: str) -> list[Segment]:
         if not book:

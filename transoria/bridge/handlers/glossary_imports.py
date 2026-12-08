@@ -15,6 +15,8 @@ from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
 from transoria.bridge.router import BridgeRouter
 from transoria.formats.text import decode_text_bytes
+from transoria.workflows.glossary_review.loader import SOURCE_HEADERS, TARGET_HEADERS, INFO_HEADERS, FREQUENCY_HEADERS
+from transoria.workflows.translation.rules import rule_flag
 from transoria.workflows.glossary.exporters import is_glossary_text_artifact
 
 
@@ -29,8 +31,8 @@ def _entry_from_record(raw: object) -> dict[str, object] | None:
 
     if not isinstance(raw, Mapping):
         return None
-    src = str(raw.get("src", "")).strip()
-    dst = str(raw.get("dst", "")).strip()
+    src = str(raw.get("src") or "").strip()
+    dst = str(raw.get("dst") or "").strip()
     if not src or not dst:
         return None
     info_value = raw.get("info") or raw.get("type") or raw.get("description") or ""
@@ -47,9 +49,9 @@ def _entry_from_record(raw: object) -> dict[str, object] | None:
         "src": src,
         "dst": dst,
         "info": str(info_value).strip(),
-        "regex": bool(raw.get("regex", False)),
-        "case_sensitive": bool(raw.get("case_sensitive", False)),
-        "enabled": raw.get("enabled", True) is not False,
+        "regex": rule_flag(raw.get("regex", False)),
+        "case_sensitive": rule_flag(raw.get("case_sensitive", False)),
+        "enabled": rule_flag(raw.get("enabled", True)),
         "frequency": frequency,
     }
 
@@ -84,26 +86,25 @@ def _parse_xlsx(path: Path) -> list[dict[str, object]]:
             retryable=False,
         ) from exc
     workbook = load_workbook(path, read_only=True, data_only=True)
-    sheet = workbook.active
-    if sheet is None:
-        return []
-    rows = sheet.iter_rows(values_only=True)
+    aliases = {alias: key for key, names in (
+        ("src", SOURCE_HEADERS), ("dst", TARGET_HEADERS), ("info", INFO_HEADERS | {"note", "备注", "说明"}),
+        ("frequency", FREQUENCY_HEADERS),
+    ) for alias in names}
     try:
-        header = next(rows)
-    except StopIteration:
-        return []
-    keys = [str(value).strip().lower() if value is not None else "" for value in header]
-    out: list[dict[str, object]] = []
-    for row in rows:
-        record: dict[str, object] = {}
-        for key, value in zip(keys, row):
-            if not key:
-                continue
-            record[key] = value
-        entry = _entry_from_record(record)
-        if entry is not None:
-            out.append(entry)
-    return out
+        if workbook.active is None:
+            return []
+        rows = workbook.active.iter_rows(values_only=True)
+        headers = [str(value or "").strip().lower() for value in next(rows, ())]
+        keys = [aliases.get(header, header) for header in headers]
+        result = []
+        for row in rows:
+            record = dict(zip(keys, row))
+            entry = _entry_from_record(record)
+            if entry is not None:
+                result.append(entry)
+        return result
+    finally:
+        workbook.close()
 
 
 def import_rules(payload: Mapping[str, object]) -> dict[str, object]:
@@ -161,9 +162,9 @@ def _coerce_export_entries(raw: object) -> list[dict[str, object]]:
                 "src": str(item.get("src", "")),
                 "dst": str(item.get("dst", "")),
                 "info": str(item.get("info", "")),
-                "regex": bool(item.get("regex", False)),
-                "case_sensitive": bool(item.get("case_sensitive", False)),
-                "enabled": item.get("enabled", True) is not False,
+                "regex": rule_flag(item.get("regex", False)),
+                "case_sensitive": rule_flag(item.get("case_sensitive", False)),
+                "enabled": rule_flag(item.get("enabled", True)),
                 "frequency": frequency,
             }
         )

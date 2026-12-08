@@ -140,7 +140,7 @@ async def run_turn(
     )
     tools = TOOL_SPECS
     if context.review_scope is not None:
-        tools = tuple(spec for spec in tools if spec.name not in {"ask_user", "update_plan"})
+        tools = tuple(spec for spec in tools if spec.name not in {"ask_user", "update_plan", "book_export", "epub_fix", "table_edit"})
     seen_calls: Counter[tuple[str, str]] = Counter()
     fragment_offsets = fragments if fragments is not None else {}
     seen_read_ids = delivered if delivered is not None else set()
@@ -425,6 +425,8 @@ async def _run_calls(
         new_doubts = 0
         if call.name == "batch_review":
             outcome = await _batch_review(context, call)
+        elif context.review_scope is not None and call.name in {"book_export", "epub_fix", "table_edit"}:
+            outcome = ToolOutcome(text="This operation is outside the current chapter review.", summary="outside scope", ok=False)
         elif context.review_scope is not None and call.name == "ask_user":
             outcome = ToolOutcome(text="Save this question with record_uncertainty at its segment and continue the review.",
                                   summary="record_uncertainty", ok=False)

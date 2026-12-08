@@ -130,11 +130,14 @@ function Body({ item, draft, onDraft }: { item: AssistantProposal; draft: string
 function OpBody({ item }: { item: OpProposal }) {
   const m = useMessages().assistant;
   const more = item.files.length - SHOWN_FILES;
+  const { hashes, books, output, ...parameters } = item.options ?? {};
   return (
-    <p className={styles.opBody}>
+    <div className={styles.opBody}>
+      {typeof output === "string" && <div>{output}</div>}
       {format(m.opCount, { n: item.count })}
       {item.files.length > 0 ? ` · ${item.files.slice(0, SHOWN_FILES).join("、")}${more > 0 ? format(m.moreFiles, { n: more }) : ""}` : ""}
-    </p>
+      {Object.keys(parameters).length > 0 && <details><summary>{m.opDetails}</summary><pre>{JSON.stringify(parameters, null, 2)}</pre></details>}
+    </div>
   );
 }
 

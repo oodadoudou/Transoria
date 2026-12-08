@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 import unicodedata
 import zipfile
@@ -12,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
 
+from transoria.utils.files import file_sha256
 from transoria.workflows.assistant.books import BookText, load_book
 
 VALID_ROLES = frozenset({"target", "bilingual_ref", "source_ref", "glossary", "reference"})
@@ -35,14 +35,6 @@ _NOISE_SUFFIX_RE = re.compile(
     r"(?:[_\-\s]+(?:双语|雙語|对照|對照|中文|译文|譯文|翻译版|翻譯版|原文|生肉|术语表?|glossary|bilingual|zh|cn|ko|kr|jp|ja|edited|final|copy|v\d+|rev\d+|修[订改]版?|校对版?|\d+))+$",
     re.IGNORECASE,
 )
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _epub_title(path: Path) -> str:

@@ -154,6 +154,9 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "assistant.compact",
     "assistant.context",
     "assistant.defaults",
+    "assistant.create_workspace",
+    "assistant.call_tool",
+    "assistant.list_tools",
     "proofreading.regenerate_outputs",
     "proofreading.retranslate_segment",
     "proofreading.retranslate_status",
@@ -322,7 +325,7 @@ def test_backend_registers_full_contract(router):
     # resolve_review_suggestions) +
     # 16 added 2026-12-07 (assistant sessions, workspace sources, proposals, changes, compaction).
     # 11 removed before 1.1.0 release (file organizer pulled from scope).
-    assert len(actual) == 227
+    assert len(actual) == 230
 
 
 # Test 2 — frontend bridge wraps every backend method
@@ -518,6 +521,9 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
     "assistant.compact": {"session_id": "nope"},
     "assistant.context": {"session_id": "nope"},
     "assistant.defaults": {},
+    "assistant.create_workspace": {"title": "Tools"},
+    "assistant.list_tools": {},
+    "assistant.call_tool": {"session_id": "missing", "name": "overview"},
     "proofreading.regenerate_outputs": {"task_id": "translation-missing"},
     "proofreading.retranslate_segment": {
         "task_id": "translation-missing",
