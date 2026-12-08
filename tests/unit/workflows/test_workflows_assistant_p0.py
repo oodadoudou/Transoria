@@ -25,7 +25,7 @@ from transoria.llm.tools import ToolCall
 from transoria.model_profiles import ModelProfileStore
 from transoria.runtime.cache import TaskCache
 from transoria.workflows.assistant.align import align_books
-from transoria.workflows.assistant.books import BookText, load_book
+from transoria.workflows.assistant.books import BookText, load_book, write_book_edits
 from transoria.workflows.assistant.job import _applicable_term_decisions, should_create_job
 from transoria.workflows.assistant.tools import batch_positions, run_tool
 from transoria.workflows.assistant.workspace import BookInfo, Workspace
@@ -478,7 +478,8 @@ def test_work_scoped_term_decisions_and_alignment_gaps_are_not_findings(tmp_path
     assert unc == []
 
 
-def test_unattended_restart_recovery_resumes_only_pending_units_without_duplication(tmp_path: Path) -> None:
+@pytest.mark.parametrize("edition", ["accepted", "legacy", "external"])
+def test_unattended_restart_recovery_resumes_only_pending_units_without_duplication(tmp_path: Path, edition: str) -> None:
     """Multi-chapter job with 429 retry + crash/restart recovery resumes only remaining pending chapter without duplicating proposals."""
 
     book_path = _make_epub(
@@ -489,6 +490,9 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
         ],
         title="重启恢复测试",
     )
+    if edition == "legacy":
+        # A Transoria-exported file can be reconstructed byte-for-byte from old text decisions.
+        write_book_edits(book_path, {"0:0": ("第一章：李智雄走进会议室。", "第一章：李智雄走进会议室。")})
     records, _ = resolve_paths([str(book_path)])
     transport = QueuedTransport(
         responses=[
@@ -527,13 +531,30 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
     assert state["job"]["counts"]["done"] == 2
     assert state["job"]["coverage"]["reviewed_total"] == 2
 
+    # Apply, undo and reapply a manual correction before restart. The worker's saved
+    # workspace may still checkpoint the pre-edit pin after these decisions.
+    suggestion = env.call("proposals", {"session_id": session_id})["proposals"][0]
+    for action in ("accept", "undo", "accept"):
+        if edition == "external" and action == "undo":
+            write_book_edits(book_path, {"1:1": ("第二章：崔有京递过文件。", "第二章：磁盘外部修改。")})
+        payload = {"session_id": session_id, "action": action, "ids": [suggestion["id"]]}
+        if action == "accept":
+            payload["dst"] = "第一章：李治雄走进了会议室。"
+        outcome = env.call("resolve", payload)
+        assert not outcome["skipped"] and not outcome["warnings"]
+    assert load_book(book_path).segments[0].dst == "第一章：李治雄走进了会议室。"
+
     # Simulate crash while unit 2 was running, then open fresh handlers.
     cache_root = env.root / "cache"
     store = SessionStore(cache_root / "assistant")
     sess = store.load(session_id)
+    if edition == "legacy":
+        (sess.directory / "text-revisions.json").unlink()
     job = store.read_job(sess)
     assert job is not None
     job.status = "running"
+    if edition == "legacy":
+        job.changed_sources = ["1"]
     job.units[1].status = "running"
     job.coverage.reviewed_by_check[job.focus]["1"].discard("1/1:1")
     job.coverage.read_by_book["1"].discard("1/1:1")
@@ -560,16 +581,53 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
     assert recovered["job"]["units"][0]["status"] == "done"
     assert recovered["job"]["units"][1]["status"] == "pending"
 
-    fresh["assistant.job_action"]({"session_id": session_id, "action": "resume", "backoff_base": 0.0})
+    action = "confirm_version_change" if edition == "legacy" else "resume"
+    fresh["assistant.job_action"]({"session_id": session_id, "action": action, "backoff_base": 0.0})
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         recovered = fresh["assistant.poll"]({"session_id": session_id})
         if not recovered["running"]:
             break
         time.sleep(0.02)
+    if edition == "external":
+        assert recovered["job"]["pause_reason"] == "target_changed"
+        assert recovered["job"]["coverage"]["reviewed_total"] == 1
+        assert not transport2.captured
+        return
     assert recovered["job"]["status"] == "completed"
+    assert recovered["job"]["coverage"]["reviewed_total"] == 2
+    assert "李治雄走进了会议室" not in str(transport2.captured)
     assert len(transport2.captured) == 2  # one read, followed by its assessment; only unit 2 resumed
     assert len(fresh["assistant.proposals"]({"session_id": session_id})["proposals"]) == 1  # zero duplicate proposals!
+
+
+def test_accept_during_partial_chapter_resumes_remaining_passage(tmp_path: Path):
+    path = tmp_path / "chapter.txt"
+    path.write_text("李智雄走进会议室。\n崔有京递过文件。\n", encoding="utf-8")
+    records, _ = resolve_paths([str(path)])
+    transport = QueuedTransport(responses=[
+        _tool_reply(("read", {"segment_id": "1/0:0", "after": 0, "before": 0}),
+                    ("propose_edits", {"edits": [{"segment_id": "1/0:0", "old": "李智雄", "new": "李治雄",
+                                                  "issue": "name", "reason": "人名统一"}]})),
+        _text_reply("已审第一段。\nREVIEWED"),
+        _tool_reply(("read", {"segment_id": "1/0:1", "after": 0, "before": 0})),
+        _text_reply("已审第二段。\nREVIEWED"),
+    ])
+    env = _env(tmp_path, transport)
+    session_id = env.send_with("校对整本书", sources=records, max_steps_per_round=1, budget_tokens=164)
+    before = env.wait(session_id)["job"]
+    assert before["pause_reason"] == "budget_exceeded"
+    assert before["counts"]["done"] == 0 and before["coverage"]["reviewed_total"] == 1
+    assert len(transport.captured) == 2
+    proposal = env.proposals(session_id)[0]
+    applied = env.call("resolve", {"session_id": session_id, "action": "accept", "ids": [proposal["id"]]})
+    assert not applied["skipped"] and path.read_text().startswith("李治雄")
+    env.call("job_action", {"session_id": session_id, "action": "resume", "budget_tokens": 0})
+    after = env.wait(session_id)["job"]
+    assert after["status"] == "completed" and after["coverage"]["reviewed_total"] == 2
+    assert after["units"][0]["id"] == before["units"][0]["id"]
+    assert len(transport.captured) == 4
+    assert "李治雄走进会议室" not in str(transport.captured[2:])
 
 
 def test_paged_read_never_credits_text_that_did_not_fit():

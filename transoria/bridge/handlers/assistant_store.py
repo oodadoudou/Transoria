@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import threading
+import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -17,7 +18,9 @@ from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
 from transoria.workflows.translation.review import duplicates_translated_sentence
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
+from transoria.workflows.assistant.books import matches_previous_edition
 from transoria.workflows.assistant.job import JobState
+from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
 from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
 
@@ -26,6 +29,7 @@ META_FILE = "meta.json"
 PROPOSALS_FILE = "proposals.json"
 CHANGES_FILE = "changes.json"
 JOB_FILE = "job.json"
+TEXT_REVISIONS_FILE = "text-revisions.json"
 UNCERTAINTIES_FILE = "uncertainties.json"
 BLOBS_DIRNAME = "blobs"
 
@@ -315,6 +319,72 @@ class SessionStore:
 
     def write_changes(self, session: Session, changes: Sequence[Mapping[str, object]]) -> None:
         _write_json(session.directory / CHANGES_FILE, {"changes": list(changes)})
+
+    def record_text_revision(self, session: Session, source: str, before: str, after: str, ids: list[str]) -> None:
+        # Keep these independent of job.json: a running worker still checkpoints its original workspace.
+        path = session.directory / TEXT_REVISIONS_FILE
+        revisions = dict(_read_json(path))
+        revisions.setdefault(source, []).append({"before": before, "after": after, "ids": ids})
+        _write_json(path, revisions)
+
+    def _legacy_text_edits(self, session: Session, job: JobState, book: str) -> dict[str, tuple[str, str]]:
+        reverse = {}
+        for change in reversed(self.read_changes(session)):
+            if change.get("source") != book or change.get("undone") or change.get("at", "") < job.created_at:
+                continue
+            if change.get("kind") != "text":
+                return {}
+            for item in reversed(change["items"]):
+                if item.get("undone"):
+                    continue
+                sid = item["local_id"]
+                latest, expected = reverse.get(sid, (item["after"], item["after"]))
+                if expected != item["after"]:
+                    return {}
+                reverse[sid] = (latest, item["before"])
+        return reverse
+
+    def reconcile_text_revisions(self, session: Session, job: JobState, workspace: Workspace) -> None:
+        revisions = _read_json(session.directory / TEXT_REVISIONS_FILE)
+        for book, pinned in job.pinned_hashes.items():
+            info = workspace.books.get(book)
+            if not info or info.role != "target" or not info.content_hash:
+                continue
+            if pinned != info.content_hash:
+                # A stale worker can save an older pin. Follow only consecutive known
+                # versions, even if an undo or a failed publication forked the history.
+                parents = {}
+                for revision in revisions.get(book, []):
+                    before, after = revision["before"], revision["after"]
+                    if after != pinned and after not in parents and (before == pinned or before in parents):
+                        parents[after] = revision
+                edited = set()
+                version = info.content_hash
+                if version in parents:
+                    while version != pinned:
+                        revision = parents[version]
+                        edited.update(revision["ids"])
+                        version = revision["before"]
+                else:
+                    if not info.path:
+                        continue
+                    reverse = self._legacy_text_edits(session, job, book)
+                    if not reverse:
+                        continue
+                    try:
+                        if not matches_previous_edition(info.path, version, pinned, reverse):
+                            continue
+                    except (OSError, ValueError, zipfile.BadZipFile):
+                        # Missing or unreadable evidence must still take the edition-change path.
+                        continue
+                    edited.update(reverse)
+                job.pinned_hashes[book] = info.content_hash
+                saved = job.pending_turn
+                cached_ids = set(saved.get("delivered", [])) | set(saved.get("fragments", {}))
+                if any(f"{book}/{sid}" in cached_ids for sid in edited):
+                    saved.clear()
+            if book in job.changed_sources:
+                job.changed_sources.remove(book)
 
     def read_job(self, session: Session) -> JobState | None:
         data = _read_json(session.directory / JOB_FILE)

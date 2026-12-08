@@ -50,6 +50,15 @@ class TaskAccess:
     regenerate_outputs: Handler
 
 
+def _task_text_hash(items: Sequence[Mapping[str, object]]) -> str:
+    digest = hashlib.sha256()
+    for item in items:
+        row = [item.get(field, "") for field in ("segment_id", "src", "dst")]
+        digest.update(json.dumps(row, ensure_ascii=False).encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object]], tasks: TaskAccess) -> tuple[Workspace, list[str]]:
     """Unreadable sources are reported, not fatal: the rest of the workspace still loads."""
 
@@ -80,11 +89,6 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
                 scoped[source_id] = [item for item in raw_glossary or [] if isinstance(item, Mapping) and rule_flag(item.get("enabled", True))]
                 items = [dict(item) for item in snapshot["items"] if isinstance(item, Mapping)]
                 # Task sources have no EPUB on disk. Pin the text used by review just as we pin a file edition.
-                digest = hashlib.sha256()
-                for item in items:
-                    row = [item.get(field, "") for field in ("segment_id", "src", "dst")]
-                    digest.update(json.dumps(row, ensure_ascii=False).encode("utf-8"))
-                    digest.update(b"\n")
                 info = BookInfo(
                     id=source_id,
                     label=label,
@@ -96,7 +100,7 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
                     volume=volume,
                     pair_with=pair_with,
                     bilingual=True,
-                    content_hash=digest.hexdigest(),
+                    content_hash=_task_text_hash(items),
                 )
                 books.append((info, items))
             elif kind in {"epub", "txt"} and path is not None:
@@ -258,24 +262,45 @@ class Applier:
 
         kind = source.get("kind")
         backup = self._backup(source)
+        revision = None
+
+        def record(before: str, after: str, ids: list[str]) -> None:
+            nonlocal revision
+            self.store.record_text_revision(self.session, str(source["id"]), before, after, ids)
+            revision = (before, after)
+
         if kind == "task":
             task_id = str(source.get("task_id"))
-            current = {
-                str(item["segment_id"]): str(item.get("dst", ""))
-                for item in self.tasks.load_snapshot({"task_id": task_id})["items"]
-                if isinstance(item, Mapping)
-            }
-            stale = {local for local, (before, _after) in edits.items() if current.get(local) != before}
-            for local, (_before, after) in edits.items():
-                if local not in stale:
+            items = [dict(item) for item in self.tasks.load_snapshot({"task_id": task_id})["items"] if isinstance(item, Mapping)]
+            before_hash = _task_text_hash(items)
+            by_id = {str(item["segment_id"]): item for item in items}
+            stale = set()
+            applied = []
+            try:
+                for local, (before, after) in edits.items():
+                    item = by_id.get(local)
+                    if item is None or str(item.get("dst", "")) != before:
+                        stale.add(local)
+                        continue
                     self.tasks.update_segment({"task_id": task_id, "segment_id": local, "dst": after})
-            if len(stale) < len(edits):
-                if self._regenerate(task_id, backup, result) and backup:
-                    self.session.backed_up.append(str(source["id"]))
+                    item["dst"] = after
+                    applied.append(local)
+            finally:
+                if applied:
+                    record(before_hash, _task_text_hash(items), applied)
+            if applied and self._regenerate(task_id, backup, result) and backup:
+                self.session.backed_up.append(str(source["id"]))
             return stale
         path = Path(str(source.get("path")))
         self._backup_file(source, path)
-        return set(write_book_edits(path, edits))
+        stale = write_book_edits(path, edits, record_revision=record)
+        if revision:
+            with self.session.lock:
+                for saved in self.session.sources:
+                    if saved.get("id") == source["id"] and saved.get("path") == str(path) and saved.get("content_hash") == revision[0]:
+                        saved["content_hash"] = revision[1]
+                        break
+        return set(stale)
 
     def _write_rows(self, source: Mapping[str, object], changes: Sequence[RowChange], result: ApplyResult,
                     *, deleted: dict[int, tuple[int, dict[str, object]]] | None = None) -> set[int]:

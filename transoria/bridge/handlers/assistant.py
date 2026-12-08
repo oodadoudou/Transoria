@@ -506,11 +506,12 @@ def build_assistant_handlers(
             session.context_window = window
             before = session.usage
         emit(session, "doing", {"what": "loading"})
-        workspace, errors = load_workspace(service, sources, tasks)
+        with session.store_lock:
+            workspace, errors = load_workspace(service, sources, tasks)
+            store.reconcile_text_revisions(session, job, workspace)
+            _unc, decisions = store.read_uncertainties(session)
         if errors:
             emit(session, "warning", {"messages": errors})
-        with session.store_lock:
-            _unc, decisions = store.read_uncertainties(session)
         client = service.llm_client_factory()
 
         def persist_job(state: JobState) -> None:
@@ -1135,7 +1136,10 @@ def build_assistant_handlers(
                 raise BridgeError.not_found("no job exists for this session.", details={"session_id": session.id})
             with session.lock:
                 sources = [dict(item) for item in session.sources]
-            workspace, _ = load_workspace(service, sources, tasks)
+            with session.store_lock:
+                workspace, _ = load_workspace(service, sources, tasks)
+                store.reconcile_text_revisions(session, job, workspace)
+                store.write_job(session, job)
             changed = list(job.changed_sources)
             for book_id, pinned_hash in list(job.pinned_hashes.items()):
                 info = workspace.books.get(book_id)

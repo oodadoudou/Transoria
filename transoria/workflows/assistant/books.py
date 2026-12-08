@@ -6,9 +6,10 @@ import re
 import shutil
 import threading
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from transoria.formats.epub_parser import (
     build_elem_path_map,
@@ -127,15 +128,19 @@ def _load_txt(path: Path) -> LoadedBook:
     return LoadedBook(path=path, kind="txt", segments=segments, bilingual=False)
 
 
-def write_book_edits(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
+RevisionRecorder = Callable[[str, str, list[str]], None]
+
+
+def write_book_edits(path: Path, edits: Mapping[str, tuple[str, str]], *,
+                     record_revision: RevisionRecorder | None = None) -> list[str]:
     """Writes ``local_id -> (before, after)`` into the file; returns ids whose text no longer matches ``before``."""
 
     if path.suffix.lower() == ".epub":
-        return _write_epub(path, edits)
-    return _write_txt(path, edits)
+        return _write_epub(path, edits, record_revision)
+    return _write_txt(path, edits, record_revision)
 
 
-def _write_epub(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
+def _write_epub(path: Path, edits: Mapping[str, tuple[str, str]], record_revision: RevisionRecorder | None) -> list[str]:
     baseline = file_sha256(path)
     rows, _bilingual = _epub_ids(path)
     by_id = {local_id: (index, text) for local_id, index, text, _original in rows}
@@ -151,10 +156,15 @@ def _write_epub(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
         document = parse_epub_file(path, buffer_archive=True)
         with stage_revision(path, baseline) as temporary:
             write_epub_to_path(document, translations, temporary)
+            if record_revision:
+                expected = [(sid, index, translations.get(index, text), original) for sid, index, text, original in rows]
+                candidate, _ = _epub_ids(temporary)
+                if candidate == expected:
+                    record_revision(baseline, file_sha256(temporary), [sid for sid, (index, _) in by_id.items() if index in translations])
     return stale
 
 
-def _write_txt(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
+def _write_txt(path: Path, edits: Mapping[str, tuple[str, str]], record_revision: RevisionRecorder | None) -> list[str]:
     baseline = file_sha256(path)
     document = parse_txt_file(path)
     texts = {f"0:{segment.index}": segment.text for segment in document.segments}
@@ -175,7 +185,28 @@ def _write_txt(path: Path, edits: Mapping[str, tuple[str, str]]) -> list[str]:
             data = body.encode("utf-8")
         with stage_revision(path, baseline) as temporary:
             temporary.write_bytes(data)
+            if record_revision:
+                expected = tuple(BookText(sid, "", changed.get(sid, text)) for sid, text in texts.items() if text.strip())
+                if _load_txt(temporary).segments == expected:
+                    record_revision(baseline, file_sha256(temporary), list(changed))
     return stale
+
+
+def matches_previous_edition(path: Path, current: str, previous: str, reverse_edits: Mapping[str, tuple[str, str]]) -> bool:
+    """Verify legacy changes against the original byte hash using only a temporary copy."""
+    with TemporaryDirectory() as directory:
+        copy = Path(directory) / path.name
+        shutil.copyfile(path, copy)
+        if file_sha256(copy) != current:
+            return False
+        stable = False
+
+        def check(_before: str, after: str, _ids: list[str]) -> None:
+            nonlocal stable
+            stable = after == previous
+
+        stale = write_book_edits(copy, reverse_edits, record_revision=check)
+        return stable and not stale
 
 
 def backup_copy(path: Path) -> Path:
