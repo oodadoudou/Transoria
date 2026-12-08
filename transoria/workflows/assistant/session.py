@@ -15,6 +15,7 @@ from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.workflows.assistant.prompt import COMPACT_PROMPT, build_system_prompt
+from transoria.workflows.assistant.scope import GENDER_ISSUES, GENDER_RULE
 from transoria.workflows.assistant.tools import (
     MAX_OPTIONS,
     MAX_RESULT_CHARS,
@@ -106,6 +107,7 @@ class TurnContext:
     on_coverage: RecordCoverage | None = None
     check_name: str = "proofread"
     review_brief: str = ""
+    gender_only: bool = False
     review_scope: set[str] | None = None
     pending_review_ids: set[str] | None = None
     emit_step_limit: bool = True
@@ -144,6 +146,9 @@ async def run_turn(
         identity=context.identity,
     )
     tools = TOOL_SPECS
+    if context.gender_only:
+        system_prompt += "\n" + GENDER_RULE
+        tools = tuple(spec for spec in tools if spec.name in _GENDER_TOOLS)
     if context.review_scope is not None:
         tools = tuple(spec for spec in tools if spec.name not in {"ask_user", "update_plan", "book_export", "epub_fix", "table_edit"})
     seen_calls: Counter[tuple[str, str]] = Counter()
@@ -407,6 +412,7 @@ async def _run_calls(
         return [messages[0] for messages, _, _ in outcomes], sum(delta for _, delta, _ in outcomes), False
 
     results: list[ChatMessage] = []
+    clarification = next((c for c in calls if c.name == "ask_user"), None) if context.review_scope is None else None
     progress = 0
     asked_user = False
     for call in calls:
@@ -414,6 +420,21 @@ async def _run_calls(
         if context.should_stop():
             results.append(_tool_message(call, "Cancelled by the user."))
             continue
+        if clarification and call is not clarification and call.name != "propose_note":
+            results.append(_tool_message(call, "Wait for the user's answer before working on this request."))
+            continue
+        if context.gender_only:
+            if call.name not in _GENDER_TOOLS or (
+                call.name in {"record_uncertainty", "replace_text"} and call.arguments.get("issue") not in GENDER_ISSUES
+            ):
+                results.append(_tool_message(call, GENDER_RULE))
+                continue
+            if call.name == "propose_edits" and isinstance(call.arguments.get("edits"), list):
+                edits = [e for e in call.arguments["edits"] if isinstance(e, dict) and e.get("issue") in GENDER_ISSUES]
+                if not edits:
+                    results.append(_tool_message(call, GENDER_RULE))
+                    continue
+                call = replace(call, arguments={**call.arguments, "edits": edits})
         sig = (call.name, json.dumps(call.arguments, ensure_ascii=False, sort_keys=True))
         seen_calls[sig] += 1
         if context.max_duplicate_calls > 0 and seen_calls[sig] > context.max_duplicate_calls and call.name not in {"update_plan", "propose_edits"}:
@@ -562,6 +583,9 @@ _USER_TOOLS: dict[str, Callable[[ToolCall, Emit], ToolOutcome]] = {
     "update_plan": _update_plan,
 }
 
+_GENDER_TOOLS = {"overview", "read", "search", "term_usage", "glossary", "table_read", "batch_review",
+                 "propose_edits", "replace_text", "record_uncertainty", "ask_user", "update_plan"}
+
 
 async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     reviewer, workspace, emit = context.reviewer, context.workspace, context.emit
@@ -609,9 +633,6 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
             if context.should_stop() or context.budget_exhausted():
                 return
             try:
-                brief = "\n".join(filter(None, (
-                    context.identity, context.instructions, context.review_brief, str(call.arguments.get("focus") or ""),
-                )))
                 result = await reviewer.review(group, brief, record_usage)
             except LlmRequestError as exc:
                 errors.append(exc)
@@ -635,6 +656,10 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
             done += len(group)
             emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": done, "total": len(positions)})
 
+    brief = "\n".join(f"{label}：{value}" for label, value in (
+        ("默认审阅视角", context.identity), ("默认工作要求", context.instructions),
+        ("工具专项", call.arguments.get("focus")), ("本次用户要求", context.review_brief),
+    ) if value)
     await asyncio.gather(*(run(group) for group in groups))
     if errors and context.review_scope is not None:
         raise errors[0]

@@ -615,7 +615,7 @@ def _unit_prompt(
     remaining_text = _format_ranges(remaining_ranges) or f"{unit.start_id}..{unit.end_id}（{unit.segment_count}段）"
     lines = [
         f"用户要求：{job.goal}",
-        f"本次专项：{job.focus}",
+        f"进度分类：{job.focus}（检查范围以用户要求为准）",
         f"当前修改目标：{unit.target_label}（book ID {unit.book_id}）。",
     ]
     if pair_line:
@@ -780,6 +780,7 @@ async def run_job(
             save=save_proposals,
             should_stop=context.should_stop,
             reviewer=context.reviewer,
+            gender_only=context.gender_only,
             instructions=context.instructions,
             identity=context.identity,
             context_window=context.context_window,
@@ -788,8 +789,8 @@ async def run_job(
             check_name=unit.check,
             review_scope=unit_id_set,
             pending_review_ids=pending_ids,
-            review_brief="\n".join([job.goal, unit.check, *[
-                f"{item.get('src', '')} → {item.get('dst', '')} {item.get('note', '')}"
+            review_brief="\n".join([job.goal, *[
+                f"术语参考：{item.get('src', '')} → {item.get('dst', '')} {item.get('note', '')}"
                 for item in _applicable_term_decisions(term_decisions, unit.work)
             ]]),
             budget_exhausted=lambda: _check_budget(job, get_tokens_used),

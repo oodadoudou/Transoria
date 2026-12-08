@@ -9,13 +9,15 @@ from transoria.llm.client import ChatResponse, LlmRequestError
 from transoria.llm.config import ModelConfig, ProviderFormat
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.llm.usage import TokenUsage
+from transoria.prompts import PromptKind, PromptPreset, default_preset
 from transoria.workflows.assistant import session as agent_session
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.workflows.assistant.job import JobState, build_job, run_job
-from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_system_prompt
+from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
+from transoria.workflows.assistant.scope import gender_only_request
 from transoria.workflows.assistant.session import Reviewer, TurnContext, compact_tool_results, run_turn
 from transoria.workflows.assistant.workspace import BookInfo, Workspace
-from transoria.workflows.translation.review import ReviewSuggestion
+from transoria.workflows.translation.review import ReviewSuggestion, build_review_system_prompt
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
 
 
@@ -123,7 +125,8 @@ def test_batch_review_runs_groups_reports_progress_and_saves(monkeypatch) -> Non
 def test_restart_in_parallel_batch_only_reviews_unfinished_segments(monkeypatch) -> None:
     monkeypatch.setattr(agent_session, "REVIEW_GROUP", 2)
     workspace = _index(5)
-    job = build_job(workspace, goal="校对全书")
+    goal = "校对全书，只查人称性别，保留原来的文风。"
+    job = build_job(workspace, goal=goal)
     payload = ""
     saved = []
     remaining = []
@@ -160,6 +163,7 @@ def test_restart_in_parallel_batch_only_reviews_unfinished_segments(monkeypatch)
     assert len(saved) == restarted.units[0].proposals == 1
 
     async def review_rest(positions, brief, on_usage):
+        assert f"本次用户要求：{goal}" in brief
         remaining.extend(positions)
         return ReviewBatchOutcome(tuple(workspace.segments[p].segment_id for p in positions), (), (), TokenUsage())
 
@@ -209,6 +213,29 @@ def test_identity_comes_after_the_core_and_before_the_instructions() -> None:
     assert user == "\n\n身份：\n韩中译者，熟悉本作\n\n工作要求：\n只看对白"
 
 
+def test_agent_scopes_review_presets_without_changing_standalone_review():
+    langs = dict(source_language=Language.KOREAN, target_language=Language.CHINESE_SIMPLIFIED)
+    builtin = default_preset(PromptKind.TRANSLATION_REVIEW)
+    general = build_review_system_prompt(builtin, **langs)
+    agent = build_agent_review_prompt(builtin, **langs)
+    assert "重点检查：" in general and "重点检查：" not in agent
+    assert "只指定优先项" in agent and "建议、存疑和总结都限于该专项" in agent
+    preset = PromptPreset("custom", "人物", PromptKind.TRANSLATION_REVIEW, "核对 {target_language} 中的人物关系。")
+    custom = build_agent_review_prompt(preset, **langs)
+    assert "在当前任务范围内适用" in custom and "中的人物关系。" in custom and "{target_language}" not in custom
+    assert "Output format:" in custom
+
+
+def test_exclusive_gender_scope_respects_additional_goals_and_exclusions():
+    assert gender_only_request("核对全书主要角色的性别，检查他/她和称谓是否与原文一致。不要去过度润色文笔。一切都遵循原文。")
+    assert gender_only_request("维持小说文笔 只判断性别错误")
+    assert gender_only_request("Only check gender.")
+    assert not gender_only_request("不要只查性别")
+    assert not gender_only_request("只查性别和译名")
+    assert not gender_only_request("全面校对，优先检查性别")
+    assert not gender_only_request("只查性别，另外检查专有名词")
+
+
 def _calls(*calls: tuple[str, dict]) -> ChatResponse:
     return ChatResponse(
         content="",
@@ -222,6 +249,7 @@ def test_ask_user_ends_the_turn_and_note_is_shown() -> None:
         _calls(
             ("propose_note", {"text": "민지 称主角为前辈"}),
             ("ask_user", {"question": "统一成哪个？", "options": ["李治雄", "李智雄", "", "x", "y"]}),
+            ("batch_review", {"segment_ids": ["1/0:0"]}),
         ),
         ChatResponse(content="不该被调用", usage=TokenUsage()),
     )

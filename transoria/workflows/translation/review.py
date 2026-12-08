@@ -49,7 +49,7 @@ _BLOCKING_TAGS = frozenset(
 
 _OUTPUT_FORMAT = """\
 Output format:
-- For each wrong part of a translation in [Review], output one JSON object per line:
+- For each finding within the requested review scope in [Review], output one JSON object per line:
   {{"id": "<id>", "old": "<the wrong text, copied exactly from the translation>", "new": "<its correction>", "issue": "<issue>", "reason": "<short reason>"}}
 - <old> must occur exactly once in that translation; add a few neighbouring characters when it would not. Several wrong parts of one item take several lines.
 - Before proposing an omission, locate the meaning in the full translation and neighbouring context, including paraphrases, merged sentences and shortened names. Add only a specific missing detail supported by the source. If already expressed, skip it.
@@ -60,7 +60,7 @@ Output format:
 
 _NO_SOURCE_NOTE = (
     "[Note] For each item with empty src, review the translation in context, including adjacent [Review] "
-    "and [Context] paragraphs. Check speaker, pronoun, sequence of actions, timeline and names. "
+    "and [Context] paragraphs. Use evidence relevant to the request, such as speaker, pronoun, sequence of actions, timeline and names. "
     "Quote translated wording and explain the contradiction in the reason. Preserve plausible readings. "
     "Missing source alone is not a finding; do not infer missing source text or claim a verified mistranslation."
 )

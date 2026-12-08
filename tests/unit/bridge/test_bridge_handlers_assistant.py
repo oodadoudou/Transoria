@@ -263,7 +263,8 @@ def test_batch_review_uses_the_assistant_profile_even_with_a_different_translati
     profiles.create(replace(assistant, id="translator", model_id="translation-only"))
     profiles.set_api_keys("translator", ("test-key",))
     env.settings.save_partial("app", {"active_translation_review_model_id": "translator"})
-    session_id = env.send("全书检查", sources=[TASK_SOURCE])
+    goal = "只查人称性别，保留原来的敬语。"
+    session_id = env.send(goal, sources=[TASK_SOURCE])
     state = env.call("poll", {"session_id": session_id})
 
     tool = next(event for event in state["events"] if event["kind"] == "tool")
@@ -272,6 +273,8 @@ def test_batch_review_uses_the_assistant_profile_even_with_a_different_translati
     assert env.settings.load_all().app.active_translation_review_model_id == "translator"
     review_request = transport.captured[1]["payload"]
     assert "tools" not in review_request and "1/0:1" in review_request["messages"][-1]["content"]
+    assert f"本次用户要求：{goal}" in review_request["messages"][-1]["content"]
+    assert "重点检查：" not in review_request["messages"][0]["content"]
     assert [item["segment_id"] for item in env.proposals(session_id)] == ["1/0:1"]
 
 
@@ -284,6 +287,41 @@ def test_saved_instructions_replace_the_default(tmp_path: Path) -> None:
 
     assert transport.captured[0]["payload"]["messages"][0]["content"].endswith("工作要求：\n민지 是女性")
     assert "只改确实有错的地方" in env.call("defaults")["instructions"]
+
+
+@pytest.mark.parametrize("route", ["batch_review", "propose_edits"])
+def test_gender_only_skips_unrelated_edits_on_the_same_segment(tmp_path, route):
+    edits = [
+        {"old": "他", "new": "她", "issue": "gender", "reason": "敏智是女性"},
+        {"old": "笑", "new": "哭", "issue": "mistranslation", "reason": "无关的误译"},
+    ]
+    sid = "1/0:1"
+    if route == "batch_review":
+        responses = [_tool_reply((route, {"segment_ids": [sid], "focus": "顺便检查误译"})),
+                     _text_reply("\n".join(json.dumps(dict(edit, id=sid), ensure_ascii=False) for edit in edits))]
+    else:
+        responses = [_tool_reply((route, {"edits": [dict(edit, segment_id=sid) for edit in edits]}))]
+    transport = QueuedTransport(responses=[*responses, _text_reply("已检查")])
+    env = _env(tmp_path, transport)
+    session_id = env.send("只查性别", sources=[TASK_SOURCE])
+    assert [p["suggested_dst"] for p in env.proposals(session_id)] == ["她笑了。"]
+    tool_names = {t["function"]["name"] for t in transport.captured[0]["payload"]["tools"]}
+    assert {"read", "batch_review"} <= tool_names and "epub_fix" not in tool_names
+
+
+def test_vague_request_waits_for_scope_before_any_paid_review(tmp_path):
+    transport = QueuedTransport(responses=[_text_reply("没有发现性别错误。"), _text_reply("检查完了。")])
+    env = _env(tmp_path, transport)
+    session_id = env.send("帮我看看这本书", sources=[TASK_SOURCE])
+    state = env.wait(session_id)
+    question = next(e for e in state["events"] if e["kind"] == "ask")
+    assert "只查性别" in question["options"] and state["job"] is None
+    assert not transport.captured and not env.proposals(session_id)
+    env.send("只查性别", session_id=session_id)
+    assert len(transport.captured) == 1
+    assert "此轮只查性别" in transport.captured[0]["payload"]["messages"][0]["content"]
+    env.send("继续", session_id=session_id)
+    assert "此轮只查性别" in transport.captured[1]["payload"]["messages"][0]["content"]
 
 
 def test_identity_is_kept_per_session_and_reaches_the_system_prompt(tmp_path: Path) -> None:

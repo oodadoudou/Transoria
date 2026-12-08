@@ -42,7 +42,8 @@ from transoria.workflows.assistant.job import (
     run_job,
     should_create_job,
 )
-from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_system_prompt
+from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
+from transoria.workflows.assistant.scope import CONTINUE_REQUESTS, GENDER_ISSUES, GENDER_RULE, gender_only_request, vague_book_request
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     SUMMARY_LEAD,
@@ -58,7 +59,7 @@ from transoria.workflows.assistant.tools import (
     WORKSPACE_TOOL_SPECS, OpProposal, Proposal, RowProposal, UncertaintyProposal, run_tool, describe_arguments,
 )
 from transoria.workflows.assistant.workspace import Workspace
-from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, build_review_system_prompt
+from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions
 
 if TYPE_CHECKING:
@@ -343,7 +344,7 @@ def build_assistant_handlers(
             emit(session, "uncertainties", {"count": added})
         return added
 
-    def reviewer(workspace: Workspace, model: ModelConfig, client) -> Reviewer:
+    def reviewer(workspace: Workspace, model: ModelConfig, client, *, gender_only: bool) -> Reviewer:
         settings = service.settings_store.load_all()
         preset = service._resolve_prompt_preset(
             settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
@@ -365,14 +366,17 @@ def build_assistant_handlers(
                 raise LlmRequestError("set the source and target languages in translation settings")
             key = (source_language, target_language)
             if key not in prompts:
-                prompts[key] = build_review_system_prompt(
+                prompts[key] = build_agent_review_prompt(
                     preset, source_language=source_language, target_language=target_language
                 )
+                if gender_only:
+                    prompts[key] += "\n" + GENDER_RULE
             return await review_positions(
                 client=client,
                 model=model,
                 system_prompt=prompts[key],
                 review_brief=brief,
+                allowed_issues=GENDER_ISSUES if gender_only else (),
                 strict_reply=True,
                 on_usage=on_usage,
                 book=by_book[first.book],
@@ -493,6 +497,7 @@ def build_assistant_handlers(
 
     def _run_job_worker(session: Session, job: JobState, *, backoff_base: float = 1.5) -> None:
         model = assistant_model()
+        gender_only = gender_only_request(job.goal)
         settings = service.settings_store.load_all()
         window = context_window(model)
         with session.lock:
@@ -537,7 +542,8 @@ def build_assistant_handlers(
                         save=lambda proposals: save(session, workspace, proposals),
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
-                        reviewer=reviewer(workspace, model, client),
+                        reviewer=reviewer(workspace, model, client, gender_only=gender_only),
+                        gender_only=gender_only,
                         instructions=settings.assistant.instructions,
                         identity=identity,
                         context_window=window,
@@ -599,6 +605,7 @@ def build_assistant_handlers(
             identity = session.identity
             session.context_window = window
             before = session.usage
+            previous = next((e for e in reversed(session.events[:-1]) if e["kind"] in {"user", "ask", "assistant"}), {})
         # A repeated whole-book request or an explicit continuation uses the original
         # checkpoint and budget. A plain "continue" belongs to the most recent turn.
         if explicit_mode != "chat":
@@ -621,7 +628,22 @@ def build_assistant_handlers(
         if errors:
             emit(session, "warning", {"messages": errors})
 
+        vague_request = bool(workspace.books) and vague_book_request(text)
+        if vague_request and not session.history:
+            english = text.isascii()
+            question = "What would you like me to check?" if english else "你希望我检查什么？"
+            options = ["Gender only", "Proofread the whole book"] if english else ["只查性别", "全面校对"]
+            record(session, ChatMessage(role="user", content=text))
+            record(session, ChatMessage(role="assistant", content=question))
+            emit(session, "ask", {"question": question, "options": options, "request": text})
+            return
         book_sources = any(src.get("kind") in {"epub", "txt", "task"} for src in sources)
+        if vague_request:
+            # Let the conversation resolve an implicit reference before scheduling a book job.
+            explicit_mode = "chat"
+        elif previous.get("request") and not explicit_mode and (text in previous.get("options", []) or gender_only_request(text)):
+            if should_create_job(str(previous["request"]), workspace, has_book_sources=book_sources):
+                explicit_mode = "job"
         if should_create_job(text, workspace, explicit_mode=explicit_mode, has_book_sources=book_sources):
             with session.lock:
                 updated_sources, ambiguous = suggest_workspace_roles(session.sources)
@@ -676,10 +698,17 @@ def build_assistant_handlers(
                 counts["doubts"] += added
                 return added
 
+            brief = text
+            if text.strip().rstrip("。.!！").casefold() in CONTINUE_REQUESTS:
+                with session.lock:
+                    brief = next((e["text"] for e in reversed(session.events[:-1]) if e["kind"] == "user"
+                                  and e["text"].strip().rstrip("。.!！").casefold() not in CONTINUE_REQUESTS), text)
+            gender_only = gender_only_request(brief)
             context = TurnContext(
                 client=client, model=model, workspace=workspace, emit=turn_event, save=save_changes,
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
-                reviewer=reviewer(workspace, model, client), review_brief=text,
+                reviewer=reviewer(workspace, model, client, gender_only=gender_only),
+                review_brief=brief, gender_only=gender_only,
                 instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
                 budget_exhausted=lambda: bool(budget_tokens and session.usage.input_tokens - before.input_tokens
                                                + session.usage.output_tokens - before.output_tokens >= budget_tokens),

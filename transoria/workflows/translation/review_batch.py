@@ -84,6 +84,7 @@ async def review_positions(
     target_language: Language,
     log_label: str = "",
     review_brief: str = "",
+    allowed_issues: Sequence[str] = (),
     strict_reply: bool = False,
     on_usage: Callable[[TokenUsage], None] | None = None,
 ) -> ReviewBatchOutcome:
@@ -93,6 +94,8 @@ async def review_positions(
     terms = matched_terms(glossary, [*items, *context])
     if strict_reply:
         system_prompt += "\nIf there are no findings, reply exactly OK."
+        if allowed_issues:
+            system_prompt += "\nFor this task, every edit and question must have an issue from: " + ", ".join(allowed_issues) + ". Skip other findings."
         if any(not item.src.strip() for item in items):
             system_prompt += (
                 "\nFor a source-free item with a concrete contextual contradiction and no certain correction, "
@@ -127,7 +130,10 @@ async def review_positions(
         if not lines:
             raise LlmRequestError("Invalid review reply: expected edit records or OK; retry this range")
         for line in lines:
-            if parse_review_reply(line, items=translations):
+            parsed = parse_review_reply(line, items=translations)
+            if parsed:
+                if allowed_issues and parsed[0].issue not in allowed_issues:
+                    continue
                 edits.append(line)
                 continue
             try:
@@ -139,6 +145,8 @@ async def review_positions(
             fields = ("id", "question", "reason", "evidence", "context_segment_id", "context_quote")
             if not all(isinstance(record.get(key), str) and record[key].strip() for key in fields):
                 raise LlmRequestError("Invalid review reply: expected a grounded question, edit records or OK")
+            if allowed_issues and record.get("issue") not in allowed_issues:
+                continue
             finding = ContextQuestion(
                 segment_id=record["id"].strip(), question=record["question"].strip(), reason=record["reason"].strip(),
                 evidence=record["evidence"].strip(), context_segment_id=record["context_segment_id"].strip(),

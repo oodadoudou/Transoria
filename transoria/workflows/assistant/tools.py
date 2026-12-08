@@ -185,7 +185,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
             "Check a range of segments in the background, with neighbouring context, "
             f"at most {MAX_BATCH_REVIEW} segments per call. Give start_id and end_id (inclusive, book order) "
             "or segment_ids; only_flagged keeps only flagged segments. Books without the original text get a "
-            "check of the translation alone. Passing edits are shown to the user; the result summarises them."
+            "check of the translation alone. In focus, carry forward the user's scope and exclusions. "
+            "Passing edits are shown to the user; for analysis without suggestions, use read."
         ),
         parameters=_object(
             {
@@ -333,7 +334,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="ask_user",
         description=(
-            "Ask the user a question only they can decide, after gathering the evidence, with up to "
+            "Clarify an ambiguous task before starting it, or ask a question only the user can decide, with up to "
             f"{MAX_OPTIONS} short options, recommended first. The turn ends; the answer comes as the next message."
         ),
         parameters=_object(
@@ -366,6 +367,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "context_segment_id": _STR,
                 "context_quote": _STR,
                 "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+                "issue": _ISSUE,
                 "evidence": _STR,
                 "replacements": {"type": "array", "maxItems": MAX_OPTIONS,
                                  "items": _object({"old": _STR, "new": _STR}, ["old", "new"])},
