@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import uuid
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +17,7 @@ from typing import TYPE_CHECKING
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.assistant_store import Session, SessionStore, now
 from transoria.domain import Language
+from transoria.workflows.translation.review import duplicates_translated_sentence
 from transoria.workflows.translation.rules import rule_flag
 from transoria.workflows.assistant import epub_ops, exports
 from transoria.workflows.assistant.align import align_books, file_sha256, normalize_work_name
@@ -224,6 +227,26 @@ def _row(values: object) -> tuple[str, ...] | None:
     return tuple(str(item) for item in values) if isinstance(values, list | tuple) else None
 
 
+def _merge_sentence(before: str, after: str, current: str) -> str | None:
+    """Carry one approved sentence edit across changes confined to other sentences."""
+    split = r"(?<=[。！？!?\n])"
+    old, suggested, live = (re.split(split, text) for text in (before, after, current))
+    if len(old) != len(suggested) or len(old) != len(live):
+        return None
+    changed = [i for i in range(len(old)) if old[i] != suggested[i]]
+    if len(changed) != 1:
+        return None
+    i = changed[0]
+    if not old[i].strip() or not suggested[i].strip() or old.count(old[i]) != 1:
+        return None
+    if live[i] == suggested[i] and live.count(suggested[i]) == 1:
+        return current
+    if live[i] != old[i] or live.count(old[i]) != 1:
+        return None
+    live[i] = suggested[i]
+    return "".join(live)
+
+
 class Applier:
     """Applies and reverts changes for one session; the caller holds the session's store lock."""
 
@@ -315,19 +338,19 @@ class Applier:
         self._backup_file(source, path)
         return set(write_xlsx(path, changes))
 
-    def accept(self, entries: Sequence[dict[str, object]], seq: int) -> ApplyResult:
+    def accept(self, entries: Sequence[dict[str, object]], seq: int, *, allow_merge: bool = True) -> ApplyResult:
         result = ApplyResult()
         by_source: dict[tuple[str, str], list[dict[str, object]]] = {}
         for entry in entries:
             if entry.get("stale"):
                 result.skipped.append(str(entry["id"]))
-                result.warnings.append(f"{entry.get('segment_id', '')}: 审校依据已变化，请重新核验。")
+                entry.setdefault("conflict_dst", None)
                 continue
             by_source.setdefault((str(entry.get("source")), str(entry.get("kind"))), []).append(entry)
         for (source_id, kind), group in by_source.items():
             try:
                 source = self.session.source(source_id)
-                items = self._accept_group(source, kind, group, result)
+                items = self._accept_group(source, kind, group, result, allow_merge=allow_merge)
             except (OSError, ValueError, BridgeError, zipfile.BadZipFile) as exc:
                 result.warnings.append(f"{group[0].get('source_label') or source_id}: {exc}")
                 result.skipped.extend(str(entry["id"]) for entry in group)
@@ -348,7 +371,7 @@ class Applier:
         return result
 
     def _accept_group(
-        self, source: Mapping[str, object], kind: str, group: Sequence[dict[str, object]], result: ApplyResult
+        self, source: Mapping[str, object], kind: str, group: Sequence[dict[str, object]], result: ApplyResult, *, allow_merge: bool
     ) -> list[dict[str, object]]:
         if kind in {"text", "op"} and source.get("kind") in BOOK_KINDS:
             role = str(source.get("role") or "target")
@@ -357,15 +380,42 @@ class Applier:
                 result.skipped.extend(str(entry["id"]) for entry in group)
                 return []
         if kind == "text":
-            edits = {_local(str(entry["segment_id"])): (str(entry["original_dst"]), str(entry["suggested_dst"])) for entry in group}
-            stale = self._write_texts(source, edits, result)
-            applied = []
+            if source.get("kind") == "task":
+                rows = self.tasks.load_snapshot({"task_id": source["task_id"]})["items"]
+                current = {row["segment_id"]: row["dst"] for row in rows}
+            else:
+                book = load_book(Path(str(source["path"])))
+                current = {segment.local_id: segment.dst for segment in book.segments}
+            locations = Counter(_local(str(entry["segment_id"])) for entry in group)
+            edits = {}
+            planned = {}
             for entry in group:
                 local = _local(str(entry["segment_id"]))
-                if local in stale:
+                before, after = str(entry["original_dst"]), str(entry["suggested_dst"])
+                live = current.get(local)
+                merged = after if live == before or live == after else None
+                if allow_merge and merged is None and live is not None and "conflict_dst" not in entry:
+                    merged = _merge_sentence(before, after, live)
+                    if merged and duplicates_translated_sentence(live, merged, str(entry.get("src") or "")):
+                        merged = None
+                if live is None or locations[local] > 1 or merged is None or "conflict_dst" in entry:
+                    entry["conflict_dst"] = live
                     result.skipped.append(str(entry["id"]))
+                elif live == merged:
+                    entry["already_current"] = True
                 else:
-                    applied.append({"proposal": entry["id"], "local_id": local, "before": entry["original_dst"], "after": entry["suggested_dst"]})
+                    edits[local] = (live, merged)
+                    planned[local] = entry
+            stale = self._write_texts(source, edits, result) if edits else set()
+            applied = []
+            for local, entry in planned.items():
+                if local in stale:
+                    entry["conflict_dst"] = current[local]
+                    result.skipped.append(str(entry["id"]))
+                    continue
+                before, after = edits[local]
+                entry.update(original_dst=before, suggested_dst=after)
+                applied.append({"proposal": entry["id"], "local_id": local, "before": before, "after": after})
             return applied
         if kind == "row":
             if source.get("role") in {"reference", "bilingual_ref", "source_ref"}:

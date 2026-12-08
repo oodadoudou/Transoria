@@ -756,6 +756,9 @@ interface ProposalBase {
 }
 
 export interface TextProposal extends ProposalBase {
+  conflict_dst?: string | null;
+  already_current?: boolean;
+  stale?: boolean;
   kind: "text";
   segment_id: string;
   target_segment_id?: string;
@@ -924,8 +927,9 @@ export const assistantBridge = {
     action: "accept" | "reject" | "undo",
     ids: string[],
     dst?: string,
+    expectedDst?: string,
   ): Promise<AssistantResolveResult> {
-    return call("assistant.resolve", { session_id: sessionId, action, ids, ...(dst === undefined ? {} : { dst }) });
+    return call("assistant.resolve", { session_id: sessionId, action, ids, ...(dst === undefined ? {} : { dst }), ...(expectedDst === undefined ? {} : { expected_dst: expectedDst }) });
   },
   undo(
     sessionId: string,

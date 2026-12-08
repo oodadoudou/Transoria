@@ -125,12 +125,15 @@ export function Proposals({
   }, [sessionId, selected, anchor]);
   const listRef = useRef<HTMLDivElement>(null);
   const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
-  const visible = useMemo(() => filter === "rejected" ? rejected : proposals.filter((item) => item.status === filter),
+  const conflicts = useMemo(() => proposals.filter((item): item is TextProposal =>
+    item.kind === "text" && item.status === "pending" && (item.conflict_dst !== undefined || !!item.stale)), [proposals]);
+  const visible = useMemo(() => filter === "rejected" ? rejected : proposals.filter(item => item.status === filter &&
+    !(item.kind === "text" && filter === "pending" && (item.conflict_dst !== undefined || item.stale))),
     [filter, proposals, rejected]);
   const briefNotice = notice && !notice.includes("\n") && notice.length <= 64;
   const positionKey = tab === "uncertainties" ? tab : filter;
   const restored = useRef("");
-  const count = tab === "uncertainties" ? uncertainties.length : visible.length;
+  const count = tab === "uncertainties" ? uncertainties.length : visible.length + (filter === "pending" ? conflicts.length : 0);
   useLayoutEffect(() => {
     if (!count || !listRef.current || restored.current === positionKey) return;
     const node = listRef.current;
@@ -294,7 +297,7 @@ export function Proposals({
   const onSelectOf = (key: string) => (event: MouseEvent) => select(key, event);
   const card = (item: AssistantProposal) => (
     <ProposalCard
-      key={item.id}
+      key={item.kind === "text" && item.conflict_dst !== undefined ? JSON.stringify([item.id, item.conflict_dst]) : item.id}
       unitKey={item.id}
       item={item}
       selected={selected.has(item.id)}
@@ -341,7 +344,7 @@ export function Proposals({
               <option value="accepted">{m.accepted} ({counts.accepted})</option>
               <option value="rejected">{m.reviewRejected} ({rejected.length})</option>
             </select>
-            {filter === "pending" && pendingCount > 0 && (
+            {filter === "pending" && visible.length > 0 && (
               <span className={styles.groupActions}>
                 {pendingSelected > 0 && <>
                   <Button size="sm" variant="quiet" disabled={busy} onClick={() => resolveSelected("reject")}>
@@ -353,7 +356,7 @@ export function Proposals({
                 </>}
                 <Button size="sm" disabled={busy || !pendingCount}
                   onClick={() => onResolve("accept", visible.map((item) => item.id))}>
-                  {m.acceptAll} ({pendingCount})
+                  {m.acceptAll} ({visible.length})
                 </Button>
               </span>
             )}
@@ -377,7 +380,11 @@ export function Proposals({
                   {openUncertainties > 0 && <Button size="sm" variant="ghost" onClick={() => changeView("uncertainties")}>{m.uncertainties} ({openUncertainties})</Button>}
                 </div>
               </div>
-            ) : sections.length === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
+            ) : sections.length === 0 && !(filter === "pending" && conflicts.length) ? <p className={styles.empty}>{m.noProposals}</p> : null}
+            {filter === "pending" && conflicts.length > 0 && <section className={styles.group}>
+              <strong className={styles.groupTitle}>{m.conflictingEdits} ({conflicts.length})</strong>
+              {conflicts.map(card)}
+            </section>}
             {sections.map((section) => {
               const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);
               return (

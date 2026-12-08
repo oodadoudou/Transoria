@@ -129,7 +129,7 @@ export function Chat({
   const latestReview = blocks.filter(block => "review" in block || ("event" in block && block.event.kind === "job_summary")).at(-1);
   const latestSummary = events.filter((event) => event.kind === "job_summary").at(-1);
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
-  const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending");
+  const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending" && !item.stale && item.conflict_dst === undefined);
   const showInline = !running && inlineTexts.length > 0 && inlineTexts.length <= 3 && !!onResolve;
 
   return (

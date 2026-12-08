@@ -963,3 +963,41 @@ def test_saved_duplicate_translation_is_hidden_and_skipped_in_bulk_accept(tmp_pa
     result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": ["copy"]})
     assert result["skipped"] == ["copy"]
     assert path.read_text("utf-8") == original
+
+
+def test_text_proposals_reconcile_current_changes_and_require_review_for_overlap(tmp_path: Path) -> None:
+    from transoria.bridge.handlers.assistant_store import SessionStore
+    from transoria.workflows.assistant.books import write_book_edits
+
+    env = _env(tmp_path, QueuedTransport(responses=[]))
+    path = write_epub(tmp_path / "edition.epub", "<p>风停了。他向我招手。</p><p>她已经到家。</p><p>她摇头。</p>")
+    sid = env.call("create_workspace", {"paths": [str(path)]})["session_id"]
+    store = SessionStore(env.root / "cache" / "assistant")
+    segments = load_book(path).segments
+    base = {"kind": "text", "status": "pending", "source": "1", "issue": "pronoun"}
+    proposals = [{**base, "id": pid, "segment_id": f"1/{seg.local_id}", "original_dst": before, "suggested_dst": after}
+                 for seg, (pid, before, after) in zip(segments, [
+                     ("merge", "雨停了。他向我招手。", "雨停了。她向我招手。"),
+                     ("done", "他已经到家。", "她已经到家。"),
+                     ("conflict", "他点头。", "她点头。"),
+                 ])]
+    store.write_proposals(store.load(sid), proposals, [])
+
+    def resolve(action, ids, **extra):
+        return env.call("resolve", {"action": action, "session_id": sid, "ids": ids, **extra})
+
+    result = resolve("accept", ["merge", "done", "conflict"])
+    assert result["skipped"] == ["conflict"]
+    merged, done, conflict = env.proposals(sid)
+    assert (merged["original_dst"], merged["suggested_dst"]) == ("风停了。他向我招手。", "风停了。她向我招手。")
+    assert done["status"] == "accepted" and done["already_current"] and "change" not in done
+    assert conflict["conflict_dst"] == "她摇头。"
+    assert resolve("accept", ["conflict"])["skipped"] == ["conflict"]
+    assert resolve("undo", ["merge"])["skipped"] == []
+    assert load_book(path).segments[0].dst == "风停了。他向我招手。"
+    write_book_edits(path, {segments[2].local_id: ("她摇头。", "她又摇头。")})
+    retried = resolve("accept", ["conflict"], dst="她轻轻摇头。", expected_dst="她摇头。")
+    assert retried["skipped"] == ["conflict"] and retried["proposals"][2]["conflict_dst"] == "她又摇头。"
+    assert retried["proposals"][2]["suggested_dst"] == "她点头。"
+    assert resolve("accept", ["conflict"], dst="她轻轻摇头。", expected_dst="她又摇头。")["skipped"] == []
+    assert load_book(path).segments[2].dst == "她轻轻摇头。"

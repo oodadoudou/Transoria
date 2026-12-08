@@ -29,7 +29,7 @@ import styles from "./AssistantPage.module.css";
 
 type Dialog = "proposals" | "changes" | "context" | "instructions" | "identity" | null;
 type Pending =
-  | { sessionId: string; action: "accept"; ids: string[]; dst?: string }
+  | { sessionId: string; action: "accept"; ids: string[]; dst?: string; expectedDst?: string }
   | { sessionId: string; action: "edit"; uid: string; dst: string };
 
 function saveAssistant<K extends keyof AssistantSettings>(key: K, value: AssistantSettings[K]) {
@@ -150,11 +150,17 @@ export function AssistantPage() {
     setProposals(result.proposals);
     setRejected(result.rejected);
     setVersion((value) => value + 1);
-    const lines = [...result.warnings, ...(result.skipped.length > 0 ? [format(m.stale, { n: result.skipped.length })] : [])];
+    const skipped = new Set(result.skipped);
+    const conflicts = result.proposals.filter(item => skipped.has(item.id) && item.kind === "text" && item.conflict_dst !== undefined).length;
+    const lines = [...result.warnings];
+    if (conflicts) lines.push(format(m.reviewConflicts, { n: conflicts }));
+    if (skipped.size > conflicts) lines.push(format(m.stale, { n: skipped.size - conflicts }));
     if (acceptedIds) {
       const requested = new Set(acceptedIds);
-      const n = result.proposals.filter((item) => requested.has(item.id) && item.status === "accepted").length;
-      lines.unshift(format(m.reviewApplied, { n }));
+      const accepted = result.proposals.filter(item => requested.has(item.id) && item.status === "accepted");
+      const matched = accepted.filter(item => item.kind === "text" && item.already_current).length;
+      if (matched) lines.unshift(`${m.alreadyCurrent} (${matched})`);
+      if (accepted.length > matched) lines.unshift(format(m.reviewApplied, { n: accepted.length - matched }));
     }
     setNotice(lines.join("\n"), !!acceptedIds && !result.warnings.length && !result.skipped.length);
     if (result.glossary_changed) await reloadTranslationSettings();
@@ -182,14 +188,14 @@ export function AssistantPage() {
     return proposals.some((item) => ids.includes(item.id) && kinds.get(item.source) !== "glossary" && !(item.kind === "op" && item.options?.output));
   };
 
-  const resolve = (action: "accept" | "reject" | "undo", ids: string[], dst?: string) => {
+  const resolve = (action: "accept" | "reject" | "undo", ids: string[], dst?: string, expectedDst?: string) => {
     const id = session.sessionId;
     if (!id) return;
     if (action === "accept" && session.backup === null && touchesFiles(ids)) {
-      setPending({ sessionId: id, action, ids, dst });
+      setPending({ sessionId: id, action, ids, dst, expectedDst });
       return;
     }
-    void act(() => assistantBridge.resolve(id, action, ids, dst), action === "accept" ? ids : undefined);
+    void act(() => assistantBridge.resolve(id, action, ids, dst, expectedDst), action === "accept" ? ids : undefined);
   };
 
   const chooseBackup = async (backup: boolean) => {
@@ -208,7 +214,7 @@ export function AssistantPage() {
     if (next.action === "edit") {
       await resolveUncertainty(next.uid, "edit", { dst: next.dst }, true);
     } else {
-      void act(() => assistantBridge.resolve(id, next.action, next.ids, next.dst), next.ids);
+      void act(() => assistantBridge.resolve(id, next.action, next.ids, next.dst, next.expectedDst), next.ids);
     }
   };
 

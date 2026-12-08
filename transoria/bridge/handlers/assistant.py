@@ -1002,10 +1002,12 @@ def build_assistant_handlers(
                 seg = workspace.get(str(item.get("segment_id", "")))
                 if seg is None or seg.dst != str(item.get("original_dst", "")) or seg.src != str(item.get("src", "")):
                     item["stale"] = True
+                    item["conflict_dst"] = seg.dst if seg else None
                     stale_count += 1
                     changed = True
                 elif item.get("stale"):
                     item.pop("stale", None)
+                    item.pop("conflict_dst", None)
                     changed = True
             if changed:
                 store.write_proposals(session, items, rejected)
@@ -1101,13 +1103,14 @@ def build_assistant_handlers(
                 with session.lock:
                     seq = len(session.events)
                 applier = Applier(service, store, session, tasks)
-                result = applier.accept([entry], seq)
+                result = applier.accept([entry], seq, allow_merge=False)
+                if entry.get("already_current") or result.changes:
+                    target_item["status"] = "edited"
+                    target_item["resolution"] = entry["suggested_dst"] if result.changes else new_dst
                 if result.changes:
                     ledger = store.read_changes(session)
                     ledger.extend(result.changes)
                     store.write_changes(session, ledger)
-                    target_item["status"] = "edited"
-                    target_item["resolution"] = new_dst
             else:
                 term_src = str(payload.get("term_src") or "").strip()
                 term_dst = str(payload.get("term_dst") or "").strip()
@@ -1345,18 +1348,33 @@ def build_assistant_handlers(
                 picked = [item for item in items if item.get("id") in wanted and item.get("status") == "pending"]
                 missing = wanted.difference(item["id"] for item in items)
                 if isinstance(edited, str) and picked and picked[0].get("kind") == "text":
-                    picked[0]["suggested_dst"] = edited
+                    entry = picked[0]
+                    if "conflict_dst" in entry:
+                        expected = payload.get("expected_dst")
+                        if not isinstance(expected, str) or expected != entry["conflict_dst"] or entry.get("stale"):
+                            raise BridgeError.invalid_argument("请重新核对当前译文。", field="expected_dst")
+                        # Use a copy so a failed manual resolution keeps the original suggestion.
+                        picked = [{**entry, "original_dst": expected, "suggested_dst": edited}]
+                        del picked[0]["conflict_dst"]
+                    else:
+                        picked = [{**entry, "suggested_dst": edited}]
                 with session.lock:
                     seq = len(session.events)
-                result = applier.accept(picked, seq)
+                result = applier.accept(picked, seq, allow_merge=edited is None)
                 result.skipped.extend(sorted(missing))
                 change_of = {
                     str(item["proposal"]): str(change["id"]) for change in result.changes for item in change["items"]
                 }
-                for item in picked:
-                    if item["id"] in change_of:
-                        item["status"] = "accepted"
-                        item["change"] = change_of[item["id"]]
+                by_id = {item["id"]: item for item in items}
+                for proposal in picked:
+                    item = by_id[proposal["id"]]
+                    if proposal.get("already_current") or proposal["id"] in change_of:
+                        item.update(proposal, status="accepted")
+                        item.pop("conflict_dst", None)
+                        if proposal["id"] in change_of:
+                            item["change"] = change_of[proposal["id"]]
+                    elif "conflict_dst" in proposal:
+                        item["conflict_dst"] = proposal["conflict_dst"]
                 ledger.extend(result.changes)
             else:
                 targets: dict[str, set[str]] = {}

@@ -1144,6 +1144,11 @@ export interface Messages {
     reviewAllApplied: string;
     reviewHandled: string;
     reviewHub: string;
+    conflictingEdits: string;
+    originalSuggestion: string;
+    changedPassage: string;
+    alreadyCurrent: string;
+    reviewConflicts: string;
     reviewApplied: string;
     reviewStatus: string;
     reviewPending: string;
