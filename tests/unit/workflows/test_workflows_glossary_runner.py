@@ -10,7 +10,7 @@ import pytest
 
 from transoria.domain import Language
 from transoria.llm import LlmClient, ModelConfig, ProviderFormat, ThinkingLevel
-from transoria.llm.client import TransportResult
+from transoria.llm.client import LlmFilteredResponseError, TransportResult
 from transoria.prompts import PromptKind, default_preset
 from transoria.runtime import Subtask
 from transoria.workflows.glossary import (
@@ -815,3 +815,35 @@ def test_runner_keeps_complete_lines_when_cut_off_chunk_cannot_split() -> None:
     payload = json.loads(result.response_content)
     assert [entry["src"] for entry in payload["entries"]] == ["신해범"]
     assert len(transport.calls) == 1
+
+
+def _filtered_body(content: str) -> dict[str, object]:
+    return {
+        "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "content_filter"}],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+    }
+
+
+def test_runner_fails_without_splitting_when_filter_returns_nothing_usable() -> None:
+    transport = FakeTransport(responses=[TransportResult(200, _filtered_body("抱歉，您的问题我无法识别。"))])
+
+    with pytest.raises(LlmFilteredResponseError):
+        asyncio.run(_glossary_runner(transport).run(_make_subtask()))
+
+    assert len(transport.calls) == 1
+
+
+def test_runner_splits_when_filter_cuts_reply_after_usable_lines() -> None:
+    transport = FakeTransport(
+        responses=[
+            TransportResult(200, _filtered_body('{"src":"신해범","dst":"申海范","type":"男性角色"}\n{"src":"공')),
+            TransportResult(200, _ok_body('{"src":"공이","dst":"孔二","type":"男性角色"}\n')),
+            TransportResult(200, _ok_body('{"src":"흑룡","dst":"黑龙","type":"男性角色"}\n')),
+        ]
+    )
+
+    result = asyncio.run(_glossary_runner(transport).run(_make_subtask()))
+
+    payload = json.loads(result.response_content)
+    assert [entry["src"] for entry in payload["entries"]] == ["공이", "흑룡"]
+    assert len(transport.calls) == 3

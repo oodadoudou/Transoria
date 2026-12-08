@@ -282,6 +282,40 @@ def test_orchestrator_leaves_failed_glossary_chunk_for_manual_continue(
     assert len(transport.requests) == 1
 
 
+@dataclass
+class RefusingTransport:
+    requests: list[dict[str, object]] = field(default_factory=list)
+
+    async def execute(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        payload: Mapping[str, object],
+        timeout: float,
+    ) -> TransportResult:
+        self.requests.append(dict(payload))
+        message = {"role": "assistant", "content": "抱歉，您的问题我无法识别。"}
+        return TransportResult(
+            200, {"choices": [{"message": message, "finish_reason": "content_filter"}]}
+        )
+
+
+def test_orchestrator_marks_content_filtered_chunk_failed(tmp_path: Path) -> None:
+    input_dir = tmp_path / "in"
+    input_dir.mkdir()
+    (input_dir / "Novel.txt").write_text("신해범\n공이\n흑룡\n", encoding="utf-8")
+
+    transport = RefusingTransport()
+    orchestrator = _new_orchestrator(transport, tmp_path / "cache")
+
+    result = asyncio.run(orchestrator.run(_config(input_dir, tmp_path / "out")))
+
+    subtasks = orchestrator.cache.load(result.task_id).subtasks
+    assert result.final_status is TaskStatus.FAILED
+    assert result.statistics.failed_subtasks == len(subtasks) == len(transport.requests)
+    assert all("[llm.content_filter]" in subtask.last_error for subtask in subtasks)
+
+
 @pytest.mark.parametrize("model_timeout, drain_timeout", [(30.0, 35.0), (600.0, 95.0)])
 def test_orchestrator_finalizes_outputs_when_stop_hits_after_all_glossary_chunks(
     tmp_path: Path,

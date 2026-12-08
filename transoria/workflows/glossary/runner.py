@@ -150,14 +150,18 @@ class GlossarySubtaskRunner:
         try:
             return await self._run_single(chunk_id, source_file, text, depth=depth)
         except (LlmTruncatedResponseError, LlmFilteredResponseError) as exc:
+            salvaged = _complete_lines(exc.partial_response)
+            # A refusal with no usable line is usually the shared prompt being blocked; halves resend it, so fail visibly.
+            if isinstance(exc, LlmFilteredResponseError) and not decode_glossary_jsonl(
+                salvaged
+            ).entries:
+                raise
             parts = _split_text_in_half(text) if depth < _CUTOFF_MAX_SPLIT_DEPTH else ()
             if len(parts) > 1:
                 return await self._run_split_parts(
                     chunk_id, source_file, parts, suffix="c", depth=depth
                 )
-            return self._result_from_reply(
-                _complete_lines(exc.partial_response), exc.usage
-            )
+            return self._result_from_reply(salvaged, exc.usage)
         except LlmRequestError as exc:
             if not _should_split_after_transport_timeout(self.model, exc, depth):
                 raise
