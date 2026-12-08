@@ -415,6 +415,7 @@ export function AssistantPage() {
             <Sessions
               sessions={session.sessions}
               activeId={session.sessionId}
+              activeRunning={session.running}
               onSelect={session.selectSession}
               onRename={(id, value) => void session.rename(id, value)}
               onDelete={(ids) => void session.remove(ids)}

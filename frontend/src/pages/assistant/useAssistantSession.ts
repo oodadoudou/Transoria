@@ -310,9 +310,9 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
       const result = await run(() => assistantBridge.remove(ids));
       if (!result) return;
       const list = await refreshSessions();
-      if (sessionId && result.deleted.includes(sessionId)) setSessionId(list[0]?.session_id ?? null);
+      if (activeSession.current && result.deleted.includes(activeSession.current)) setSessionId(list[0]?.session_id ?? null);
     },
-    [sessionId, run, refreshSessions, setSessionId],
+    [run, refreshSessions, setSessionId],
   );
 
   const rename = useCallback(

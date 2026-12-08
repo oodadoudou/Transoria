@@ -149,11 +149,22 @@
   visibility: hidden;
 }
 
-.session:hover .sessionEdit {
+.session:hover .sessionEdit,
+.session:focus-within .sessionEdit,
+.session:focus-within .sessionCheck {
   visibility: visible;
 }
 
-.sessionEdit:hover {
+.sessionEdit:disabled {
+  opacity: .4;
+  cursor: default;
+}
+
+@media (hover: none) {
+  .session .sessionEdit, .session .sessionCheck { visibility: visible; }
+}
+
+.sessionEdit:hover:not(:disabled) {
   background: var(--hover-wash);
   color: var(--ink);
 }
@@ -1002,6 +1013,30 @@
   justify-content: flex-end;
   gap: 4px;
 }
+
+.copyMessage {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.copyMessage:hover, .copyMessage:focus-visible {
+  color: var(--ink);
+  background: var(--hover-wash);
+}
+
+.userRow .copyMessage, .markdown + .copyMessage { margin-top: 4px; }
+.composerBar .copyMessage { margin-left: auto; }
+.composerBar .copyMessage + .sendButton { margin-left: 2px; }
 
 .rewind {
   display: inline-flex;

@@ -3,6 +3,7 @@ import type { AmbiguousWork, AssistantEvent, AssistantPoll, AssistantProposal, P
 import { CheckIcon, ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
 import { format, useMessages } from "@/locales";
 import { compactNumber } from "./Dialogs";
+import { CopyMessageButton } from "./CopyMessageButton";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { InlineDiff, localId, type Resolve } from "./ProposalCard";
 import styles from "./AssistantPage.module.css";
@@ -258,11 +259,17 @@ function EventBlock({
           >
             <UndoIcon size={13} />
           </button>
+          <CopyMessageButton text={event.text} label={m.copyInput} />
           <div className={styles.user}>{event.text}</div>
         </div>
       );
     case "assistant":
-      return <MiniMarkdown text={event.text} />;
+      return (
+        <div>
+          <MiniMarkdown text={event.text} />
+          <CopyMessageButton text={event.text} label={m.copyReply} />
+        </div>
+      );
     case "ask":
       return (
         <div className={styles.ask}>

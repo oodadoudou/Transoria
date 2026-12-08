@@ -1079,6 +1079,7 @@ export interface Messages {
     newSession: string;
     rename: string;
     deleteSessions: string;
+    confirmDeleteChat: string;
     confirmDelete: string;
     selectAll: string;
     selected: string;
@@ -1122,6 +1123,9 @@ export interface Messages {
     thoughtAndSteps: string;
     failedSteps: string;
     reviewProposals: string;
+    copyInput: string;
+    copyReply: string;
+    copyDraft: string;
     rewind: string;
     confirmRewind: string;
     addNote: string;
@@ -1200,6 +1204,8 @@ export interface Messages {
     jobCancelled: string;
     jobPause: string;
     wholeBookJob: string;
+    reviewByChapter: string;
+    reviewByChapterHelp: string;
     jobBudget: string;
     jobResume: string;
     jobRetryFailed: string;

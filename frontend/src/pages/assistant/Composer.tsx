@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { QuickPrompt } from "@/bridge";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { CopyMessageButton } from "./CopyMessageButton";
 import { QuickPromptDialog } from "./Dialogs";
 import { ChevronDownIcon, EditIcon, NoteIcon, PlusIcon, SendIcon, StopIcon } from "@/components/Icon";
 import { useMessages } from "@/locales";
@@ -182,7 +183,7 @@ export function Composer({
                   <ChevronDownIcon size={12} />
                 </button>
                 <div className={styles.jobOptions}>
-                  <ToggleSwitch label={m.wholeBookJob} checked={wholeBook} onChange={onWholeBook} />
+                  <ToggleSwitch label={m.reviewByChapter} help={m.reviewByChapterHelp} checked={wholeBook} onChange={onWholeBook} />
                   <label className={styles.budgetField}>
                     <span>{m.jobBudget}</span>
                     <input type="number" min="0" step="1" value={budget} onChange={(event) => onBudget(event.target.value)} />
@@ -191,6 +192,7 @@ export function Composer({
               </div>
             ) : null}
           </div>
+          {draft && <CopyMessageButton text={draft} label={m.copyDraft} />}
           {running ? (
             <button type="button" className={styles.sendButton} aria-label={m.stop} title={m.stop} onClick={onStop}>
               <StopIcon size={14} />

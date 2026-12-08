@@ -8,19 +8,24 @@ import styles from "./AssistantPage.module.css";
 interface SessionsProps {
   sessions: AssistantSessionSummary[];
   activeId: string | null;
+  activeRunning: boolean;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onDelete: (ids: string[]) => void;
 }
 
-export function Sessions({ sessions, activeId, onSelect, onRename, onDelete }: SessionsProps) {
+export function Sessions({ sessions, activeId, activeRunning, onSelect, onRename, onDelete }: SessionsProps) {
   const m = useMessages().assistant;
   const [open, setOpen] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const anchorRef = useRef<HTMLDivElement>(null);
-  const live = new Set(sessions.map((item) => item.session_id));
-  const picked = [...checked].filter((id) => live.has(id));
+  const deletable = new Set(
+    sessions
+      .filter((item) => !item.running && !(item.session_id === activeId && activeRunning))
+      .map((item) => item.session_id),
+  );
+  const picked = [...checked].filter((id) => deletable.has(id));
 
   useEffect(() => {
     if (!open) return;
@@ -71,9 +76,9 @@ export function Sessions({ sessions, activeId, onSelect, onRename, onDelete }: S
                 <label className={styles.sessionCheck}>
                   <input
                     type="checkbox"
-                    checked={picked.length === sessions.length}
+                    checked={picked.length === deletable.size}
                     aria-label={m.selectAll}
-                    onChange={(event) => setChecked(event.target.checked ? new Set(live) : new Set())}
+                    onChange={(event) => setChecked(event.target.checked ? deletable : new Set())}
                   />
                 </label>
                 <span className={styles.sessionsTitle}>{format(m.selected, { n: picked.length })}</span>
@@ -102,7 +107,8 @@ export function Sessions({ sessions, activeId, onSelect, onRename, onDelete }: S
                 <label className={styles.sessionCheck}>
                   <input
                     type="checkbox"
-                    checked={checked.has(item.session_id)}
+                    disabled={!deletable.has(item.session_id)}
+                    checked={checked.has(item.session_id) && deletable.has(item.session_id)}
                     aria-label={item.title}
                     onChange={() => toggle(item.session_id)}
                   />
@@ -139,15 +145,29 @@ export function Sessions({ sessions, activeId, onSelect, onRename, onDelete }: S
                   </button>
                 )}
                 {editing?.id === item.session_id ? null : (
-                  <button
-                    type="button"
-                    className={styles.sessionEdit}
-                    aria-label={m.rename}
-                    title={m.rename}
-                    onClick={() => setEditing({ id: item.session_id, title: item.title })}
-                  >
-                    <EditIcon size={13} />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className={styles.sessionEdit}
+                      aria-label={m.rename}
+                      title={m.rename}
+                      onClick={() => setEditing({ id: item.session_id, title: item.title })}
+                    >
+                      <EditIcon size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.sessionEdit}
+                      aria-label={m.deleteSessions + " · " + item.title}
+                      title={m.deleteSessions}
+                      disabled={!deletable.has(item.session_id)}
+                      onClick={() => {
+                        if (window.confirm(format(m.confirmDeleteChat, { title: item.title }))) onDelete([item.session_id]);
+                      }}
+                    >
+                      <TrashIcon size={13} />
+                    </button>
+                  </>
                 )}
               </li>
             ))}
