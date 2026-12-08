@@ -1108,6 +1108,8 @@ export interface Messages {
     proposed: string;
     rejected: string;
     stopped: string;
+    turnEnd: Record<"stalled" | "limit" | "empty" | "budget" | "stopped" | "error" | "legacy", string>;
+    turnReceipt: string;
     stepLimit: string;
     tokensIn: string;
     tokensOut: string;

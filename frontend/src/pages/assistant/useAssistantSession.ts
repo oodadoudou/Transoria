@@ -54,6 +54,10 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   const [termDecisions, setTermDecisions] = useState<AssistantTermDecision[]>([]);
   const [error, setError] = useState<string | null>(null);
   const cursorRef = useRef(0);
+  const activeSession = useRef<string | null>(null);
+  const generation = useRef(0);
+  const nextPoll = useRef(0);
+  const lastPoll = useRef(0);
   const doneRef = useRef(0);
   const onProposedRef = useRef(onProposed);
   onProposedRef.current = onProposed;
@@ -61,6 +65,10 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   onUncertaintiesRef.current = onUncertainties;
 
   const setSessionId = useCallback((id: string | null) => {
+    if (activeSession.current !== id) {
+      generation.current++;
+      activeSession.current = id;
+    }
     rememberSession(id);
     setSessionIdState(id);
   }, []);
@@ -73,26 +81,28 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
 
   useEffect(() => {
     let cancelled = false;
+    const initialGeneration = generation.current;
     refreshSessions()
       .then((list) => {
-        if (cancelled) return;
+        if (cancelled || initialGeneration !== generation.current) return;
         const remembered = lastSession();
-        setSessionIdState(list.find((item) => item.session_id === remembered)?.session_id ?? list[0]?.session_id ?? null);
+        setSessionId(list.find((item) => item.session_id === remembered)?.session_id ?? list[0]?.session_id ?? null);
       })
       .catch((err) => !cancelled && setError(errorText(err)));
     return () => {
       cancelled = true;
     };
-  }, [refreshSessions]);
+  }, [refreshSessions, setSessionId]);
 
   const applyPoll = useCallback((poll: AssistantPoll) => {
+    const fresh = poll.events.filter((event) => event.seq > cursorRef.current);
     cursorRef.current = poll.cursor;
-    if (poll.events.length > 0) {
-      setEvents((current) => [...current, ...poll.events]);
-      if (poll.events.some((event) => (event.kind === "proposals" && event.count > 0) || event.kind === "job_summary")) {
+    if (fresh.length > 0) {
+      setEvents((current) => [...current, ...fresh]);
+      if (fresh.some((event) => (event.kind === "proposals" && event.count > 0) || event.kind === "job_summary")) {
         onProposedRef.current();
       }
-      if (poll.events.some((event) => event.kind === "uncertainties" || event.kind === "job_summary")) {
+      if (fresh.some((event) => event.kind === "uncertainties" || event.kind === "job_summary")) {
         onUncertaintiesRef.current?.();
       }
     }
@@ -112,8 +122,22 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     setTermDecisions(poll.term_decisions ?? []);
   }, []);
 
+  const pollSession = useCallback(async (id: string, cursor: number) => {
+    const version = generation.current;
+    const ticket = ++nextPoll.current;
+    const result = await assistantBridge.poll(id, cursor);
+    if (activeSession.current !== id || generation.current !== version || result.cursor < cursorRef.current ||
+        (result.cursor === cursorRef.current && ticket < lastPoll.current)) return;
+    lastPoll.current = ticket;
+    applyPoll(result);
+    return result;
+  }, [applyPoll]);
+
   useEffect(() => {
     cursorRef.current = 0;
+    doneRef.current = 0;
+    setSources([]);
+    setIdentity("");
     setEvents([]);
     setRunning(false);
     setDoing({});
@@ -125,20 +149,14 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     setUncertaintyCount(0);
     setTermDecisions([]);
     setError(null);
-    if (!sessionId) {
-      setSources([]);
-      setIdentity("");
-      return;
-    }
+    if (!sessionId) return;
     let cancelled = false;
-    assistantBridge
-      .poll(sessionId, 0)
-      .then((poll) => !cancelled && applyPoll(poll))
+    pollSession(sessionId, 0)
       .catch((err) => !cancelled && setError(errorText(err)));
     return () => {
       cancelled = true;
     };
-  }, [sessionId, applyPoll]);
+  }, [sessionId, pollSession]);
 
   useEffect(() => {
     if (!sessionId || !running) return;
@@ -146,10 +164,9 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     let timer = 0;
     const tick = async () => {
       try {
-        const poll = await assistantBridge.poll(sessionId, cursorRef.current);
+        const poll = await pollSession(sessionId, cursorRef.current);
         if (cancelled) return;
-        applyPoll(poll);
-        if (!poll.running) {
+        if (poll && !poll.running) {
           void refreshSessions();
           return;
         }
@@ -164,28 +181,35 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sessionId, running, applyPoll, refreshSessions]);
+  }, [sessionId, running, pollSession, refreshSessions]);
 
   const catchUp = useCallback(async () => {
     if (!sessionId) return;
-    applyPoll(await assistantBridge.poll(sessionId, cursorRef.current));
-  }, [sessionId, applyPoll]);
+    const version = generation.current;
+    try {
+      await pollSession(sessionId, cursorRef.current);
+    } catch (err) {
+      if (version === generation.current) setError(errorText(err));
+    }
+  }, [sessionId, pollSession]);
 
   const send = useCallback(
     async (text: string, budget: number, wholeBook: boolean): Promise<boolean> => {
       setError(null);
+      const version = generation.current;
       try {
         const started = await assistantBridge.send(text, sessionId, sources, identity, budget, wholeBook);
+        if (generation.current !== version) { void refreshSessions(); return true; }
         if (started.session_id !== sessionId) {
           setSessionId(started.session_id);
           void refreshSessions();
           return true;
         }
-        await catchUp();
         setRunning(true);
+        await catchUp();
         return true;
       } catch (err) {
-        setError(errorText(err));
+        if (version === generation.current) setError(errorText(err));
         return false;
       }
     },
@@ -194,10 +218,12 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
 
   const run = useCallback(async <T,>(work: () => Promise<T>): Promise<T | null> => {
     setError(null);
+    const version = generation.current;
     try {
-      return await work();
+      const result = await work();
+      return version === generation.current ? result : null;
     } catch (err) {
-      setError(errorText(err));
+      if (version === generation.current) setError(errorText(err));
       return null;
     }
   }, []);
@@ -246,11 +272,9 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
         action === "confirm_targets" ||
         action === "confirm_version_change"
       ) {
-        await catchUp();
         setRunning(true);
-      } else {
-        await catchUp();
       }
+      await catchUp();
     },
     [sessionId, run, catchUp],
   );
@@ -270,8 +294,8 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   const compact = useCallback(async () => {
     if (!sessionId) return;
     if (await run(() => assistantBridge.compact(sessionId))) {
-      await catchUp();
       setRunning(true);
+      await catchUp();
     }
   }, [sessionId, run, catchUp]);
 

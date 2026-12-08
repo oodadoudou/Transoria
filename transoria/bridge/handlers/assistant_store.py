@@ -17,6 +17,7 @@ from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
 from transoria.workflows.assistant.align import VALID_ROLES, is_alignment_marker, suggest_workspace_roles
 from transoria.workflows.assistant.job import JobState
+from transoria.workflows.assistant.tools import generic_uncertainty_reason
 from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
 
 SESSION_FILE = "session.json"
@@ -54,6 +55,10 @@ def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, 
             if end:
                 item = {**item, "reason": "扫描时未找到能可靠对应的参考段落。", "missing_evidence": ""}
         if not end:
+            if item.get("status") == "open" and (
+                item.get("confidence") == "low" or generic_uncertainty_reason(str(item.get("reason") or ""))
+            ):
+                continue
             model_items.append({**item, "origin": "model"})
             continue
         # Older ranges only saved their first paragraph, so only singletons can be safely hidden.
@@ -109,6 +114,7 @@ class Session:
     loop: asyncio.AbstractEventLoop | None = None
     task: "asyncio.Task[None] | None" = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    persist_lock: threading.Lock = field(default_factory=threading.Lock)
     # Proposals and changes are written by the agent thread and by the user's actions.
     store_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -129,15 +135,15 @@ class Session:
             "title": self.title,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-            "sources": self.sources,
+            "sources": [dict(source) for source in self.sources],
             "next_source": self.next_source,
             "usage": self.usage.to_dict(),
             "context_tokens": self.context_tokens,
             "context_window": self.context_window,
             "identity": self.identity,
             "backup": self.backup,
-            "backed_up": self.backed_up,
-            "events": self.events,
+            "backed_up": list(self.backed_up),
+            "events": list(self.events),
             "history": [message_to_dict(message) for message in self.history],
         }
 
@@ -255,11 +261,12 @@ class SessionStore:
             return session
 
     def persist(self, session: Session) -> None:
-        with session.lock:
-            data = session.to_dict()
-            meta = {**session.summary(), "running": False}
-        _write_json(session.directory / SESSION_FILE, data)
-        _write_json(session.directory / META_FILE, meta)
+        with session.persist_lock:
+            with session.lock:
+                data = session.to_dict()
+                meta = {**session.summary(), "running": False}
+            _write_json(session.directory / SESSION_FILE, data)
+            _write_json(session.directory / META_FILE, meta)
 
     def summaries(self) -> list[dict[str, object]]:
         """Listing reads the small meta files; live sessions report their own state."""

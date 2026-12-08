@@ -78,6 +78,7 @@ class TurnResult:
     progress: int = 0
     steps: int = 0
     stalled: bool = False
+    empty_reply: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,6 +145,7 @@ async def run_turn(
     fragment_offsets = fragments if fragments is not None else {}
     seen_read_ids = delivered if delivered is not None else set()
     seen_scanned_books: set[str] = set()
+    seen_search_hits: set[str] = set()
     total_progress = 0
     no_progress_streak = 0
     steps_run = 0
@@ -208,8 +210,11 @@ async def run_turn(
             add(response.assistant_message())
             if confirmed and context.on_coverage and seen_read_ids:
                 context.on_coverage("review", sorted(seen_read_ids), context.check_name)
-            return TurnResult(progress=total_progress, steps=steps_run)
-        results, step_progress = await _run_calls(context, response.tool_calls, seen_calls, seen_read_ids, seen_scanned_books, fragment_offsets, model_reply=text)
+            return TurnResult(progress=total_progress, steps=steps_run, empty_reply=not text and not confirmed)
+        results, step_progress, asked_user = await _run_calls(
+            context, response.tool_calls, seen_calls, seen_read_ids, seen_scanned_books,
+            fragment_offsets, seen_search_hits, model_reply=text,
+        )
         add(response.assistant_message())
         for result in results:
             add(result)
@@ -218,13 +223,37 @@ async def run_turn(
             no_progress_streak = 0
         else:
             no_progress_streak += 1
-        if context.review_scope is None and any(call.name == "ask_user" for call in response.tool_calls):
+        if asked_user:
             return TurnResult(asked_user=True, progress=total_progress, steps=steps_run)
         if context.max_no_progress_steps > 0 and no_progress_streak >= context.max_no_progress_steps:
             return TurnResult(stalled=True, progress=total_progress, steps=steps_run)
     if context.emit_step_limit:
         context.emit("step_limit", {"steps": max_steps})
     return TurnResult(hit_step_limit=True, progress=total_progress, steps=steps_run)
+
+
+async def summarize_partial_turn(
+    context: TurnContext, user_text: str, history: Sequence[ChatMessage], counts: Mapping[str, int],
+) -> str:
+    """One tool-free reply, bounded to evidence from this turn."""
+    recent = history[_turn_start(history):]
+    samples = [f"[{msg.tool_name}] {msg.content[:900]}" for msg in recent if msg.role == "tool"][-6:]
+    response = await context.client.chat(ChatRequest(
+        model=context.model,
+        system_prompt=build_system_prompt(
+            books=len(context.workspace.books), tables=len(context.workspace.tables),
+            instructions=context.instructions, identity=context.identity,
+        ),
+        user_prompt="用用户的语言直接回复本轮要求。仅依据下列本轮记录，简述已核实的结果和未完成的部分。"
+        "如果用户只是补充校对要求，直接确认其含义。搜索命中数不代表已审段数。\n"
+        + user_text + "\n" + json.dumps(counts) + "\n" + "\n".join(samples),
+        log_label="assistant partial result", max_output_tokens=800,
+    ))
+    context.emit("usage", TurnUsage(
+        input_tokens=response.usage.input_tokens, output_tokens=response.usage.output_tokens,
+        cached_input_tokens=response.usage.cached_input_tokens,
+    ).to_dict())
+    return split_reasoning(response.reasoning, response.content)[1]
 
 
 def compact_threshold(context_window: int) -> int:
@@ -347,22 +376,24 @@ async def _run_calls(
     seen_read_ids: set[str],
     seen_scanned_books: set[str],
     fragment_offsets: dict[str, int],
+    seen_search_hits: set[str],
     *, model_reply: str = "",
-) -> tuple[list[ChatMessage], int]:
+) -> tuple[list[ChatMessage], int, bool]:
     # These lookups have no shared write effects. Preserve provider call order in history.
     independent = {"overview", "search", "read", "term_usage", "table_read", "glossary", "list_flags", "glossary_check", "scan_translation"}
     if len(calls) > 1 and all(call.name in independent and not call.arguments.get("char_offset") for call in calls):
         gate = asyncio.Semaphore(4)
 
-        async def lookup(call: ToolCall) -> tuple[list[ChatMessage], int]:
+        async def lookup(call: ToolCall) -> tuple[list[ChatMessage], int, bool]:
             async with gate:
-                return await _run_calls(context, [call], seen_calls, seen_read_ids, seen_scanned_books, fragment_offsets)
+                return await _run_calls(context, [call], seen_calls, seen_read_ids, seen_scanned_books, fragment_offsets, seen_search_hits)
 
         outcomes = await asyncio.gather(*(lookup(call) for call in calls))
-        return [messages[0] for messages, _ in outcomes], sum(delta for _, delta in outcomes)
+        return [messages[0] for messages, _, _ in outcomes], sum(delta for _, delta, _ in outcomes), False
 
     results: list[ChatMessage] = []
     progress = 0
+    asked_user = False
     for call in calls:
         # Every call needs a result, or the provider rejects the next request.
         if context.should_stop():
@@ -370,7 +401,7 @@ async def _run_calls(
             continue
         sig = (call.name, json.dumps(call.arguments, ensure_ascii=False, sort_keys=True))
         seen_calls[sig] += 1
-        if context.max_duplicate_calls > 0 and seen_calls[sig] > context.max_duplicate_calls and call.name not in {"update_plan", "propose_edits", "batch_review"}:
+        if context.max_duplicate_calls > 0 and seen_calls[sig] > context.max_duplicate_calls and call.name not in {"update_plan", "propose_edits"}:
             outcome = ToolOutcome(
                 text=f"Error: duplicate call to {call.name} with the same arguments; move to the next range or summarize.",
                 summary="duplicate call",
@@ -391,6 +422,7 @@ async def _run_calls(
             results.append(_tool_message(call, outcome.text))
             continue
         context.emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id})
+        new_doubts = 0
         if call.name == "batch_review":
             outcome = await _batch_review(context, call)
         elif context.review_scope is not None and call.name == "ask_user":
@@ -401,6 +433,8 @@ async def _run_calls(
                                   summary="job plan")
         elif call.name in _USER_TOOLS:
             outcome = _USER_TOOLS[call.name](call, context.emit)
+            if call.name == "ask_user" and outcome.ok:
+                asked_user = True
         else:
             outcome = await asyncio.to_thread(run_tool, context.workspace, call)
             if context.review_scope is not None:
@@ -412,7 +446,7 @@ async def _run_calls(
             if outcome.proposals:
                 outcome = _without_rejected(outcome, context.save(outcome.proposals))
             if outcome.uncertainties and context.save_uncertainties is not None:
-                context.save_uncertainties(tuple(replace(item, model_reply=model_reply) for item in outcome.uncertainties))
+                new_doubts = context.save_uncertainties(tuple(replace(item, model_reply=model_reply) for item in outcome.uncertainties))
         fragment_advanced = False
         if outcome.fragment:
             sid, start, end, total = outcome.fragment
@@ -430,7 +464,11 @@ async def _run_calls(
                 context.on_coverage("scan", outcome.scanned_books, context.check_name)
             if outcome.read_ids:
                 context.on_coverage("read", outcome.read_ids, context.check_name)
-        if outcome.ok and (outcome.proposals or outcome.uncertainties or new_reads or fragment_advanced or new_scans or call.name == "batch_review"):
+        new_hits = False
+        if outcome.ok and call.name == "search" and context.review_scope is None:
+            new_hits = any(sid not in seen_search_hits for sid in outcome.sample_ids)
+            seen_search_hits.update(outcome.sample_ids)
+        if outcome.ok and (outcome.proposals or new_doubts or new_reads or new_hits or fragment_advanced or new_scans or call.name == "batch_review"):
             progress += 1
         context.emit(
             "tool",
@@ -454,7 +492,7 @@ async def _run_calls(
         if len(response_text) > MAX_RESULT_CHARS:
             response_text = response_text[:MAX_RESULT_CHARS - 64] + "\n[truncated; request a narrower range]"
         results.append(_tool_message(call, response_text))
-    return results, progress
+    return results, progress, asked_user
 
 
 def _without_rejected(outcome: ToolOutcome, skipped: Sequence[Proposal]) -> ToolOutcome:

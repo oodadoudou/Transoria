@@ -21,21 +21,35 @@ const SILENT_TOOLS = new Set(["ask_user", "propose_note", "update_plan"]);
 export function buildBlocks(events: AssistantEvent[]): Block[] {
   const blocks: Block[] = [];
   let proposed = 0;
+  let doubts = 0;
+  let calls = 0;
+  let hasOutcome = false;
   let planAt = -1;
   let spent: TokensEvent | null = null;
   const closeTurn = (key: string) => {
     if (proposed > 0) blocks.push({ key: `review-${key}`, review: proposed });
+    if (spent && calls > 0 && !hasOutcome) blocks.push({
+      key: `result-${key}`,
+      event: { kind: "turn_report", reason: "legacy", seq: spent.seq, at: spent.at, calls, proposed, doubts },
+    });
     if (spent) blocks.push({ key: `tokens-${key}`, tokens: spent });
     proposed = 0;
+    doubts = 0;
+    calls = 0;
+    hasOutcome = false;
     planAt = -1;
     spent = null;
   };
   for (const event of events) {
+    if (event.kind === "tool") calls += 1;
+    if (["assistant", "ask", "note", "job_summary", "job_confirm", "job_checkpoint", "error", "stopped", "turn_report", "step_limit"].includes(event.kind))
+      hasOutcome = true;
     if (event.kind === "proposals") {
       proposed += event.count;
       continue;
     }
     if (event.kind === "uncertainties") {
+      doubts += event.count;
       continue;
     }
     if (event.kind === "tokens") {
@@ -282,6 +296,17 @@ function EventBlock({
       return <div className={styles.eventError}>{event.message}</div>;
     case "stopped":
       return <div className={styles.note}>{m.stopped}</div>;
+    case "turn_report":
+      return (
+        <div className={styles.jobSummaryCard} role="status">
+          <strong>{m.turnEnd[event.reason]}</strong>
+          <div className={styles.jobSummaryMeta}>
+            {format(m.turnReceipt, { calls: event.calls, proposed: event.proposed, doubts: event.doubts })}
+          </div>
+          {event.reason === "limit" && <button type="button" className={styles.option} disabled={!answerable}
+            onClick={() => onAnswer(m.keepGoing)}>{m.keepGoing}</button>}
+        </div>
+      );
     case "step_limit":
       return (
         <div className={styles.noteProposal}>
@@ -291,6 +316,8 @@ function EventBlock({
           </button>
         </div>
       );
+    case "job_checkpoint":
+      return <div className={styles.note} role="status">{event.message || m.stopped} · {format(m.jobUnits, { done: event.done, total: event.total })}</div>;
     case "job_confirm":
       return (
         <JobConfirmCard works={event.ambiguous_works} disabled={!canRewind} onConfirm={onConfirmTargets} />

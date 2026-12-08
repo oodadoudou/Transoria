@@ -604,6 +604,8 @@ export interface AssistantUncertainty {
   origin: "alignment" | "model";
   alignment_end_id?: string;
   model_reply?: string;
+  evidence?: string;
+  replacements?: string[];
   id: string;
   status: "open" | "kept" | "edited" | "term_decided";
   at: string;
@@ -651,6 +653,7 @@ export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "plan"; steps: PlanStep[] }
   | { kind: "proposals"; count: number }
   | { kind: "uncertainties"; count: number }
+  | { kind: "job_checkpoint"; reason: string; message: string; done: number; total: number }
   | { kind: "job_confirm"; job_id: string; ambiguous_works: AmbiguousWork[] }
   | {
       kind: "job_summary";
@@ -669,6 +672,7 @@ export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "compacted"; summary: string; tokens: number }
   | { kind: "error"; code: string; message: string }
   | { kind: "stopped" }
+  | { kind: "turn_report"; reason: "stalled" | "limit" | "empty" | "budget" | "stopped" | "error" | "legacy"; calls: number; proposed: number; doubts: number }
   | { kind: "step_limit"; steps: number }
   | ({ kind: "tokens" } & AssistantUsage)
 );

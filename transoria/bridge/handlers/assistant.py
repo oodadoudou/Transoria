@@ -51,6 +51,7 @@ from transoria.workflows.assistant.session import (
     compact_messages,
     run_turn,
     summary_history,
+    summarize_partial_turn,
 )
 from transoria.workflows.assistant.tools import OpProposal, Proposal, RowProposal, UncertaintyProposal
 from transoria.workflows.assistant.workspace import Workspace
@@ -335,6 +336,8 @@ def build_assistant_handlers(
                         "origin": "alignment" if item.alignment_end_id else "model",
                         "alignment_end_id": item.alignment_end_id,
                         "model_reply": item.model_reply,
+                        "replacements": list(item.replacements),
+                        "evidence": item.evidence,
                         "question": item.question,
                         "reason": item.reason,
                         "missing_evidence": item.missing_evidence,
@@ -473,6 +476,8 @@ def build_assistant_handlers(
             if session.stop.is_set():
                 emit(session, "stopped", {})
         finally:
+            with session.lock:
+                session.loop = session.task = None
             loop.close()
 
     def _pending_counts(session: Session) -> tuple[int, int]:
@@ -504,6 +509,10 @@ def build_assistant_handlers(
 
         def persist_job(state: JobState) -> None:
             with session.store_lock:
+                if session.stop.is_set():
+                    current = store.read_job(session)
+                    if current and current.id == state.id and current.status == "cancelled":
+                        return
                 store.write_job(session, state)
 
         def job_event(kind: str, data: Mapping[str, object]) -> None:
@@ -538,6 +547,16 @@ def build_assistant_handlers(
                     pending_counts=lambda: _pending_counts(session),
                     backoff_base=backoff_base,
                 )
+            except asyncio.CancelledError:
+                for unit in job.units:
+                    if unit.status == "running":
+                        unit.status = "pending"
+                job.status = "paused"
+                job.pause_reason = "user_paused"
+                job.recovery_hint = "任务已暂停，可从未完成区间继续。"
+                job.updated_at = now()
+                persist_job(job)
+                raise
             finally:
                 await client.aclose()
                 if review_client is not None:
@@ -546,6 +565,14 @@ def build_assistant_handlers(
         try:
             run_async(session, main)
         finally:
+            with session.store_lock:
+                checkpoint = store.read_job(session)
+            if checkpoint and checkpoint.status in {"paused", "cancelled"}:
+                counts = checkpoint.counts()
+                emit(session, "job_checkpoint", {
+                    "reason": checkpoint.pause_reason, "message": checkpoint.recovery_hint,
+                    "done": counts["done"], "total": counts["total"],
+                })
             with session.lock:
                 after = session.usage
             spent = {
@@ -615,28 +642,64 @@ def build_assistant_handlers(
         review_client = service.llm_client_factory() if review is not None else None
 
         async def main() -> None:
+            counts = {"calls": 0, "proposed": 0, "doubts": 0}
+
+            def turn_event(kind: str, data: Mapping[str, object]) -> None:
+                if kind == "tool":
+                    counts["calls"] += 1
+                emit(session, kind, data)
+
+            def save_changes(proposals):
+                skipped = save(session, workspace, proposals)
+                counts["proposed"] += len(proposals) - len(skipped)
+                return skipped
+
+            def save_doubts(items):
+                added = save_uncertainties(session, workspace, items)
+                counts["doubts"] += added
+                return added
+
+            context = TurnContext(
+                client=client, model=model, workspace=workspace, emit=turn_event, save=save_changes,
+                save_uncertainties=save_doubts, should_stop=session.stop.is_set,
+                reviewer=reviewer(workspace, review, review_client), review_brief=text,
+                instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
+                budget_exhausted=lambda: bool(budget_tokens and session.usage.input_tokens - before.input_tokens
+                                               + session.usage.output_tokens - before.output_tokens >= budget_tokens),
+            )
+            reported = False
             try:
-                await run_turn(
-                    TurnContext(
-                        client=client,
-                        model=model,
-                        workspace=workspace,
-                        emit=lambda kind, data: emit(session, kind, data),
-                        save=lambda proposals: save(session, workspace, proposals),
-                        save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
-                        should_stop=session.stop.is_set,
-                        reviewer=reviewer(workspace, review, review_client),
-                        review_brief=text,
-                        instructions=settings.assistant.instructions,
-                        identity=identity,
-                        context_window=window,
-                    ),
-                    history=tuple(session.history),
-                    user_text=user_text,
+                result = await run_turn(
+                    context, history=tuple(session.history), user_text=user_text,
                     record=lambda message: record(session, message),
                     rewrite=lambda messages: rewrite(session, messages),
-                    context_tokens=session.context_tokens,
+                    context_tokens=session.context_tokens, max_steps=max_steps_per_round,
                 )
+                if result.stopped or session.stop.is_set():
+                    reason = "stopped"
+                elif result.budget_exceeded or (
+                    context.budget_exhausted() and (result.stalled or result.hit_step_limit or result.empty_reply)
+                ):
+                    reason = "budget"
+                elif result.stalled:
+                    reason = "stalled"
+                elif result.hit_step_limit:
+                    reason = "limit"
+                elif result.empty_reply:
+                    reason = "empty"
+                else:
+                    return
+                emit(session, "turn_report", {"reason": reason, **counts})
+                reported = True
+                if reason in {"stalled", "limit", "empty"} and not session.stop.is_set():
+                    answer = await summarize_partial_turn(context, text, session.history, counts)
+                    if answer and not session.stop.is_set():
+                        record(session, ChatMessage(role="assistant", content=answer))
+                        emit(session, "assistant", {"text": answer})
+            except (asyncio.CancelledError, Exception):
+                if not reported and counts["calls"]:
+                    emit(session, "turn_report", {"reason": "stopped" if session.stop.is_set() else "error", **counts})
+                raise
             finally:
                 await client.aclose()
                 if review_client is not None:
@@ -726,10 +789,9 @@ def build_assistant_handlers(
         session = session_of(payload)
         with session.lock:
             session.stop.set()
-            loop, task = session.loop, session.task
-        if loop is not None and task is not None:
-            loop.call_soon_threadsafe(task.cancel)
-        return session.summary()
+            if session.loop is not None and session.task is not None:
+                session.loop.call_soon_threadsafe(session.task.cancel)
+            return session.summary()
 
     def sessions(_payload: Mapping[str, object]) -> dict[str, object]:
         return {"sessions": store.summaries()}
@@ -909,6 +971,8 @@ def build_assistant_handlers(
             target_item = next((item for item in items if item.get("id") == uid), None)
             if target_item is None:
                 raise BridgeError.not_found("uncertainty not found.", details={"id": uid})
+            if target_item.get("status") != "open":
+                raise BridgeError.invalid_argument("此存疑已处理。", field="id")
             if action == "keep":
                 target_item["status"] = "kept"
                 target_item["resolution"] = "kept"
@@ -942,7 +1006,6 @@ def build_assistant_handlers(
                     ledger = store.read_changes(session)
                     ledger.extend(result.changes)
                     store.write_changes(session, ledger)
-                    target_item["dst"] = new_dst
                     target_item["status"] = "edited"
                     target_item["resolution"] = new_dst
             else:
@@ -999,13 +1062,14 @@ def build_assistant_handlers(
                 job = store.read_job(session)
             return {"job": job.snapshot() if job else None}
         if action == "cancel":
-            stop(payload)
             with session.store_lock:
                 job = store.read_job(session)
                 if job is not None:
                     job.status = "cancelled"
                     job.pause_reason = "user_cancelled"
+                    job.recovery_hint = ""
                     store.write_job(session, job)
+                stop(payload)
             return {"job": job.snapshot() if job else None}
         if action == "confirm_version_change":
             with session.store_lock:
@@ -1212,12 +1276,25 @@ def build_assistant_handlers(
             else:
                 raise BridgeError.invalid_argument("give change_ids or after_seq.", field="change_ids")
             reverted_all: list[str] = []
+            restored_doubts: dict[str, str] = {}
             for change in reversed(targets):
                 if change.get("undone"):
                     continue
                 reverted, conflicts = applier.undo(change, None, result)
                 reverted_all.extend(reverted)
+                for entry in change.get("items", []):
+                    pid = str(entry.get("proposal", ""))
+                    if pid.startswith("unc-") and pid in reverted:
+                        restored_doubts[pid[4:]] = str(entry["before"])
                 result.skipped.extend(conflicts)
+            if restored_doubts:
+                doubts, decisions = store.read_uncertainties(session)
+                for doubt in doubts:
+                    uid = str(doubt.get("id"))
+                    if uid in restored_doubts and doubt.get("status") == "edited":
+                        doubt.update(status="open", dst=restored_doubts[uid])
+                        doubt.pop("resolution", None)
+                store.write_uncertainties(session, doubts, decisions)
             for item in items:
                 if item.get("id") in reverted_all:
                     item["status"] = "pending"

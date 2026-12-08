@@ -175,3 +175,17 @@ def test_batch_positions_range_ids_and_flags() -> None:
         batch_positions(index, {"start_id": "1/0:0", "end_id": "1/0:300"})
     with pytest.raises(ValueError, match="no segments"):
         batch_positions(index, {"start_id": "1/0:2", "only_flagged": True})
+
+
+def test_uncertainty_replacements_require_grounded_issue_and_independent_valid_edits():
+    workspace = _index()
+    args = {"segment_id": "1/0:1", "question": "两处是同一人吗？", "reason": "同一韩文名在译文中有两种写法。",
+            "evidence": "민지", "confidence": "medium", "replacements": [{"old": "民智", "new": "敏智"}]}
+    record = lambda **changes: run_tool(workspace, _call("record_uncertainty", **{**args, **changes}))
+    [item] = record().uncertainties
+    assert item.replacements == ("敏智笑了。",)
+    assert not record(confidence="low").uncertainties
+    assert not record(reason="可能有误。").uncertainties
+    assert not record(evidence="书中没有的引文").ok
+    assert not record(replacements=[{"old": "敏智", "new": "敏之"}]).ok
+    assert not record(replacements=[{"old": "民智", "new": "换行\n敏智"}]).ok

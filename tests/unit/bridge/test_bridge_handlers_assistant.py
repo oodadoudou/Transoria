@@ -467,7 +467,7 @@ def test_saved_review_survives_reopen_and_bulk_action_only_applies_pending_ids(t
 def test_uncertainty_card_keeps_public_tool_turn_reply_and_structured_evidence(tmp_path: Path) -> None:
     call = _tool_reply(("record_uncertainty", {
         "segment_id": "1/0:0", "question": "此处指谁？", "reason": "上文有两位说话人。",
-        "missing_evidence": "未标出发言人。", "candidates": ["甲", "乙"],
+        "missing_evidence": "未标出发言人。", "candidates": ["甲", "乙"], "confidence": "medium", "evidence": "敏智",
     }))
     call.body["choices"][0]["message"]["content"] = "<think>internal</think>两位角色都可能在这里开口。"
     env = _env(tmp_path, QueuedTransport(responses=[call, _text_reply("已记录")]))
@@ -503,3 +503,110 @@ def test_old_alignment_noise_hidden_from_counts_without_erasing_history(tmp_path
     resolved = env.call("resolve_uncertainty", {"session_id": sid, "id": "model", "action": "keep"})
     assert len(resolved["uncertainties"]) == 4
     assert store.read_uncertainties(session)[0][0] == marker
+
+
+def test_apply_uncertainty_alternative_then_undo_reopens_it(tmp_path: Path) -> None:
+    call = _tool_reply(("record_uncertainty", {
+        "segment_id": "1/0:1", "question": "这里是谁？", "reason": "这一段省略了主语，人物称谓有歧义。",
+        "evidence": "他笑了", "confidence": "medium", "replacements": [{"old": "他", "new": "她"}],
+    }))
+    env = _env(tmp_path, QueuedTransport(responses=[call, _text_reply("好")]))
+    sid = env.send("检查这句", sources=[TASK_SOURCE])
+    [item] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    [alternative] = item["replacements"]
+    payload = {"session_id": sid, "id": item["id"], "action": "edit", "dst": alternative}
+    result = env.call("resolve_uncertainty", payload)
+    assert result["uncertainties"][0]["resolution"] == alternative == "她笑了。"
+    assert result["uncertainties"][0]["status"] == "edited"
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    assert change["items"][0]["after"] == alternative
+    env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})
+    [restored] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert restored["status"] == "open" and restored["dst"] == "他笑了。"
+
+
+def test_stalled_turn_records_work_then_requests_one_tool_free_answer(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_tool_reply(("overview", {}))] * 12 + [_text_reply("沿用原文称呼。")])
+    env = _env(tmp_path, transport)
+    session_id = env.send("沿用原文称呼", sources=[TASK_SOURCE])
+    events = env.call("poll", {"session_id": session_id})["events"]
+    [receipt] = [e for e in events if e["kind"] == "turn_report"]
+    assert (receipt["reason"], receipt["calls"], receipt["proposed"], receipt["doubts"]) == ("stalled", 12, 0, 0)
+    assert events[-2]["text"] == "沿用原文称呼。"
+    assert len(transport.captured) == 13 and "tools" not in transport.captured[-1]["payload"]
+
+
+@pytest.mark.parametrize(("budget", "reason"), [(1, "budget"), (0, "limit")])
+def test_partial_turn_reports_saved_edits_even_when_summary_fails(tmp_path: Path, budget: int, reason: str) -> None:
+    responses = [_tool_reply(GENDER_EDIT)]
+    if not budget:
+        responses.append(TransportResult(401, {"error": {"message": "summary unavailable"}}))
+    transport = QueuedTransport(responses=responses)
+    env = _env(tmp_path, transport)
+    sid = env.send_with("检查这句", sources=[TASK_SOURCE], max_steps_per_round=1, budget_tokens=budget)
+    events = env.call("poll", {"session_id": sid})["events"]
+    [receipt] = [e for e in events if e["kind"] == "turn_report"]
+    assert (receipt["reason"], receipt["calls"], receipt["proposed"]) == (reason, 1, 1)
+    assert bool([e for e in events if e["kind"] == "error"]) == (not budget)
+    assert len(env.proposals(sid)) == 1
+    assert len(transport.captured) == (1 if budget else 2)
+
+
+def test_empty_public_answer_keeps_a_visible_receipt(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("<think>考虑中</think>"), _text_reply("收到。")])
+    env = _env(tmp_path, transport)
+    sid = env.send("沿用称呼")
+    events = env.call("poll", {"session_id": sid})["events"]
+    assert [e["reason"] for e in events if e["kind"] == "turn_report"] == ["empty"]
+    assert events[-2]["text"] == "收到。"
+
+
+def test_invalid_question_and_distinct_search_pages_do_not_end_turn(tmp_path: Path) -> None:
+    book = tmp_path / "pages.txt"
+    book.write_text("\n".join(f"测试第{i}段。" for i in range(16)), encoding="utf-8")
+    transport = QueuedTransport(responses=[
+        _tool_reply(("ask_user", {"question": "选哪一个？"})),
+        *[_tool_reply(("search", {"query": "测试", "offset": i, "limit": 1})) for i in range(15)],
+        _text_reply("已检查搜索结果。"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("看看这些称呼", sources=[{"kind": "txt", "path": str(book), "label": "pages"}])
+    events = env.call("poll", {"session_id": sid})["events"]
+    assert not any(e["kind"] in {"turn_report", "ask", "error"} for e in events)
+    assert events[-2]["text"] == "已检查搜索结果。"
+    assert sum(e["kind"] == "tool" for e in events) == 16
+
+
+@pytest.mark.parametrize(("action", "status", "reason"), [
+    ("pause", "paused", "user_paused"), ("cancel", "cancelled", "user_cancelled"),
+])
+def test_interrupt_background_review_records_actual_checkpoint(tmp_path: Path, action: str, status: str, reason: str) -> None:
+    transport = BlockingTransport()
+    env = _env(tmp_path, transport)
+    sid = env.call("send", {"message": "校对整本书", "mode": "job", "sources": [TASK_SOURCE]})["session_id"]
+    deadline = time.monotonic() + 5
+    while not transport.started and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert transport.started
+    env.call("job_action", {"session_id": sid, "action": action})
+    state = env.wait(sid)
+    assert (state["job"]["status"], state["job"]["pause_reason"]) == (status, reason)
+    [checkpoint] = [e for e in state["events"] if e["kind"] == "job_checkpoint"]
+    assert checkpoint["reason"] == reason and checkpoint["done"] == 0 < checkpoint["total"]
+
+
+def test_overlapping_session_saves_survive_reopen(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from transoria.bridge.handlers.assistant_store import SessionStore
+
+    store = SessionStore(tmp_path)
+    session = store.create("simultaneous", "并行写入")
+    def append_and_save(index: int) -> None:
+        with session.lock:
+            session.events.append({"seq": len(session.events) + 1, "kind": "assistant", "text": str(index)})
+        store.persist(session)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(append_and_save, range(32)))
+    reopened = SessionStore(tmp_path).load(session.id)
+    assert reopened.events == session.events and len(reopened.events) == 32

@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
 import { Button } from "@/components/Button";
-import { CheckIcon, CloseIcon } from "@/components/Icon";
+import { CheckIcon, CloseIcon, EditIcon } from "@/components/Icon";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useMessages } from "@/locales";
 import { MiniMarkdown } from "./MiniMarkdown";
-import { Action, BatchCard, ProposalCard, localId, type Resolve } from "./ProposalCard";
+import { Action, BatchCard, InlineDiff, ProposalCard, localId, type Resolve } from "./ProposalCard";
 import { readReviewView, saveReviewView, type ReviewFilter, type ReviewTab } from "./reviewView";
 import styles from "./Panels.module.css";
 
@@ -458,13 +458,30 @@ function UncertaintyCard({
       </div>
       <p className={styles.uncertaintyQuestion}>{item.question}</p>
       {item.reason ? <p className={styles.reason}>{!alignment && <strong>{m.uncertaintyReason} · </strong>}{item.reason}</p> : null}
+      {item.evidence && <blockquote className={styles.source}>{item.evidence}</blockquote>}
       {item.model_reply && <details open>
         <summary>{m.turnReply}</summary>
         <MiniMarkdown text={item.model_reply} />
       </details>}
+      {item.replacements?.map((text) => (
+        <div key={text} className={styles.groupHead}>
+          <InlineDiff before={item.dst} after={text} />
+          {!resolved && onResolve && <Button size="sm" variant="ghost" disabled={busy}
+            onClick={() => onResolve(item.id, "edit", { dst: text })}>{m.accept}</Button>}
+        </div>
+      ))}
       {item.candidates.length > 0 && <div>
         <span className={styles.source}>{m.possibleReadings}</span>
-        <ul>{item.candidates.map((text, i) => <li key={i}>{text}</li>)}</ul>
+        <ul>{item.candidates.map((text, i) => (
+          <li key={i}>{text}{" "}
+            {!resolved && !alignment && onResolve && !item.replacements?.length && item.candidates.includes(item.dst)
+              && item.dst.trim() && text !== item.dst && text.includes(item.dst) && (
+                <Action label={m.manualEdit} disabled={busy} onClick={() => { setDraft(text); setMode("edit"); }}>
+                  <EditIcon size={14} />
+                </Action>
+              )}
+          </li>
+        ))}</ul>
       </div>}
       {item.missing_evidence ? (
         <p className={styles.source}>
@@ -472,7 +489,7 @@ function UncertaintyCard({
         </p>
       ) : null}
       {item.src ? <p className={styles.source}>{item.src}</p> : null}
-      {item.dst ? <p className={styles.inlineDiff}>{rangeEnd && <span className={styles.source}>{m.firstParagraph} · </span>}{item.dst}</p> : null}
+      {item.status === "edited" && item.resolution ? <InlineDiff before={item.dst} after={item.resolution} /> : item.dst ? <p className={styles.inlineDiff}>{rangeEnd && <span className={styles.source}>{m.firstParagraph} · </span>}{item.dst}</p> : null}
       {!resolved && onResolve ? (
         mode === "edit" ? (
           <div className={styles.uncertaintyForm}>

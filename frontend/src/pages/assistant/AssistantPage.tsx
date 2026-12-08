@@ -7,7 +7,7 @@ import {
   type AssistantUncertainty,
   type TextProposal,
 } from "@/bridge";
-import { PlusIcon, UserIcon } from "@/components/Icon";
+import { EditIcon, PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
 import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfilesStore";
@@ -26,7 +26,9 @@ import { readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
 import styles from "./AssistantPage.module.css";
 
 type Dialog = "proposals" | "changes" | "context" | "instructions" | "identity" | null;
-type Pending = { sessionId: string; action: "accept"; ids: string[]; dst?: string };
+type Pending =
+  | { sessionId: string; action: "accept"; ids: string[]; dst?: string }
+  | { sessionId: string; action: "edit"; uid: string; dst: string };
 
 function saveAssistant<K extends "quick_prompts" | "instructions">(key: K, value: K extends "instructions" ? string : { text: string }[]) {
   const store = useSettingsStore.getState();
@@ -64,6 +66,7 @@ export function AssistantPage() {
   const [proposals, setProposals] = useState<AssistantProposal[]>([]);
   const [rejected, setRejected] = useState<AssistantProposal[]>([]);
   const proposalRequest = useRef(0);
+  const uncertaintyRequest = useRef(0);
   const [uncertainties, setUncertainties] = useState<AssistantUncertainty[]>([]);
   const [reviewTab, setReviewTab] = useState<"proposals" | "uncertainties">("proposals");
   const [dragging, setDragging] = useState(false);
@@ -91,18 +94,19 @@ export function AssistantPage() {
         setRejected(result.rejected);
       }
     } catch (err) {
-      setNotice(errorText(err));
+      if (sessionRef.current === id && request === proposalRequest.current) setNotice(errorText(err));
     }
   }, []);
 
   const loadUncertainties = useCallback(async () => {
     const id = sessionRef.current;
     if (!id) return;
+    const request = ++uncertaintyRequest.current;
     try {
       const result = await assistantBridge.uncertainties(id);
-      if (sessionRef.current === id) setUncertainties(result.uncertainties);
+      if (sessionRef.current === id && request === uncertaintyRequest.current) setUncertainties(result.uncertainties);
     } catch (err) {
-      setNotice(errorText(err));
+      if (sessionRef.current === id && request === uncertaintyRequest.current) setNotice(errorText(err));
     }
   }, []);
 
@@ -120,6 +124,7 @@ export function AssistantPage() {
     setProposals([]);
     setRejected([]);
     setPending(null);
+    setBusy(false);
     setUncertainties([]);
     setNotice(null);
     const view = session.sessionId ? readReviewView(session.sessionId) : null;
@@ -160,9 +165,9 @@ export function AssistantPage() {
         void loadProposals();
       }
     } catch (err) {
-      setNotice(errorText(err));
+      if (sessionRef.current === id) setNotice(errorText(err));
     } finally {
-      setBusy(false);
+      if (sessionRef.current === id) setBusy(false);
     }
   };
 
@@ -191,21 +196,25 @@ export function AssistantPage() {
       if (sessionRef.current !== id) return;
       session.setBackup(backup);
     } catch (err) {
-      setNotice(errorText(err));
+      if (sessionRef.current === id) setNotice(errorText(err));
       return;
     }
-    void act(() => assistantBridge.resolve(id, next.action, next.ids, next.dst), next.ids);
+    if (next.action === "edit") {
+      await resolveUncertainty(next.uid, "edit", { dst: next.dst }, true);
+    } else {
+      void act(() => assistantBridge.resolve(id, next.action, next.ids, next.dst), next.ids);
+    }
   };
 
   const undoChanges = (changeIds: string[]) => {
     const id = session.sessionId;
-    if (id) void act(() => assistantBridge.undo(id, { change_ids: changeIds }));
+    if (id) void act(() => assistantBridge.undo(id, { change_ids: changeIds })).then(loadUncertainties);
   };
 
   const rewind = (seq: number) => {
     const id = session.sessionId;
     if (!id || !window.confirm(m.confirmRewind)) return;
-    void act(() => assistantBridge.undo(id, { after_seq: seq }));
+    void act(() => assistantBridge.undo(id, { after_seq: seq })).then(loadUncertainties);
   };
 
   const locate = (item: TextProposal) => {
@@ -232,21 +241,30 @@ export function AssistantPage() {
     uid: string,
     action: "keep" | "edit" | "decide_term",
     extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global" },
+    backupChosen = false,
   ) => {
     const id = session.sessionId;
     if (!id) return;
+    if (action === "edit" && extra?.dst && session.backup === null && !backupChosen) {
+      setPending({ sessionId: id, action, uid, dst: extra.dst });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
       const result = await assistantBridge.resolveUncertainty(id, uid, action, extra);
       if (sessionRef.current !== id) return;
+      ++uncertaintyRequest.current;
       setUncertainties(result.uncertainties);
-      if (result.warnings.length > 0) setNotice(result.warnings.join("\n"));
+      void loadUncertainties();
+      const warnings = [...result.warnings];
+      if (result.skipped.length) warnings.push(format(m.stale, { n: result.skipped.length }));
+      if (warnings.length) setNotice(warnings.join("\n"));
       await session.catchUp();
     } catch (err) {
-      setNotice(errorText(err));
+      if (sessionRef.current === id) setNotice(errorText(err));
     } finally {
-      setBusy(false);
+      if (sessionRef.current === id) setBusy(false);
     }
   };
 
@@ -384,7 +402,7 @@ export function AssistantPage() {
               disabled={session.running}
               onClick={() => setDialog("identity")}
             >
-              <UserIcon size={15} />
+              <EditIcon size={15} />
             </button>
             <Sessions
               sessions={session.sessions}

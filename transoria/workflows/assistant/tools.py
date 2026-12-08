@@ -69,6 +69,8 @@ class UncertaintyProposal:
     candidates: tuple[str, ...] = ()
     alignment_end_id: str = ""
     model_reply: str = ""
+    evidence: str = ""
+    replacements: tuple[str, ...] = ()
 
 
 Proposal = ReviewSuggestion | RowProposal | OpProposal
@@ -338,7 +340,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         name="record_uncertainty",
         description=(
             "Record an uncertain item when evidence is insufficient or alignment is unreliable, "
-            "quote the relevant words, explain what remains ambiguous, and give supported alternatives if available."
+            "Quote exact words from this segment in evidence. Rate confidence that a real issue needs a decision, "
+            "not confidence in the solution. Skip speculative issues. For usable translation alternatives "
+            "supply independent old/new fragments against the current translation; candidates are discussion only."
         ),
         parameters=_object(
             {
@@ -346,9 +350,13 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "question": _STR,
                 "reason": _STR,
                 "missing_evidence": _STR,
+                "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+                "evidence": _STR,
+                "replacements": {"type": "array", "maxItems": MAX_OPTIONS,
+                                 "items": _object({"old": _STR, "new": _STR}, ["old", "new"])},
                 "candidates": {"type": "array", "items": _STR, "maxItems": MAX_OPTIONS},
             },
-            ["segment_id", "question", "reason"],
+            ["segment_id", "question", "reason", "confidence", "evidence"],
         ),
     ),
 )
@@ -1156,6 +1164,15 @@ def _epub_fix(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutc
     return ToolOutcome(text=f"proposed: {text}", summary=str(count), proposals=(proposal,))
 
 
+def generic_uncertainty_reason(reason: str) -> bool:
+    # Only match a bare disclaimer; a reason that explains the ambiguity remains reviewable.
+    statement = reason.strip().rstrip("。.!！?？").strip().casefold()
+    return statement in {
+        "", "不确定", "可能有误", "可能有问题", "缺少原文", "无原文", "证据不足", "依据不足", "无法判断",
+        "需人工确认", "需要人工确认", "uncertain", "possibly incorrect", "insufficient evidence", "no source",
+    }
+
+
 def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     segment_id = str(arguments.get("segment_id", ""))
     segment = workspace.get(segment_id)
@@ -1165,6 +1182,28 @@ def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -
     reason = str(arguments.get("reason", "")).strip()
     if not question or not reason:
         raise ValueError("question and reason are required")
+    confidence = arguments.get("confidence")
+    if confidence == "low" or generic_uncertainty_reason(reason):
+        return ToolOutcome(text="Low-confidence issue omitted. Continue the review.", summary="0")
+    quote = arguments.get("evidence")
+    evidence = quote.strip() if isinstance(quote, str) else ""
+    if confidence not in ("medium", "high") or not evidence or not (evidence in segment.src or evidence in segment.dst):
+        raise ValueError("Give medium/high confidence and an exact quote from this segment, or skip the issue.")
+    replacements = []
+    options = arguments.get("replacements") or []
+    if not isinstance(options, list) or len(options) > MAX_OPTIONS:
+        raise ValueError(f"give at most {MAX_OPTIONS} independent replacements")
+    if options and _readonly_error(workspace, segment.book):
+        raise ValueError("Only target translations can have replacements.")
+    for option in options:
+        if not isinstance(option, Mapping) or not all(isinstance(option.get(k), str) for k in ("old", "new")):
+            raise ValueError("each replacement needs old and new text")
+        text = apply_fragment(segment.dst, option["old"], option["new"])
+        checked = _gated(workspace, segment, text, "other", reason)
+        if isinstance(checked, ReviewRejection):
+            raise ValueError(_rejection_text(checked))
+        if checked and text.strip() and text not in replacements:
+            replacements.append(text)
     missing = str(arguments.get("missing_evidence", "")).strip()
     raw_cands = arguments.get("candidates")
     cands = tuple(str(item).strip() for item in raw_cands if str(item).strip())[:MAX_OPTIONS] if isinstance(raw_cands, list) else ()
@@ -1174,6 +1213,8 @@ def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -
         reason=reason,
         missing_evidence=missing,
         candidates=cands,
+        evidence=evidence,
+        replacements=tuple(replacements),
     )
     return ToolOutcome(
         text=f"recorded uncertainty for {segment.segment_id}: {question}",

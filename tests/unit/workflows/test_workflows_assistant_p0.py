@@ -414,6 +414,8 @@ def test_budget_checked_inside_relay_loop_and_version_pin_on_resume(tmp_path: Pa
     state = env.wait(started["session_id"])
     assert state["job"]["status"] == "paused"
     assert state["job"]["pause_reason"] == "budget_exceeded"
+    checkpoint = [e for e in state["events"] if e["kind"] == "job_checkpoint"][-1]
+    assert checkpoint["reason"] == state["job"]["pause_reason"] and checkpoint["message"] == state["job"]["recovery_hint"]
     assert len(transport.captured) == 1  # paused immediately after round 1 inside unit 1!
 
     # Now clear budget on disk and mutate the target EPUB on disk -> resume must pause with target_changed!
@@ -429,6 +431,8 @@ def test_budget_checked_inside_relay_loop_and_version_pin_on_resume(tmp_path: Pa
     state = env.wait(started["session_id"])
     assert state["job"]["status"] == "paused"
     assert state["job"]["pause_reason"] == "target_changed"
+    checkpoint = [e for e in state["events"] if e["kind"] == "job_checkpoint"][-1]
+    assert checkpoint["reason"] == state["job"]["pause_reason"] and checkpoint["message"] == state["job"]["recovery_hint"]
     assert "1" in state["job"]["changed_sources"]
 
     # Confirming version change resets affected book's coverage and completes cleanly!
@@ -502,7 +506,7 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
                 ("read", {"segment_id": "1/1:1", "before": 0, "after": 0}),
                 (
                     "record_uncertainty",
-                    {"segment_id": "1/1:1", "question": "崔有京是否改名？", "reason": "缺少原文"},
+                    {"segment_id": "1/1:1", "question": "崔有京是否改名？", "reason": "本段以全名出现，需核对是否和前章同一人物。", "confidence": "medium", "evidence": "崔有京"},
                 ),
             ),
             _text_reply("第二章已核对，称呼缺少依据。\nREVIEWED"),
@@ -709,7 +713,7 @@ def test_unattended_questions_go_to_final_review_without_a_continue_click(tmp_pa
     sources, _ = resolve_paths([str(path)])
     transport = QueuedTransport(responses=[
         _tool_reply(("ask_user", {"question": "是兄长吗？", "options": ["是", "否"]})),
-        _tool_reply(("record_uncertainty", {"segment_id": "1/0:0", "question": "是兄长吗？", "reason": "无原文"}),
+        _tool_reply(("record_uncertainty", {"segment_id": "1/0:0", "question": "是兄长吗？", "reason": "哥哥也可能是亲昵称呼，文中没有明确亲属关系。", "confidence": "medium", "evidence": "哥哥"}),
                     ("batch_review", {"segment_ids": ["1/0:0"]})),
         _text_reply("OK"), _text_reply("结束"),
     ])
