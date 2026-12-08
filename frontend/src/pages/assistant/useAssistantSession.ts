@@ -199,27 +199,38 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     }
   }, [sessionId, pollSession]);
 
+  const outbox = useRef({ version: -1, tail: Promise.resolve() });
   const send = useCallback(
-    async (text: string, budget: number, wholeBook: boolean): Promise<boolean> => {
-      setError(null);
-      const version = generation.current;
-      try {
-        const started = await assistantBridge.send(text, sessionId, sources, identity, budget, wholeBook);
-        if (generation.current !== version) { void refreshSessions(); return true; }
-        if (started.session_id !== sessionId) {
-          setSessionId(started.session_id);
-          void refreshSessions();
-          return true;
-        }
-        setRunning(true);
-        await catchUp();
-        return true;
-      } catch (err) {
-        if (version === generation.current) setError(errorText(err));
-        return false;
+    (text: string, budget: number, wholeBook: boolean): Promise<boolean> => {
+      if (outbox.current.version !== generation.current) {
+        outbox.current = { version: generation.current, tail: Promise.resolve() };
       }
+      const queue = outbox.current;
+      const request = queue.tail.then(async () => {
+        if (queue.version !== generation.current) return false;
+        const id = activeSession.current;
+        setError(null);
+        try {
+          const started = await assistantBridge.send(text, id, sources, identity, budget, wholeBook);
+          if (queue.version !== generation.current) { void refreshSessions(); return true; }
+          if (started.session_id !== id) {
+            setSessionId(started.session_id);
+            queue.version = generation.current;
+            void refreshSessions();
+          } else {
+            void catchUp();
+          }
+          setRunning(true);
+          return true;
+        } catch (err) {
+          if (queue.version === generation.current) setError(errorText(err));
+          return false;
+        }
+      });
+      queue.tail = request.then(() => undefined);
+      return request;
     },
-    [sessionId, sources, identity, catchUp, refreshSessions, setSessionId],
+    [sources, identity, catchUp, refreshSessions, setSessionId],
   );
 
   const run = useCallback(async <T,>(work: () => Promise<T>): Promise<T | null> => {

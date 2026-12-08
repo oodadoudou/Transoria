@@ -122,6 +122,32 @@ class Session:
     # Proposals and changes are written by the agent thread and by the user's actions.
     store_lock: threading.Lock = field(default_factory=threading.Lock)
 
+    # The event log is the durable source. Keep a small immutable snapshot for tool boundaries.
+    steering: tuple[tuple[int, str], ...] = ()
+    steering_seen: int = 0
+
+    def mark_steering_seen(self, seq: int) -> None:
+        with self.lock:
+            self.steering_seen = max(self.steering_seen, seq)
+
+    def retain_chat_steering(self, pending: list[tuple[int, str]]) -> None:
+        if not pending:
+            return
+        recorded = {msg.content for msg in self.history if msg.role == "user" and isinstance(msg.content, str)}
+        for seq, text in pending:
+            content = f"[用户补充 #{seq}]\n{text}"
+            if content not in recorded:
+                self.history.append(ChatMessage(role="user", content=content))
+            self.steering_seen = max(self.steering_seen, seq)
+
+    def bind_job(self, job_id: str) -> None:
+        previous = self.activity.get("from_seq")
+        for event in self.events:
+            if previous and event.get("steer_for") == previous:
+                event["steer_for"] = job_id
+        self.activity = {"kind": "job", "job_id": job_id}
+        self.steering = tuple((int(e["seq"]), str(e["text"])) for e in self.events if e.get("steer_for") == job_id)
+
     def summary(self) -> dict[str, object]:
         return {
             "session_id": self.id,
@@ -141,6 +167,7 @@ class Session:
             "updated_at": self.updated_at,
             "sources": [dict(source) for source in self.sources],
             "next_source": self.next_source,
+            "steering_seen": self.steering_seen,
             "usage": self.usage.to_dict(),
             "context_tokens": self.context_tokens,
             "context_window": self.context_window,
@@ -155,7 +182,7 @@ class Session:
     def from_dict(cls, directory: Path, data: Mapping[str, object]) -> "Session":
         usage = data.get("usage") if isinstance(data.get("usage"), Mapping) else {}
         backup = data.get("backup")
-        return cls(
+        session = cls(
             id=str(data.get("id", directory.name)),
             directory=directory,
             title=str(data.get("title", "")),
@@ -165,6 +192,7 @@ class Session:
             next_source=int(data.get("next_source") or 1),
             events=[dict(event) for event in data.get("events") or [] if isinstance(event, Mapping)],
             history=[message_from_dict(item) for item in data.get("history") or [] if isinstance(item, Mapping)],
+            steering_seen=int(data.get("steering_seen") or 0),
             usage=TurnUsage(
                 input_tokens=int(usage.get("input_tokens") or 0),
                 output_tokens=int(usage.get("output_tokens") or 0),
@@ -176,6 +204,9 @@ class Session:
             backup=backup if isinstance(backup, bool) else None,
             backed_up=[str(item) for item in data.get("backed_up") or []],
         )
+        session.retain_chat_steering([(int(e["seq"]), str(e["text"])) for e in session.events
+                                      if isinstance(e.get("steer_for"), int) and e["seq"] > session.steering_seen])
+        return session
 
     def add_sources(self, records: Sequence[Mapping[str, object]]) -> int:
         """New records get an id; duplicate path/task or identical file content hash are skipped."""

@@ -15,7 +15,7 @@ from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.workflows.assistant.prompt import COMPACT_PROMPT, build_system_prompt
-from transoria.workflows.assistant.scope import GENDER_ISSUES, GENDER_RULE
+from transoria.workflows.assistant.scope import GENDER_ISSUES, GENDER_RULE, gender_only_request
 from transoria.workflows.assistant.tools import (
     MAX_OPTIONS,
     MAX_RESULT_CHARS,
@@ -91,6 +91,15 @@ class Reviewer:
     concurrency: int = 4
 
 
+Steering = tuple[tuple[int, str], ...]
+
+
+def steered_gender_scope(initial: bool, messages: Steering) -> bool:
+    for _, text in messages:
+        initial = gender_only_request(text) or (initial and gender_only_request("只查性别\n" + text))
+    return initial
+
+
 @dataclass(frozen=True)
 class TurnContext:
     client: LlmClient
@@ -112,6 +121,9 @@ class TurnContext:
     pending_review_ids: set[str] | None = None
     emit_step_limit: bool = True
     budget_exhausted: Callable[[], bool] = lambda: False
+    steering: Callable[[], Steering] = lambda: ()
+    steering_seen: Callable[[int], None] = lambda seq: None
+    newer_instructions: Callable[[], bool] = lambda: False
     max_duplicate_calls: int = 3
     max_no_progress_steps: int = 12
 
@@ -145,12 +157,10 @@ async def run_turn(
         instructions=context.instructions,
         identity=context.identity,
     )
-    tools = TOOL_SPECS
-    if context.gender_only:
-        system_prompt += "\n" + GENDER_RULE
-        tools = tuple(spec for spec in tools if spec.name in _GENDER_TOOLS)
-    if context.review_scope is not None:
-        tools = tuple(spec for spec in tools if spec.name not in {"ask_user", "update_plan", "book_export", "epub_fix", "table_edit"})
+    base_context = context
+    base_prompt = system_prompt
+    applied: Steering | None = None
+    known_user_messages = {m.content for m in messages if m.role == "user"}
     seen_calls: Counter[tuple[str, str]] = Counter()
     fragment_offsets = fragments if fragments is not None else {}
     seen_read_ids = delivered if delivered is not None else set()
@@ -161,10 +171,12 @@ async def run_turn(
     steps_run = 0
 
     def preview_thought(value: str) -> None:
-        if value.strip():
+        if value.strip() and not context.newer_instructions():
             context.emit("doing", {"what": "thinking", "text": value[:MAX_REASONING_CHARS]})
 
     def preview(value: str) -> None:
+        if context.newer_instructions():
+            return
         value = value.lstrip()
         if value.startswith("<think>") and "</think>" not in value:
             preview_thought(re.sub(r"</?[^>]*$", "", value[len("<think>"):]))
@@ -178,7 +190,29 @@ async def run_turn(
         if visible:
             context.emit("doing", {"what": "reply", "text": visible[-4000:]})
 
-    for _step in range(max_steps):
+    completed_steps = 0
+    while completed_steps < max_steps or (applied is not None and base_context.steering() != applied):
+        updates = base_context.steering()
+        if updates != applied:
+            applied = updates
+            for seq, text in updates:
+                content = f"[用户补充 #{seq}]\n{text}"
+                if content not in known_user_messages:
+                    add(ChatMessage(role="user", content=content))
+                    known_user_messages.add(content)
+            if updates:
+                base_context.steering_seen(updates[-1][0])
+                no_progress_streak = 0
+                seen_calls.clear()
+            context = replace(base_context, gender_only=steered_gender_scope(base_context.gender_only, updates),
+                              review_brief="\n".join(filter(None, [base_context.review_brief, *(t for _, t in updates)])),
+                              newer_instructions=lambda: base_context.steering() != applied)
+            system_prompt = base_prompt + ("\n" + GENDER_RULE if context.gender_only else "")
+            tools = TOOL_SPECS
+            if context.gender_only:
+                tools = tuple(spec for spec in tools if spec.name in _GENDER_TOOLS)
+            if context.review_scope is not None:
+                tools = tuple(spec for spec in tools if spec.name not in {"ask_user", "update_plan", "book_export", "epub_fix", "table_edit"})
         if context.budget_exhausted():
             return TurnResult(budget_exceeded=True, progress=total_progress, steps=steps_run)
         if context.should_stop():
@@ -189,6 +223,8 @@ async def run_turn(
             context_tokens = 0
             if context.budget_exhausted():
                 return TurnResult(budget_exceeded=True, progress=total_progress, steps=steps_run)
+        if context.newer_instructions():
+            continue
         context.emit("doing", {"what": "thinking"})
         response = await context.client.chat(
             ChatRequest(
@@ -216,6 +252,10 @@ async def run_turn(
                 "context_tokens": context_tokens,
             },
         )
+        if context.newer_instructions():
+            # The response was planned before the correction, including any proposed tool calls.
+            continue
+        completed_steps += 1
         reasoning, text = split_reasoning(response.reasoning, response.content)
         if reasoning:
             context.emit("thinking", {"text": reasoning[:MAX_REASONING_CHARS]})
@@ -243,6 +283,8 @@ async def run_turn(
             no_progress_streak = 0
         else:
             no_progress_streak += 1
+        if context.newer_instructions():
+            continue
         if asked_user:
             return TurnResult(asked_user=True, progress=total_progress, steps=steps_run)
         if context.max_no_progress_steps > 0 and no_progress_streak >= context.max_no_progress_steps:
@@ -419,6 +461,9 @@ async def _run_calls(
         # Every call needs a result, or the provider rejects the next request.
         if context.should_stop():
             results.append(_tool_message(call, "Cancelled by the user."))
+            continue
+        if context.newer_instructions():
+            results.append(_tool_message(call, "Superseded by new user instructions."))
             continue
         if clarification and call is not clarification and call.name != "propose_note":
             results.append(_tool_message(call, "Wait for the user's answer before working on this request."))
@@ -630,7 +675,7 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     async def run(group: Sequence[int]) -> None:
         nonlocal done, reviewed, doubts
         async with gate:
-            if context.should_stop() or context.budget_exhausted():
+            if context.should_stop() or context.budget_exhausted() or context.newer_instructions():
                 return
             try:
                 result = await reviewer.review(group, brief, record_usage)
@@ -638,6 +683,8 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
                 errors.append(exc)
                 failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
             else:
+                if context.newer_instructions():
+                    return
                 if result.questions and context.save_uncertainties:
                     doubts += context.save_uncertainties(tuple(
                         UncertaintyProposal(segment_id=q.segment_id, question=q.question, reason=q.reason,

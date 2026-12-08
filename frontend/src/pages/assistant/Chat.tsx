@@ -64,7 +64,7 @@ export function buildBlocks(events: AssistantEvent[]): Block[] {
       else blocks.push({ key: String(event.seq), steps: [event] });
       continue;
     }
-    if (event.kind === "user") closeTurn(String(event.seq));
+    if (event.kind === "user" && !event.steer_for) closeTurn(String(event.seq));
     // Only the latest plan of a turn is shown; earlier ones are superseded.
     if (event.kind === "plan" && planAt >= 0) blocks.splice(planAt, 1);
     if (event.kind === "plan") planAt = blocks.length;
@@ -191,7 +191,7 @@ export function Chat({
           ))}
         </div>
       ) : null}
-      {running && !stopping && doing.what === "thinking" && doing.text ? (
+      {running && !stopping && !doing.pending_steering && doing.what === "thinking" && doing.text ? (
         <details className={styles.steps}>
           <summary className={styles.thoughtToggle}>{m.thinking}</summary>
           <div className={styles.thinkingText}>{doing.text}</div>
@@ -200,7 +200,7 @@ export function Chat({
         <div className={styles.doing}>
           <span className={styles.pulse} aria-hidden="true" />
           <span className={styles.shimmer}>
-            {stopping ? m.stoppingTurn : doing.what === "reply" ? doing.text : doing.what === "job" && doing.label
+            {stopping ? m.stoppingTurn : doing.pending_steering ? format(m.steeringPending, { n: doing.pending_steering }) : doing.what === "reply" ? doing.text : doing.what === "job" && doing.label
               ? doing.label
               : doing.what === "tool" && doing.tool
                 ? m.tools[doing.tool]

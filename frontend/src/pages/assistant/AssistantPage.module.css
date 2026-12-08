@@ -1036,6 +1036,7 @@
 
 .userRow .copyMessage, .markdown + .copyMessage { margin-top: 4px; }
 .composerBar .copyMessage { margin-left: auto; }
+.sendButton + .sendButton,
 .composerBar .copyMessage + .sendButton { margin-left: 2px; }
 
 .rewind {

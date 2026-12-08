@@ -636,7 +636,7 @@ export interface AssistantTermDecision {
 }
 
 export type AssistantEvent = { seq: number; at: string } & (
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; steer_for?: number | string }
   | { kind: "assistant"; text: string }
   | { kind: "thinking"; text: string }
   | {
@@ -716,6 +716,7 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
   events: AssistantEvent[];
   cursor: number;
   doing: {
+    pending_steering?: number;
     text?: string;
     what?: "reply" | "thinking" | "tool" | "loading" | "compacting" | "job";
     tool?: AssistantTool;

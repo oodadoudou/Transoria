@@ -52,6 +52,7 @@ from transoria.workflows.assistant.session import (
     TurnUsage,
     compact_messages,
     run_turn,
+    steered_gender_scope,
     summary_history,
     summarize_partial_turn,
 )
@@ -344,7 +345,7 @@ def build_assistant_handlers(
             emit(session, "uncertainties", {"count": added})
         return added
 
-    def reviewer(workspace: Workspace, model: ModelConfig, client, *, gender_only: bool) -> Reviewer:
+    def reviewer(workspace: Workspace, model: ModelConfig, client, *, gender_scope: Callable[[], bool]) -> Reviewer:
         settings = service.settings_store.load_all()
         preset = service._resolve_prompt_preset(
             settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
@@ -369,12 +370,11 @@ def build_assistant_handlers(
                 prompts[key] = build_agent_review_prompt(
                     preset, source_language=source_language, target_language=target_language
                 )
-                if gender_only:
-                    prompts[key] += "\n" + GENDER_RULE
+            gender_only = gender_scope()
             return await review_positions(
                 client=client,
                 model=model,
-                system_prompt=prompts[key],
+                system_prompt=prompts[key] + ("\n" + GENDER_RULE if gender_only else ""),
                 review_brief=brief,
                 allowed_issues=GENDER_ISSUES if gender_only else (),
                 strict_reply=True,
@@ -440,7 +440,7 @@ def build_assistant_handlers(
                 raise BridgeError.invalid_argument("this session is still working.", field="session_id")
             session.running = True
             if job_id:
-                session.activity = {"kind": "job", "job_id": job_id}
+                session.bind_job(job_id)
             elif compacting:
                 session.activity = {"kind": "compact"}
             else:
@@ -451,24 +451,52 @@ def build_assistant_handlers(
             before()
 
         def run() -> None:
-            try:
-                target()
-            except asyncio.CancelledError:
-                emit(session, "stopped", {})
-            except LlmRequestError as exc:
-                emit(session, "error", {"code": exc.code or "llm.error", "message": str(exc)[:1000]})
-            except BridgeError as exc:
-                emit(session, "error", {"code": exc.code, "message": str(exc)[:1000]})
-            except Exception as exc:  # noqa: BLE001
-                emit(session, "error", {"code": "assistant.error", "message": f"{type(exc).__name__}: {exc}"[:1000]})
-            finally:
-                with session.lock:
-                    session.activity = {}
-                    session.running = False
-                    session.doing = {}
-                    session.loop = session.task = None
-                    session.updated_at = now()
-                store.persist(session)
+            work = target
+            while True:
+                completed = False
+                try:
+                    work()
+                    completed = True
+                except asyncio.CancelledError:
+                    emit(session, "stopped", {})
+                except LlmRequestError as exc:
+                    emit(session, "error", {"code": exc.code or "llm.error", "message": str(exc)[:1000]})
+                except BridgeError as exc:
+                    emit(session, "error", {"code": exc.code, "message": str(exc)[:1000]})
+                except Exception as exc:  # noqa: BLE001
+                    emit(session, "error", {"code": "assistant.error", "message": f"{type(exc).__name__}: {exc}"[:1000]})
+                # Serialize the last input with closing the worker. A send which lands
+                # after the final model boundary still receives an answer.
+                with session.command_lock:
+                    with session.lock:
+                        pending = [(seq, text) for seq, text in session.steering if seq > session.steering_seen]
+                        job_run = session.activity.get("job_id")
+                        budget_paused = any(e["kind"] == "turn_report" and e.get("reason") == "budget"
+                                            for e in session.events[int(session.activity.get("from_seq", 1)) - 1:])
+                        follow_up = bool(pending and completed and not session.stop.is_set() and not budget_paused)
+                    if pending and job_run and completed and not session.stop.is_set():
+                        with session.store_lock:
+                            saved = store.read_job(session)
+                        follow_up = saved is not None and saved.status in {"completed", "partial"}
+                    with session.lock:
+                        if follow_up:
+                            follow_text = "\n".join(text for _, text in pending)
+                            session.activity = {"kind": "chat", "from_seq": pending[0][0]}
+                            session.steering_seen = pending[-1][0]
+                            session.doing = {"what": "thinking"}
+                            work = lambda: turn(session, follow_text, explicit_mode="chat")
+                        else:
+                            if pending and not job_run:
+                                session.retain_chat_steering(pending)
+                            session.activity = {}
+                            session.running = False
+                            session.doing = {}
+                        session.steering = ()
+                        session.loop = session.task = None
+                        session.updated_at = now()
+                    store.persist(session)
+                if not follow_up:
+                    return
 
         threading.Thread(target=run, name=f"assistant-{session.id}", daemon=True).start()
 
@@ -543,8 +571,9 @@ def build_assistant_handlers(
                         save=lambda proposals: save(session, workspace, proposals),
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
-                        reviewer=reviewer(workspace, model, client, gender_only=gender_only),
+                        reviewer=reviewer(workspace, model, client, gender_scope=lambda: steered_gender_scope(gender_only, session.steering)),
                         gender_only=gender_only,
+                        steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                         instructions=settings.assistant.instructions,
                         identity=identity,
                         context_window=window,
@@ -606,7 +635,8 @@ def build_assistant_handlers(
             identity = session.identity
             session.context_window = window
             before = session.usage
-            previous = next((e for e in reversed(session.events[:-1]) if e["kind"] in {"user", "ask", "assistant"}), {})
+            turn_start = int(session.activity.get("from_seq", len(session.events))) - 1
+            previous = next((e for e in reversed(session.events[:turn_start]) if e["kind"] in {"user", "ask", "assistant"}), {})
         # A repeated whole-book request or an explicit continuation uses the original
         # checkpoint and budget. A plain "continue" belongs to the most recent turn.
         if explicit_mode != "chat":
@@ -615,13 +645,13 @@ def build_assistant_handlers(
             if saved and saved.status == "paused":
                 request = text.strip().rstrip("。.!！").casefold()
                 with session.lock:
-                    last_outcome = next((e["kind"] for e in reversed(session.events[:-1])
+                    last_outcome = next((e["kind"] for e in reversed(session.events[:turn_start])
                                          if e["kind"] in {"job_checkpoint", "user", "turn_report", "assistant"}), "")
                 if (text.strip() == saved.goal.strip() or request in {"继续全书校对", "继续整书任务", "断点续查",
                         "从断点继续", "resume whole-book review"} or
                         (last_outcome == "job_checkpoint" and request in {"继续", "续查", "resume", "continue"})):
                     with session.lock:
-                        session.activity = {"kind": "job", "job_id": saved.id}
+                        session.bind_job(saved.id)
                     _run_job_worker(session, saved, backoff_base=backoff_base)
                     return
         emit(session, "doing", {"what": "loading"})
@@ -661,6 +691,8 @@ def build_assistant_handlers(
                 pending_job.pause_reason = "ambiguous_targets"
                 pending_job.recovery_hint = "同一作品存在多个候选修改目标，请先确认要修改哪一份文件。"
                 with session.store_lock:
+                    with session.lock:
+                        session.bind_job(pending_job.id)
                     store.write_job(session, pending_job)
                 emit(session, "job_confirm", {"job_id": pending_job.id, "ambiguous_works": ambiguous})
                 return
@@ -672,7 +704,7 @@ def build_assistant_handlers(
             )
             with session.store_lock:
                 with session.lock:
-                    session.activity = {"kind": "job", "job_id": job.id}
+                    session.bind_job(job.id)
                 store.write_job(session, job)
             _run_job_worker(session, job, backoff_base=backoff_base)
             return
@@ -702,14 +734,15 @@ def build_assistant_handlers(
             brief = text
             if text.strip().rstrip("。.!！").casefold() in CONTINUE_REQUESTS:
                 with session.lock:
-                    brief = next((e["text"] for e in reversed(session.events[:-1]) if e["kind"] == "user"
+                    brief = next((e["text"] for e in reversed(session.events[:turn_start]) if e["kind"] == "user"
                                   and e["text"].strip().rstrip("。.!！").casefold() not in CONTINUE_REQUESTS), text)
             gender_only = gender_only_request(brief)
             context = TurnContext(
                 client=client, model=model, workspace=workspace, emit=turn_event, save=save_changes,
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
-                reviewer=reviewer(workspace, model, client, gender_only=gender_only),
+                reviewer=reviewer(workspace, model, client, gender_scope=lambda: steered_gender_scope(gender_only, session.steering)),
                 review_brief=brief, gender_only=gender_only,
+                steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                 instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
                 budget_exhausted=lambda: bool(budget_tokens and session.usage.input_tokens - before.input_tokens
                                                + session.usage.output_tokens - before.output_tokens >= budget_tokens),
@@ -784,18 +817,32 @@ def build_assistant_handlers(
             raw_sources = payload.get("sources")
             session.add_sources([dict(item) for item in raw_sources if isinstance(item, Mapping)] if isinstance(raw_sources, list) else [])
             session.identity = identity
-        start(
-            session,
-            lambda: turn(
+        with session.command_lock:
+            with session.lock:
+                steering = session.running
+                if steering:
+                    owner = session.activity.get("job_id") or session.activity.get("from_seq")
+                    if not owner or session.stop.is_set():
+                        raise BridgeError.invalid_argument("此任务正在结束或整理上下文，请稍后发送。", field="session_id")
+                    seq = len(session.events) + 1
+                    session.updated_at = now()
+                    session.events.append({"seq": seq, "kind": "user", "at": session.updated_at, "text": text, "steer_for": owner})
+                    session.steering += ((seq, text),)
+            if steering:
+                store.persist(session)
+                return session.summary()
+            start(
                 session,
-                text,
-                explicit_mode=explicit_mode,
-                max_steps_per_round=max_steps_per_round,
-                budget_tokens=budget_tokens,
-                backoff_base=backoff_base,
-            ),
-            before=lambda: emit(session, "user", {"text": text}),
-        )
+                lambda: turn(
+                    session,
+                    text,
+                    explicit_mode=explicit_mode,
+                    max_steps_per_round=max_steps_per_round,
+                    budget_tokens=budget_tokens,
+                    backoff_base=backoff_base,
+                ),
+                before=lambda: emit(session, "user", {"text": text}),
+            )
         return session.summary()
 
     def poll(payload: Mapping[str, object]) -> dict[str, object]:
@@ -809,7 +856,9 @@ def build_assistant_handlers(
                     **session.summary(),
                     "events": [event for event in session.events if int(event.get("seq", 0)) > after],
                     "cursor": len(session.events),
-                    "doing": dict(session.doing),
+                    "doing": {**session.doing, "pending_steering": sum(
+                        seq > session.steering_seen for seq, _ in session.steering
+                    )} if session.steering else dict(session.doing),
                     "activity": dict(session.activity) or None,
                     "stopping": session.running and session.stop.is_set(),
                     "usage": session.usage.to_dict(),
@@ -1192,6 +1241,11 @@ def build_assistant_handlers(
                 budget_tokens=job.budget_tokens,
             )
             with session.store_lock:
+                with session.lock:
+                    for event in session.events:
+                        if event.get("steer_for") == job.id:
+                            event["steer_for"] = rebuilt.id
+                store.persist(session)
                 store.write_job(session, rebuilt)
             start(session, lambda: _run_job_worker(session, rebuilt, backoff_base=backoff_base), job_id=rebuilt.id)
             return {"job": rebuilt.snapshot(workspace), "sources": sources}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -228,13 +229,90 @@ def test_stop_cancels_the_running_request(tmp_path: Path) -> None:
     while not transport.started and time.time() < deadline:
         time.sleep(0.01)
 
-    with pytest.raises(BridgeError):
-        env.call("send", {"session_id": session_id, "message": "again"})
+    env.call("send", {"session_id": session_id, "message": "again"})
     assert env.call("delete", {"session_ids": [session_id]})["deleted"] == []
     env.call("stop", {"session_id": session_id})
     state = env.wait(session_id)
 
-    assert [event["kind"] for event in state["events"]] == ["user", "stopped"]
+    assert [event["kind"] for event in state["events"]] == ["user", "user", "stopped"]
+
+
+@pytest.mark.parametrize("whole_book", [False, True])
+def test_steer_twice_during_inference_preserves_order_and_task(tmp_path: Path, whole_book: bool) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class HeldTransport(QueuedTransport):
+        async def execute(self, *args):
+            if not started.is_set():
+                started.set()
+                while not release.is_set():
+                    await asyncio.sleep(0.005)
+            return await super().execute(*args)
+
+    responses = [_tool_reply(("propose_note", {"text": "superseded"}))]
+    if whole_book:
+        responses.append(_tool_reply(("read", {"segment_id": "1/0:0", "after": 1})))
+    responses.append(_text_reply("已按补充要求完成。\nREVIEWED"))
+    transport = HeldTransport(responses=responses)
+    env = _env(tmp_path, transport)
+    sid = env.call("send", {"message": "校对译文", "sources": [TASK_SOURCE],
+                            "mode": "job" if whole_book else "chat", "max_steps_per_round": 1,
+                            "budget_tokens": 110 if whole_book else 0})["session_id"]
+    assert started.wait(timeout=5)
+    activity = env.call("poll", {"session_id": sid})["activity"]
+    for message in ("只查性别", "不要润色"):
+        env.call("send", {"session_id": sid, "message": message})
+    waiting = env.call("poll", {"session_id": sid})
+    assert waiting["activity"] == activity and waiting["doing"]["pending_steering"] == 2
+    release.set()
+    state = env.wait(sid)
+    if whole_book:
+        assert state["job"]["pause_reason"] == "budget_exceeded"
+        assert len(transport.captured) == 1
+        from transoria.bridge.handlers.assistant_store import SessionStore
+
+        restored = SessionStore(env.root / "cache" / "assistant").load(sid)
+        restored.bind_job(activity["job_id"])
+        assert [text for _, text in restored.steering] == ["只查性别", "不要润色"]
+        env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
+        state = env.wait(sid)
+        assert state["job"]["id"] == activity["job_id"]
+        assert state["job"]["status"] == "completed" and state["job"]["coverage"]["reviewed_total"] == 2
+    assert not any(e["kind"] in {"note", "error"} for e in state["events"])
+    assert [e["text"] for e in state["events"] if e["kind"] == "user"] == ["校对译文", "只查性别", "不要润色"]
+    for request in transport.captured[1:]:
+        wire = request["payload"]["messages"]
+        corrections = [m["content"].split("\n", 1)[1] for m in wire if m["role"] == "user"
+                       and m["content"].startswith("[用户补充 #")]
+        assert corrections == ["只查性别", "不要润色"]
+        assert "此轮只查性别" in wire[0]["content"]
+
+
+def test_steer_after_final_reply_is_answered(tmp_path: Path, monkeypatch) -> None:
+    from transoria.bridge.handlers import assistant
+
+    replied, release = threading.Event(), threading.Event()
+    real_turn = assistant.run_turn
+
+    async def hold_final_reply(*args, **kwargs):
+        result = await real_turn(*args, **kwargs)
+        if not replied.is_set():
+            replied.set()
+            while not release.is_set():
+                await asyncio.sleep(0.005)
+        return result
+
+    monkeypatch.setattr(assistant, "run_turn", hold_final_reply)
+    transport = QueuedTransport(responses=[_text_reply("第一条回复"), _text_reply("第二条回复")])
+    env = _env(tmp_path, transport)
+    sid = env.call("send", {"message": "介绍校对流程"})["session_id"]
+    assert replied.wait(timeout=5)
+    env.call("send", {"session_id": sid, "message": "再简短一点"})
+    release.set()
+    state = env.wait(sid)
+    assert [e["text"] for e in state["events"] if e["kind"] == "assistant"] == ["第一条回复", "第二条回复"]
+    assert transport.captured[-1]["payload"]["messages"][-1]["content"] == "再简短一点"
 
 
 def test_model_errors_and_unreadable_sources_are_reported(tmp_path: Path) -> None:

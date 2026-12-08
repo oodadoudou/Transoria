@@ -232,7 +232,7 @@ export function AssistantPage() {
   const modelId = app?.active_assistant_model_id ?? null;
   const model = modelId ? profiles.profiles.find((item) => item.id === modelId) : undefined;
   const send = async (text: string) => {
-    if (!text.trim() || session.running || !model) return false;
+    if (!text.trim() || session.stopping || session.activity?.kind === "compact" || !model) return false;
     const limit = Number(taskBudget);
     if (!Number.isSafeInteger(limit) || limit < 0) return false;
     const sent = await session.send(text.trim(), limit, wholeBook);
@@ -540,10 +540,17 @@ export function AssistantPage() {
             budget={taskBudget}
             onBudget={setTaskBudget}
             onDraft={setDraft}
-            onSubmit={() => void send(draft).then((sent) => sent && setDraft(""))}
+            onSubmit={() => {
+              if (!draft.trim()) return;
+              const owner = sessionRef.current;
+              setDraft("");
+              void send(draft).then((sent) => {
+                if (!sent && sessionRef.current === owner) setDraft((current) => current ? draft + "\n" + current : draft);
+              });
+            }}
             onStop={() => void session.stop()}
             running={session.running}
-            canSend={!!model && Number.isSafeInteger(Number(taskBudget)) && Number(taskBudget) >= 0}
+            canSend={!!model && !session.stopping && session.activity?.kind !== "compact" && Number.isSafeInteger(Number(taskBudget)) && Number(taskBudget) >= 0}
             modelName={model?.display_name ?? null}
             onPickModel={() => setPicker(true)}
             instructionsEdited={!!settings?.instructions}

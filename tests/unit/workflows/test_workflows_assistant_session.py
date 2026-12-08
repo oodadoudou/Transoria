@@ -122,6 +122,34 @@ def test_batch_review_runs_groups_reports_progress_and_saves(monkeypatch) -> Non
     assert "failed requests: 1; first: 1/0:2: boom" in result
 
 
+def test_steering_in_batch_preserves_completed_groups_and_updates_remaining_brief(monkeypatch):
+    monkeypatch.setattr(agent_session, "REVIEW_GROUP", 1)
+    workspace = _index(3)
+    job = build_job(workspace, goal="校对全书")
+    updates = ()
+    requests = []
+    saved = []
+    batch = _batch_call(start_id="1/0:0", end_id="1/0:2")
+
+    async def review(positions, brief, on_usage):
+        nonlocal updates
+        pos = positions[0]
+        requests.append((pos, brief))
+        if len(requests) == 2:
+            updates = ((9, "只查性别"),)
+        sid = workspace.segments[pos].segment_id
+        suggestion = ReviewSuggestion(sid, "前", "后", "gender", str(len(requests)))
+        return ReviewBatchOutcome((sid,), (suggestion,), (), TokenUsage())
+
+    context = TurnContext(ScriptedClient(batch, batch, ChatResponse(content="完成", usage=TokenUsage())),
+                          MODEL, workspace, lambda *_: None, lambda rows: saved.extend(rows) or [],
+                          lambda: False, Reviewer(review, 1), steering=lambda: updates)
+    asyncio.run(run_job(job, context, persist_job=lambda _: None))
+    assert [(pos, "只查性别" in brief) for pos, brief in requests] == [(0, False), (1, False), (1, True), (2, True)]
+    assert [s.reason for s in saved] == ["1", "3", "4"]
+    assert job.coverage.summary()["reviewed_total"] == 3
+
+
 def test_restart_in_parallel_batch_only_reviews_unfinished_segments(monkeypatch) -> None:
     monkeypatch.setattr(agent_session, "REVIEW_GROUP", 2)
     workspace = _index(5)

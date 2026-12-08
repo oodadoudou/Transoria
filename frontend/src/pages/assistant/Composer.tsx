@@ -78,7 +78,7 @@ export function Composer({
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      onSubmit();
+      if (canSend && draft.trim()) onSubmit();
     }
   };
 
@@ -197,7 +197,8 @@ export function Composer({
             <button type="button" className={styles.sendButton} aria-label={m.stop} title={m.stop} onClick={onStop}>
               <StopIcon size={14} />
             </button>
-          ) : (
+          ) : null}
+          {!running || trimmed ? (
             <button
               type="button"
               className={styles.sendButton}
@@ -208,7 +209,7 @@ export function Composer({
             >
               <SendIcon size={15} />
             </button>
-          )}
+          ) : null}
         </div>
       </div>
     </>

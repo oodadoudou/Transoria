@@ -1787,6 +1787,7 @@ export const en: Messages = {
     checkPassages: "Check the requested passages",
     summarizeFindings: "Summarize findings",
     awaitingModel: "Waiting for model reply",
+    steeringPending: "Pending follow-ups: {n}",
     stoppingTurn: "Stopping…",
     jobRunning: "Running",
     jobPaused: "Paused",

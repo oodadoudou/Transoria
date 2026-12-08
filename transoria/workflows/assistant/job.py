@@ -781,6 +781,8 @@ async def run_job(
             should_stop=context.should_stop,
             reviewer=context.reviewer,
             gender_only=context.gender_only,
+            steering=context.steering,
+            steering_seen=context.steering_seen,
             instructions=context.instructions,
             identity=context.identity,
             context_window=context.context_window,
