@@ -16,6 +16,8 @@ from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     TurnContext,
     TurnResult,
+    message_from_dict,
+    message_to_dict,
     run_turn,
 )
 from transoria.workflows.assistant.tools import OpProposal
@@ -274,6 +276,8 @@ class JobState:
     budget_tokens: int = 0
     tokens_used: int = 0
     metrics: dict[str, int] = field(default_factory=dict)
+    # Only the unfinished single-model tool exchange. Never included in poll snapshots.
+    pending_turn: dict[str, object] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
@@ -298,6 +302,8 @@ class JobState:
     def invalidate_book(self, book_id: str, new_hash: str, workspace: Workspace) -> None:
         """Resets only the affected book's units and coverage when its file version changes."""
 
+        if any(u.id == self.pending_turn.get("unit_id") and u.book_id == book_id for u in self.units):
+            self.pending_turn.clear()
         self.coverage.clear_book(book_id)
         if new_hash:
             self.pinned_hashes[book_id] = new_hash
@@ -366,6 +372,7 @@ class JobState:
             "recovery_hint": self.recovery_hint,
             "rounds": self.rounds,
             "max_steps_per_round": self.max_steps_per_round,
+            "pending_turn": self.pending_turn,
             "pinned_hashes": dict(self.pinned_hashes),
             "changed_sources": list(self.changed_sources),
             "units": [unit.to_dict() for unit in self.units],
@@ -396,6 +403,7 @@ class JobState:
             budget_tokens=int(data.get("budget_tokens") or 0),
             tokens_used=int(data.get("tokens_used") or 0),
             metrics=dict(data.get("metrics") or {}),
+            pending_turn=dict(data["pending_turn"]) if isinstance(data.get("pending_turn"), Mapping) else {},
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
         )
@@ -606,16 +614,10 @@ def _unit_prompt(
     remaining_count = sum(int(item.get("count") or 0) for item in remaining_ranges)
     remaining_text = _format_ranges(remaining_ranges) or f"{unit.start_id}..{unit.end_id}（{unit.segment_count}段）"
     lines = [
-        f"[整书任务检查点 · 第 {job.rounds + 1} 轮 | 单元 {unit.id}（已完成 {counts['done']}/{counts['total']}）]",
         f"用户要求：{job.goal}",
         f"本次专项：{job.focus}",
         f"当前修改目标：{unit.target_label}（book ID {unit.book_id}）。",
-        f"待审剩余区间（共 {remaining_count} 段）：{remaining_text}",
     ]
-    if remaining_ranges:
-        first = remaining_ranges[0]
-        args = {key: first[key] for key in ("start_id", "end_id")}
-        lines.append(f"首个待审区间的工具参数：{json.dumps(args, ensure_ascii=False)}。直接用于 read 或 batch_review。")
     if pair_line:
         lines.append(pair_line)
     scoped_decisions = _applicable_term_decisions(term_decisions, unit.work)
@@ -625,6 +627,14 @@ def _unit_prompt(
             for d in scoped_decisions[:30]
         )
         lines.append(f"已确认适用术语决议：{terms}")
+    lines.extend([
+        f"[整书任务检查点 · 第 {job.rounds + 1} 轮 | 单元 {unit.id}（已完成 {counts['done']}/{counts['total']}）]",
+        f"待审剩余区间（共 {remaining_count} 段）：{remaining_text}",
+    ])
+    if remaining_ranges:
+        first = remaining_ranges[0]
+        args = {key: first[key] for key in ("start_id", "end_id")}
+        lines.append(f"首个待审区间的工具参数：{json.dumps(args, ensure_ascii=False)}。直接用于 read 或 batch_review。")
     if relay_note:
         lines.append(relay_note)
     lines.append(
@@ -697,14 +707,6 @@ async def run_job(
         if unit is None:
             break
 
-        if _check_budget(job, get_tokens_used):
-            job.status = "paused"
-            job.pause_reason = "budget_exceeded"
-            job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可从未完成区间继续。"
-            job.updated_at = _now()
-            persist_job(job)
-            return job
-
         unit_ids = _unit_segment_ids(unit, context.workspace)
         if not unit_ids:
             unit.status = "failed"
@@ -731,11 +733,19 @@ async def run_job(
         )
 
         unit_id_set = set(unit_ids)
+        pending_ids = set(_uncovered_ids(job, unit, unit_ids))
 
         def on_coverage(kind: str, ids: Sequence[str], check: str) -> None:
             if kind == "review":
-                ids = [sid for sid in ids if sid in unit_id_set]
+                ids = [sid for sid in ids if sid in pending_ids]
+                if not ids:
+                    return
+                pending_ids.difference_update(ids)
+                job.pending_turn.clear()
             job.coverage.record(kind, ids, check)
+            if kind == "review":
+                job.updated_at = _now()
+                persist_job(job)
             if context.on_coverage is not None:
                 context.on_coverage(kind, ids, check)
 
@@ -777,6 +787,7 @@ async def run_job(
             on_coverage=on_coverage,
             check_name=unit.check,
             review_scope=unit_id_set,
+            pending_review_ids=pending_ids,
             review_brief="\n".join([job.goal, unit.check, *[
                 f"{item.get('src', '')} → {item.get('dst', '')} {item.get('note', '')}"
                 for item in _applicable_term_decisions(term_decisions, unit.work)
@@ -788,6 +799,31 @@ async def run_job(
         previous_round: list[ChatMessage] = []
         delivered: set[str] = set()
         fragments: dict[str, int] = {}
+        profile = [context.model.id, context.model.model_id, context.model.provider_format.value]
+
+        def checkpoint_tools(messages: Sequence[ChatMessage]) -> None:
+            job.pending_turn = {
+                "unit_id": unit.id, "profile": profile,
+                "messages": [message_to_dict(message) for message in messages],
+                "delivered": sorted(delivered), "fragments": dict(fragments),
+            }
+            persist_job(job)
+
+        def restore_tools() -> bool:
+            saved = job.pending_turn
+            if (context.reviewer is not None or saved.get("unit_id") != unit.id
+                    or saved.get("profile") != profile or not saved.get("messages")):
+                return False
+            previous_round[:] = [message_from_dict(msg) for msg in saved["messages"]]
+            delivered.clear()
+            delivered.update(saved["delivered"])
+            fragments.clear()
+            fragments.update(saved["fragments"])
+            return True
+
+        resume_history = restore_tools()
+        if not resume_history:
+            job.pending_turn.clear()
         relay_note = ""
         unit_finished = False
         consecutive_no_progress = 0
@@ -802,6 +838,17 @@ async def run_job(
                 persist_job(job)
                 return job
 
+            missing_before = _uncovered_ids(job, unit, unit_ids)
+            if not missing_before:
+                job.pending_turn.clear()
+                unit.uncovered_ranges = []
+                unit.status = "uncertain" if (unit.uncertainties > 0 and unit.proposals == 0) else "done"
+                job.updated_at = _now()
+                persist_job(job)
+                context.emit("plan", {"steps": job.plan_steps()})
+                unit_finished = True
+                break
+
             if _check_budget(job, get_tokens_used):
                 unit.status = "pending"
                 job.status = "paused"
@@ -810,16 +857,6 @@ async def run_job(
                 job.updated_at = _now()
                 persist_job(job)
                 return job
-
-            missing_before = _uncovered_ids(job, unit, unit_ids)
-            if not missing_before:
-                unit.uncovered_ranges = []
-                unit.status = "uncertain" if (unit.uncertainties > 0 and unit.proposals == 0) else "done"
-                job.updated_at = _now()
-                persist_job(job)
-                context.emit("plan", {"steps": job.plan_steps()})
-                unit_finished = True
-                break
 
             remaining_ranges = _contiguous_ranges(missing_before, context.workspace)
             reviewed_before = len(unit_ids) - len(missing_before)
@@ -843,6 +880,8 @@ async def run_job(
                 result: TurnResult = await run_turn(
                     unit_context,
                     history=previous_round,
+                    resume_history=resume_history,
+                    checkpoint_tools=checkpoint_tools if context.reviewer is None else None,
                     delivered=delivered,
                     fragments=fragments,
                     user_text=prompt,
@@ -863,6 +902,7 @@ async def run_job(
                     previous_round = []
                     delivered.clear()
                     fragments.clear()
+                    resume_history = restore_tools()
                     job.metrics["retries"] = job.metrics.get("retries", 0) + 1
                     unit.attempts += 1
                     job.updated_at = _now()
@@ -878,6 +918,9 @@ async def run_job(
                 unit_finished = True
                 continue
 
+            resume_history = False
+            if not (result.hit_step_limit or result.budget_exceeded or result.stopped):
+                job.pending_turn.clear()
             if result.hit_step_limit and context.reviewer is None:
                 previous_round = round_messages
             else:

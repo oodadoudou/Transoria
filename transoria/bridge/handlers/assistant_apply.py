@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 import uuid
 import zipfile
@@ -76,6 +78,13 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
                 metadata = service.cache.load_record(task_id).metadata
                 raw_glossary = metadata.get("glossary")
                 scoped[source_id] = [item for item in raw_glossary or [] if isinstance(item, Mapping) and rule_flag(item.get("enabled", True))]
+                items = [dict(item) for item in snapshot["items"] if isinstance(item, Mapping)]
+                # Task sources have no EPUB on disk. Pin the text used by review just as we pin a file edition.
+                digest = hashlib.sha256()
+                for item in items:
+                    row = [item.get(field, "") for field in ("segment_id", "src", "dst")]
+                    digest.update(json.dumps(row, ensure_ascii=False).encode("utf-8"))
+                    digest.update(b"\n")
                 info = BookInfo(
                     id=source_id,
                     label=label,
@@ -87,8 +96,9 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
                     volume=volume,
                     pair_with=pair_with,
                     bilingual=True,
+                    content_hash=digest.hexdigest(),
                 )
-                books.append((info, [dict(item) for item in snapshot["items"] if isinstance(item, Mapping)]))
+                books.append((info, items))
             elif kind in {"epub", "txt"} and path is not None:
                 book = load_book(path)
                 actual_hash = file_sha256(path)

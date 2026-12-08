@@ -207,7 +207,7 @@ export function Chat({
                   ? m.loading
                   : doing.what === "compacting"
                     ? m.compacting
-                    : m.thinking}
+                    : m.awaitingModel}
           </span>
           {doing.total ? (
             <span className={styles.progress}>

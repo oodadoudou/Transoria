@@ -107,6 +107,7 @@ class TurnContext:
     check_name: str = "proofread"
     review_brief: str = ""
     review_scope: set[str] | None = None
+    pending_review_ids: set[str] | None = None
     emit_step_limit: bool = True
     budget_exhausted: Callable[[], bool] = lambda: False
     max_duplicate_calls: int = 3
@@ -124,6 +125,8 @@ async def run_turn(
     max_steps: int = MAX_STEPS_PER_TURN,
     delivered: set[str] | None = None,
     fragments: dict[str, int] | None = None,
+    resume_history: bool = False,
+    checkpoint_tools: Callable[[Sequence[ChatMessage]], None] | None = None,
 ) -> TurnResult:
     """``record`` receives each new message once the conversation is valid with it; ``rewrite`` replaces the history after compaction."""
 
@@ -133,7 +136,8 @@ async def run_turn(
         messages.append(message)
         record(message)
 
-    add(ChatMessage(role="user", content=user_text))
+    if not resume_history:
+        add(ChatMessage(role="user", content=user_text))
     system_prompt = build_system_prompt(
         books=len(context.workspace.books), tables=len(context.workspace.tables),
         instructions=context.instructions,
@@ -227,6 +231,8 @@ async def run_turn(
         add(response.assistant_message())
         for result in results:
             add(result)
+        if checkpoint_tools is not None:
+            checkpoint_tools(messages)
         if step_progress > 0:
             total_progress += step_progress
             no_progress_streak = 0
@@ -479,7 +485,8 @@ async def _run_calls(
         if outcome.ok and call.name == "search" and context.review_scope is None:
             new_hits = any(sid not in seen_search_hits for sid in outcome.sample_ids)
             seen_search_hits.update(outcome.sample_ids)
-        if outcome.ok and (outcome.proposals or new_doubts or new_reads or new_hits or fragment_advanced or new_scans or call.name == "batch_review"):
+        batch_advanced = call.name == "batch_review" and outcome.summary != "already reviewed"
+        if outcome.ok and (outcome.proposals or new_doubts or new_reads or new_hits or fragment_advanced or new_scans or batch_advanced):
             progress += 1
         context.emit(
             "tool",
@@ -572,6 +579,11 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
             positions = [pos for pos in positions if workspace.segments[pos].segment_id in context.review_scope]
             if not positions:
                 raise ValueError("requested segments are outside the current unit")
+        if context.pending_review_ids is not None:
+            positions = [pos for pos in positions if workspace.segments[pos].segment_id in context.pending_review_ids]
+            if not positions:
+                return ToolOutcome(text="All requested segments are already reviewed for this check.",
+                                   summary="already reviewed")
     except ValueError as exc:
         return ToolOutcome(text=f"Error: {exc}", summary=str(exc), ok=False)
     groups = [
@@ -587,8 +599,6 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     rejections: list[ReviewRejection] = []
     repeated: list[Proposal] = []
     emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": 0, "total": len(positions)})
-
-    reviewed_ids: list[str] = []
 
     def record_usage(usage: TokenUsage) -> None:
         emit("usage", TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict())
@@ -615,17 +625,17 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
                         for q in result.questions if not generic_uncertainty_reason(q.reason)
                     ))
                 reviewed += len(result.reviewed)
-                reviewed_ids.extend(result.reviewed)
                 skipped = context.save(result.suggestions) if result.suggestions else ()
                 repeated.extend(skipped)
                 suggestions.extend(item for item in result.suggestions if item not in skipped)
                 rejections.extend(result.rejections)
+                # Record only after the findings are saved, before a sibling group can be cancelled.
+                if result.reviewed and context.on_coverage is not None:
+                    context.on_coverage("review", result.reviewed, context.check_name)
             done += len(group)
             emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": done, "total": len(positions)})
 
     await asyncio.gather(*(run(group) for group in groups))
-    if context.on_coverage is not None and reviewed_ids:
-        context.on_coverage("review", reviewed_ids, context.check_name)
     if errors and context.review_scope is not None:
         raise errors[0]
     by_issue = Counter(suggestion.issue for suggestion in suggestions)

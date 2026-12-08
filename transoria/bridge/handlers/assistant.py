@@ -614,6 +614,23 @@ def build_assistant_handlers(
             identity = session.identity
             session.context_window = window
             before = session.usage
+        # A repeated whole-book request or an explicit continuation uses the original
+        # checkpoint and budget. A plain "continue" belongs to the most recent turn.
+        if explicit_mode != "chat":
+            with session.store_lock:
+                saved = store.read_job(session)
+            if saved and saved.status == "paused":
+                request = text.strip().rstrip("。.!！").casefold()
+                with session.lock:
+                    last_outcome = next((e["kind"] for e in reversed(session.events[:-1])
+                                         if e["kind"] in {"job_checkpoint", "user", "turn_report", "assistant"}), "")
+                if (text.strip() == saved.goal.strip() or request in {"继续全书校对", "继续整书任务", "断点续查",
+                        "从断点继续", "resume whole-book review"} or
+                        (last_outcome == "job_checkpoint" and request in {"继续", "续查", "resume", "continue"})):
+                    with session.lock:
+                        session.activity = {"kind": "job", "job_id": saved.id}
+                    _run_job_worker(session, saved, backoff_base=backoff_base)
+                    return
         emit(session, "doing", {"what": "loading"})
         workspace, errors = load_workspace(service, sources, tasks)
         if errors:

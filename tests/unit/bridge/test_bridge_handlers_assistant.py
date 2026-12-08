@@ -643,6 +643,43 @@ def test_paused_job_controls_cannot_interrupt_a_later_chat_turn(tmp_path: Path) 
     assert env.wait(sid)["activity"] is None
 
 
+def test_continue_reuses_the_paid_read_and_the_same_request_prefix(tmp_path: Path) -> None:
+    class InterruptAfterRead:
+        def __init__(self) -> None:
+            self.payloads = []
+
+        async def execute(self, url, headers, payload, timeout):
+            self.payloads.append(payload)
+            if len(self.payloads) == 1:
+                return _tool_reply(("read", {"start_id": "1/0:0", "end_id": "1/0:1"}))
+            if len(self.payloads) == 2:
+                await asyncio.sleep(30)
+                raise AssertionError("pause must cancel the in-flight model request")
+            return _text_reply("已检查。\nREVIEWED")
+
+    transport = InterruptAfterRead()
+    env = _env(tmp_path, transport)
+    env.settings.save_partial("app", {"active_translation_review_model_id": ""})
+    book = tmp_path / "edition.txt"
+    book.write_text("他走进大厅。\n她拿起了书。", encoding="utf-8")
+    sid = env.call("send", {"message": "校对全书", "sources": [{"kind": "txt", "path": str(book)}]})["session_id"]
+    deadline = time.monotonic() + 5
+    while len(transport.payloads) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(transport.payloads) == 2
+    env.call("job_action", {"session_id": sid, "action": "pause"})
+    paused = env.wait(sid)["job"]
+    assert paused["coverage"]["read_total"] == 2 and paused["coverage"]["reviewed_total"] == 0
+    assert "pending_turn" not in paused
+    env.call("send", {"session_id": sid, "message": "继续"})
+    finished = env.wait(sid)["job"]
+    assert finished["id"] == paused["id"] and finished["status"] == "completed"
+    assert finished["coverage"]["reviewed_total"] == 2
+    assert len(transport.payloads) == 3 and transport.payloads[1] == transport.payloads[2]
+    disk = json.loads((env.root / "cache" / "assistant" / sid / "job.json").read_text())
+    assert not disk["pending_turn"]
+
+
 def test_overlapping_session_saves_survive_reopen(tmp_path: Path) -> None:
     from concurrent.futures import ThreadPoolExecutor
     from transoria.bridge.handlers.assistant_store import SessionStore

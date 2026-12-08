@@ -1191,6 +1191,7 @@ export interface Messages {
     turnPlan: string;
     checkPassages: string;
     summarizeFindings: string;
+    awaitingModel: string;
     stoppingTurn: string;
     jobRunning: string;
     jobPaused: string;

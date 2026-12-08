@@ -1739,6 +1739,7 @@ export const zh: Messages = {
     turnPlan: "本轮计划",
     checkPassages: "按要求核查文本",
     summarizeFindings: "汇总检查结果",
+    awaitingModel: "等待模型回复",
     stoppingTurn: "正在停止",
     jobRunning: "任务进行中",
     jobPaused: "任务已暂停",

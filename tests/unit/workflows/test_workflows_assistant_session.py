@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Sequence
 
 from transoria.domain import Language
@@ -10,6 +11,7 @@ from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.llm.usage import TokenUsage
 from transoria.workflows.assistant import session as agent_session
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
+from transoria.workflows.assistant.job import JobState, build_job, run_job
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_system_prompt
 from transoria.workflows.assistant.session import Reviewer, TurnContext, compact_tool_results, run_turn
 from transoria.workflows.assistant.workspace import BookInfo, Workspace
@@ -116,6 +118,57 @@ def test_batch_review_runs_groups_reports_progress_and_saves(monkeypatch) -> Non
     assert "reviewed 2/5 segments (1/0:0 to 1/0:4)" in result
     assert "suggestions shown to the user: 2 (typo 2)" in result
     assert "failed requests: 1; first: 1/0:2: boom" in result
+
+
+def test_restart_in_parallel_batch_only_reviews_unfinished_segments(monkeypatch) -> None:
+    monkeypatch.setattr(agent_session, "REVIEW_GROUP", 2)
+    workspace = _index(5)
+    job = build_job(workspace, goal="校对全书")
+    payload = ""
+    saved = []
+    remaining = []
+    batch = _batch_call(start_id="1/0:0", end_id="1/0:4")
+
+    def persist(state):
+        nonlocal payload
+        payload = json.dumps(state.to_dict())
+
+    async def interrupt():
+        blocked = asyncio.Event()
+
+        async def review(positions, brief, on_usage):
+            if positions[0] != 0:
+                blocked.set()
+                await asyncio.Event().wait()
+            ids = tuple(workspace.segments[pos].segment_id for pos in positions)
+            return ReviewBatchOutcome(ids, (ReviewSuggestion(ids[0], "旧", "新", "typo", "错字"),), (), TokenUsage())
+
+        context = TurnContext(ScriptedClient(batch), MODEL, workspace, lambda *_: None,
+                              lambda rows: saved.extend(rows) or [], lambda: False, Reviewer(review, 2))
+        task = asyncio.create_task(run_job(job, context, persist_job=persist))
+        await asyncio.wait_for(blocked.wait(), timeout=2)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(interrupt())
+    restarted = JobState.from_dict(json.loads(payload))
+    assert restarted.recover_after_restart()
+    assert restarted.coverage.reviewed_for(job.focus, "1") == {"1/0:0", "1/0:1"}
+    assert len(saved) == restarted.units[0].proposals == 1
+
+    async def review_rest(positions, brief, on_usage):
+        remaining.extend(positions)
+        return ReviewBatchOutcome(tuple(workspace.segments[p].segment_id for p in positions), (), (), TokenUsage())
+
+    # Even if the main model asks for the entire old range twice, paid review only sees the holes.
+    resumed = TurnContext(ScriptedClient(batch, batch, ChatResponse(content="OK", usage=TokenUsage())), MODEL,
+                          workspace, lambda *_: None, lambda _: [], lambda: False, Reviewer(review_rest))
+    asyncio.run(run_job(restarted, resumed, persist_job=persist))
+    assert remaining == [2, 3, 4]
+    assert restarted.status == "completed" and restarted.coverage.summary()["reviewed_total"] == 5
 
 
 def test_batch_review_without_review_model_is_an_error() -> None:
