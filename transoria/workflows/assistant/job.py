@@ -802,6 +802,8 @@ async def run_job(
         profile = [context.model.id, context.model.model_id, context.model.provider_format.value]
 
         def checkpoint_tools(messages: Sequence[ChatMessage]) -> None:
+            if not pending_ids:
+                return
             job.pending_turn = {
                 "unit_id": unit.id, "profile": profile,
                 "messages": [message_to_dict(message) for message in messages],
@@ -811,7 +813,7 @@ async def run_job(
 
         def restore_tools() -> bool:
             saved = job.pending_turn
-            if (context.reviewer is not None or saved.get("unit_id") != unit.id
+            if (saved.get("unit_id") != unit.id
                     or saved.get("profile") != profile or not saved.get("messages")):
                 return False
             previous_round[:] = [message_from_dict(msg) for msg in saved["messages"]]
@@ -874,14 +876,13 @@ async def run_job(
                 remaining_ranges,
                 relay_note=relay_note,
             )
-            if context.reviewer is None:
-                prompt += "\n阅读工具返回的正文并完成本专项判断后，在结果末尾独占一行写 REVIEWED。无法完成判断时只说明原因。"
+            prompt += "\n直接审校时，阅读工具返回的正文并完成本专项判断后，在结果末尾独占一行写 REVIEWED。无法完成判断时只说明原因。"
             try:
                 result: TurnResult = await run_turn(
                     unit_context,
                     history=previous_round,
                     resume_history=resume_history,
-                    checkpoint_tools=checkpoint_tools if context.reviewer is None else None,
+                    checkpoint_tools=checkpoint_tools,
                     delivered=delivered,
                     fragments=fragments,
                     user_text=prompt,
@@ -921,7 +922,7 @@ async def run_job(
             resume_history = False
             if not (result.hit_step_limit or result.budget_exceeded or result.stopped):
                 job.pending_turn.clear()
-            if result.hit_step_limit and context.reviewer is None:
+            if result.hit_step_limit and (delivered or fragments):
                 previous_round = round_messages
             else:
                 previous_round = []

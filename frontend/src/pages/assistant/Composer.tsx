@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { QuickPrompt } from "@/bridge";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { QuickPromptDialog } from "./Dialogs";
-import { EditIcon, NoteIcon, PlusIcon, SendIcon, StopIcon } from "@/components/Icon";
+import { ChevronDownIcon, EditIcon, NoteIcon, PlusIcon, SendIcon, StopIcon } from "@/components/Icon";
 import { useMessages } from "@/locales";
 import styles from "./AssistantPage.module.css";
 
@@ -19,8 +21,7 @@ interface ComposerProps {
   running: boolean;
   canSend: boolean;
   modelName: string | null;
-  reviewModelName: string | null;
-  onPickModel: (which: "assistant" | "review") => void;
+  onPickModel: () => void;
   instructionsEdited: boolean;
   onOpenInstructions: () => void;
   savedPrompts: QuickPrompt[];
@@ -39,7 +40,6 @@ export function Composer({
   running,
   canSend,
   modelName,
-  reviewModelName,
   onPickModel,
   instructionsEdited,
   onOpenInstructions,
@@ -51,6 +51,11 @@ export function Composer({
   const menuRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<number | "new" | null>(null);
   const [menu, setMenu] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEscapeKey(() => {
+    setMenu(false);
+    trigger.current?.focus();
+  }, menu);
 
   useEffect(() => {
     const node = inputRef.current;
@@ -153,47 +158,36 @@ export function Composer({
           >
             <NoteIcon size={15} />
           </button>
-          <div className={styles.menuAnchor} ref={menuRef}>
+          <div className={styles.modelAnchor} ref={menuRef}>
             <button
               type="button"
+              ref={trigger}
               className={styles.modelChip}
-              title={m.model}
+              title={modelName ?? m.model}
+              aria-label={m.model}
               aria-expanded={menu}
               onClick={() => setMenu((value) => !value)}
             >
               <span className={modelName ? undefined : styles.modelMissing}>{modelName ?? m.noModel}</span>
+              <ChevronDownIcon size={12} />
             </button>
             {menu ? (
-              <div className={styles.menu} role="menu">
-                {(
-                  [
-                    ["assistant", m.model, modelName],
-                    ["review", m.reviewModel, reviewModelName],
-                  ] as const
-                ).map(([which, label, name]) => (
-                  <button
-                    key={which}
-                    type="button"
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => {
-                      setMenu(false);
-                      onPickModel(which);
-                    }}
-                  >
-                    <span className={styles.menuLabel}>{label}</span>
-                    <span className={name ? styles.menuText : styles.modelMissing}>{name ?? m.noModel}</span>
-                  </button>
-                ))}
-                <label className={styles.menuItem}>
-                  {m.wholeBookJob}
-                  <input type="checkbox" checked={wholeBook} onChange={(event) => onWholeBook(event.target.checked)} />
-                </label>
-                <label className={styles.menuItem}>
-                  {m.jobBudget}
-                  <input aria-label={m.jobBudget} type="number" min="0" value={budget}
-                    onChange={(event) => onBudget(event.target.value)} />
-                </label>
+              <div className={styles.modelPanel} role="group" aria-label={m.model}>
+                <button type="button" className={styles.modelPick} onClick={() => {
+                  setMenu(false);
+                  onPickModel();
+                }}>
+                  <span>{m.model}</span>
+                  <span className={styles.modelValue} title={modelName ?? m.noModel}>{modelName ?? m.noModel}</span>
+                  <ChevronDownIcon size={12} />
+                </button>
+                <div className={styles.jobOptions}>
+                  <ToggleSwitch label={m.wholeBookJob} checked={wholeBook} onChange={onWholeBook} />
+                  <label className={styles.budgetField}>
+                    <span>{m.jobBudget}</span>
+                    <input type="number" min="0" step="1" value={budget} onChange={(event) => onBudget(event.target.value)} />
+                  </label>
+                </div>
               </div>
             ) : null}
           </div>

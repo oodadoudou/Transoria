@@ -176,7 +176,7 @@ def test_batch_review_without_review_model_is_an_error() -> None:
     events, _saved, _rewritten = _turn(_index(2), client, None)
 
     tool = next(data for kind, data in events if kind == "tool")
-    assert not tool["ok"] and "no review model" in client.requests[1].history[-1].content
+    assert not tool["ok"] and "batch review is unavailable" in client.requests[1].history[-1].content
 
 
 def test_compaction_stubs_oldest_results_and_keeps_recent(monkeypatch) -> None:

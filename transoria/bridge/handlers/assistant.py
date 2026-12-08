@@ -28,7 +28,7 @@ from transoria.bridge.handlers.model_profiles import detect_context_window, prox
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW, known_context_window
 from transoria.llm.tools import ChatMessage, ToolCall
-from transoria.prompts import PromptKind, PromptPreset
+from transoria.prompts import PromptKind
 from transoria.workflows.assistant.align import (
     VALID_ROLES,
     file_sha256,
@@ -268,21 +268,9 @@ def build_assistant_handlers(
         with session.lock:
             session.history = list(messages)
 
-    def models() -> tuple[ModelConfig, tuple[ModelConfig, PromptPreset] | None]:
+    def assistant_model() -> ModelConfig:
         settings = service.settings_store.load_all()
-        model = service._resolve_model_profile(settings.app.active_assistant_model_id, field="active_assistant_model_id")
-        try:
-            review = (
-                service._resolve_model_profile(
-                    settings.app.active_translation_review_model_id, field="active_translation_review_model_id"
-                ),
-                service._resolve_prompt_preset(
-                    settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
-                ),
-            )
-        except BridgeError:
-            review = None
-        return model, review
+        return service._resolve_model_profile(settings.app.active_assistant_model_id, field="active_assistant_model_id")
 
     def context_window(model: ModelConfig) -> int:
         if model.context_window > 0:
@@ -355,11 +343,11 @@ def build_assistant_handlers(
             emit(session, "uncertainties", {"count": added})
         return added
 
-    def reviewer(workspace: Workspace, review: tuple[ModelConfig, PromptPreset] | None, client) -> Reviewer | None:
-        if review is None or client is None:
-            return None
-        review_model, preset = review
+    def reviewer(workspace: Workspace, model: ModelConfig, client) -> Reviewer:
         settings = service.settings_store.load_all()
+        preset = service._resolve_prompt_preset(
+            settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
+        )
         fallback = (language(settings.translation.source_language), language(settings.translation.target_language))
         by_book: dict[str, list[ReviewItem]] = {}
         local_positions: dict[int, int] = {}
@@ -382,7 +370,7 @@ def build_assistant_handlers(
                 )
             return await review_positions(
                 client=client,
-                model=review_model,
+                model=model,
                 system_prompt=prompts[key],
                 review_brief=brief,
                 strict_reply=True,
@@ -395,7 +383,7 @@ def build_assistant_handlers(
                 log_label="assistant review",
             )
 
-        return Reviewer(review=review_group, concurrency=min(MAX_REVIEW_CONCURRENCY, effective_concurrency_limit(review_model)))
+        return Reviewer(review=review_group, concurrency=min(MAX_REVIEW_CONCURRENCY, effective_concurrency_limit(model)))
 
     def feedback(session: Session) -> str:
         """What the user rejected or undid since the model's last turn, told once."""
@@ -504,7 +492,7 @@ def build_assistant_handlers(
         )
 
     def _run_job_worker(session: Session, job: JobState, *, backoff_base: float = 1.5) -> None:
-        model, review = models()
+        model = assistant_model()
         settings = service.settings_store.load_all()
         window = context_window(model)
         with session.lock:
@@ -519,7 +507,6 @@ def build_assistant_handlers(
         with session.store_lock:
             _unc, decisions = store.read_uncertainties(session)
         client = service.llm_client_factory()
-        review_client = service.llm_client_factory() if review is not None else None
 
         def persist_job(state: JobState) -> None:
             with session.store_lock:
@@ -550,7 +537,7 @@ def build_assistant_handlers(
                         save=lambda proposals: save(session, workspace, proposals),
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
-                        reviewer=reviewer(workspace, review, review_client),
+                        reviewer=reviewer(workspace, model, client),
                         instructions=settings.assistant.instructions,
                         identity=identity,
                         context_window=window,
@@ -573,8 +560,6 @@ def build_assistant_handlers(
                 raise
             finally:
                 await client.aclose()
-                if review_client is not None:
-                    await review_client.aclose()
 
         try:
             run_async(session, main)
@@ -606,7 +591,7 @@ def build_assistant_handlers(
         budget_tokens: int = 0,
         backoff_base: float = 1.5,
     ) -> None:
-        model, review = models()
+        model = assistant_model()
         settings = service.settings_store.load_all()
         window = context_window(model)
         with session.lock:
@@ -672,7 +657,6 @@ def build_assistant_handlers(
         notes = feedback(session)
         user_text = "\n\n".join(part for part in (notes, f"[无法读取的来源]\n" + "\n".join(errors) if errors else "", text) if part)
         client = service.llm_client_factory()
-        review_client = service.llm_client_factory() if review is not None else None
 
         async def main() -> None:
             counts = {"calls": 0, "proposed": 0, "doubts": 0}
@@ -695,7 +679,7 @@ def build_assistant_handlers(
             context = TurnContext(
                 client=client, model=model, workspace=workspace, emit=turn_event, save=save_changes,
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
-                reviewer=reviewer(workspace, review, review_client), review_brief=text,
+                reviewer=reviewer(workspace, model, client), review_brief=text,
                 instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
                 budget_exhausted=lambda: bool(budget_tokens and session.usage.input_tokens - before.input_tokens
                                                + session.usage.output_tokens - before.output_tokens >= budget_tokens),
@@ -735,8 +719,6 @@ def build_assistant_handlers(
                 raise
             finally:
                 await client.aclose()
-                if review_client is not None:
-                    await review_client.aclose()
 
         try:
             run_async(session, main)
@@ -755,7 +737,7 @@ def build_assistant_handlers(
         text = expect_string(payload, "message").strip()
         if not text or len(text) > MAX_MESSAGE_CHARS:
             raise BridgeError.invalid_argument(f"message must be 1 to {MAX_MESSAGE_CHARS} characters.", field="message")
-        models()
+        assistant_model()
         identity = _identity(payload)
         explicit_mode = str(payload.get("mode") or "")
         raw_steps = payload.get("max_steps_per_round")
@@ -1142,7 +1124,7 @@ def build_assistant_handlers(
             with session.store_lock:
                 job = store.read_job(session)
             assert job is not None
-            models()
+            assistant_model()
             start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base), job_id=job.id)
             return {"job": job.snapshot(workspace)}
         if action == "confirm_targets":
@@ -1205,7 +1187,7 @@ def build_assistant_handlers(
                         unit.relays = 0
                         unit.error = ""
                 store.write_job(session, job)
-        models()
+        assistant_model()
         start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base), job_id=job.id)
         return {"job": job.snapshot()}
 
@@ -1368,7 +1350,7 @@ def build_assistant_handlers(
 
     def compact(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
-        model, _review = models()
+        model = assistant_model()
 
         def work() -> None:
             client = service.llm_client_factory()

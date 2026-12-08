@@ -30,6 +30,7 @@ export function ToggleSwitch({
           <button
             type="button"
             role="switch"
+            aria-label={label}
             aria-checked={checked}
             className={`${styles.switch} ${checked ? styles.on : ''}`.trim()}
             onClick={() => onChange(!checked)}

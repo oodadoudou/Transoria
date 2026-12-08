@@ -182,7 +182,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="batch_review",
         description=(
-            "Have the review model check a range of segments in the background, with neighbouring context, "
+            "Check a range of segments in the background, with neighbouring context, "
             f"at most {MAX_BATCH_REVIEW} segments per call. Give start_id and end_id (inclusive, book order) "
             "or segment_ids; only_flagged keeps only flagged segments. Books without the original text get a "
             "check of the translation alone. Passing edits are shown to the user; the result summarises them."

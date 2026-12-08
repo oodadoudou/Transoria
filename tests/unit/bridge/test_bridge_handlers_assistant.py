@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Mapping
 
@@ -250,18 +250,26 @@ def test_model_errors_and_unreadable_sources_are_reported(tmp_path: Path) -> Non
     assert transport.captured[0]["payload"]["messages"][-1]["content"].startswith("[无法读取的来源]\ngone.epub:")
 
 
-def test_batch_review_uses_the_review_model(tmp_path: Path) -> None:
+def test_batch_review_uses_the_assistant_profile_even_with_a_different_translation_review_selection(tmp_path: Path) -> None:
     review_line = json.dumps({"id": "1/0:1", "old": "他", "new": "她", "issue": "gender", "reason": "敏智是女性"}, ensure_ascii=False)
     transport = QueuedTransport(
         responses=[_tool_reply(("batch_review", {"start_id": "1/0:0", "end_id": "1/0:1"})), _text_reply(review_line), _text_reply("查完了。")]
     )
     env = _env(tmp_path, transport)
 
+    profiles = ModelProfileStore.from_cache_root(tmp_path / "cache")
+    assistant = profiles.get("agent")
+    assert assistant is not None
+    profiles.create(replace(assistant, id="translator", model_id="translation-only"))
+    profiles.set_api_keys("translator", ("test-key",))
+    env.settings.save_partial("app", {"active_translation_review_model_id": "translator"})
     session_id = env.send("全书检查", sources=[TASK_SOURCE])
     state = env.call("poll", {"session_id": session_id})
 
     tool = next(event for event in state["events"] if event["kind"] == "tool")
     assert (tool["tool"], tool["summary"], tool["proposed"]) == ("batch_review", "1/2", 1)
+    assert {call["payload"]["model"] for call in transport.captured} == {"m"}
+    assert env.settings.load_all().app.active_translation_review_model_id == "translator"
     review_request = transport.captured[1]["payload"]
     assert "tools" not in review_request and "1/0:1" in review_request["messages"][-1]["content"]
     assert [item["segment_id"] for item in env.proposals(session_id)] == ["1/0:1"]

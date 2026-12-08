@@ -83,7 +83,7 @@ export function AssistantPage() {
   const [resumeBudget, setResumeBudget] = useState("");
   const [draft, setDraft] = useState("");
   const [dialog, setDialog] = useState<Dialog>(null);
-  const [picker, setPicker] = useState<"assistant" | "review" | null>(null);
+  const [picker, setPicker] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [version, setVersion] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -231,9 +231,6 @@ export function AssistantPage() {
 
   const modelId = app?.active_assistant_model_id ?? null;
   const model = modelId ? profiles.profiles.find((item) => item.id === modelId) : undefined;
-  const reviewId = app?.active_translation_review_model_id ?? null;
-  const reviewModel = reviewId ? profiles.profiles.find((item) => item.id === reviewId) : undefined;
-
   const send = async (text: string) => {
     if (!text.trim() || session.running || !model) return false;
     const limit = Number(taskBudget);
@@ -547,8 +544,7 @@ export function AssistantPage() {
             running={session.running}
             canSend={!!model && Number.isSafeInteger(Number(taskBudget)) && Number(taskBudget) >= 0}
             modelName={model?.display_name ?? null}
-            reviewModelName={reviewModel?.display_name ?? null}
-            onPickModel={setPicker}
+            onPickModel={() => setPicker(true)}
             instructionsEdited={!!settings?.instructions}
             onOpenInstructions={() => setDialog("instructions")}
             savedPrompts={savedPrompts}
@@ -616,16 +612,16 @@ export function AssistantPage() {
       {pending ? <BackupDialog onChoose={(value) => void chooseBackup(value)} onClose={() => setPending(null)} /> : null}
       {picker ? (
         <QuickSwitchModal
-          title={picker === "assistant" ? m.model : m.reviewModel}
+          title={m.model}
           items={profiles.profiles
             .filter((profile) => profile.api_key_status !== "missing")
             .map((profile) => ({ id: profile.id, name: profile.display_name, description: profile.model_id }))}
-          activeId={picker === "assistant" ? modelId : reviewId}
+          activeId={modelId}
           emptyMessage={messages.quickSwitch.emptyModel}
           onSelect={async (id) => {
-            await useModelProfilesStore.getState().selectActive(picker === "assistant" ? "assistant" : "translation_review", id);
+            await useModelProfilesStore.getState().selectActive("assistant", id);
           }}
-          onClose={() => setPicker(null)}
+          onClose={() => setPicker(false)}
           onManage={() => navigate({ module: "model", page: "general" })}
         />
       ) : null}

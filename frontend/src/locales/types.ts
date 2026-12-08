@@ -1083,7 +1083,6 @@ export interface Messages {
     selectAll: string;
     selected: string;
     model: string;
-    reviewModel: string;
     noModel: string;
     message: string;
     send: string;

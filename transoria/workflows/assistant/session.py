@@ -84,7 +84,7 @@ class TurnResult:
 
 @dataclass(frozen=True)
 class Reviewer:
-    """Runs the review model over a few workspace positions; the handler binds model, prompt and client."""
+    """Runs a batch of workspace positions through the assistant model with the review prompt."""
 
     review: Callable[[Sequence[int], str, Callable[[TokenUsage], None]], Awaitable[ReviewBatchOutcome]]
     concurrency: int = 4
@@ -214,7 +214,7 @@ async def run_turn(
         reasoning, text = split_reasoning(response.reasoning, response.content)
         if reasoning:
             context.emit("thinking", {"text": reasoning[:MAX_REASONING_CHARS]})
-        confirmed = bool(context.on_coverage and context.reviewer is None and text.splitlines()[-1:] == ["REVIEWED"])
+        confirmed = bool(context.on_coverage and text.splitlines()[-1:] == ["REVIEWED"])
         if confirmed:
             text = text.removesuffix("REVIEWED").rstrip()
         if text:
@@ -567,8 +567,8 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     reviewer, workspace, emit = context.reviewer, context.workspace, context.emit
     if reviewer is None:
         return ToolOutcome(
-            text="Error: no review model is selected. Use read to inspect and assess the requested range yourself.",
-            summary="no review model",
+            text="Error: batch review is unavailable. Use read to inspect and assess the requested range yourself.",
+            summary="batch review unavailable",
             ok=False,
         )
     if call.invalid_arguments:

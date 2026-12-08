@@ -745,6 +745,7 @@
 }
 
 .composerBar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -770,8 +771,16 @@
   color: var(--ink);
 }
 
+.modelAnchor {
+  min-width: 0;
+  max-width: calc(100% - 76px);
+}
+
 .modelChip {
-  max-width: 220px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(220px, 100%);
   height: 30px;
   margin-left: 2px;
   padding: 0 8px;
@@ -785,6 +794,77 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.modelChip > span, .modelValue {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelChip svg, .modelPick svg { flex: none; }
+
+.modelPanel {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 4px);
+  left: 8px;
+  box-sizing: border-box;
+  width: min(320px, calc(100% - 16px));
+  max-height: 48vh;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(17, 17, 20, .12);
+}
+
+.modelPick, .budgetField {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.modelPick {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  width: 100%;
+  padding: 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+.modelPick:hover { background: var(--hover-wash); }
+.modelPick svg { color: var(--muted); transform: rotate(-90deg); }
+.modelValue { text-align: end; color: var(--ink-soft); }
+
+.jobOptions {
+  display: grid;
+  gap: 12px;
+  margin-top: 3px;
+  padding: 12px 9px 7px;
+  border-top: 1px solid var(--hairline);
+}
+
+.budgetField { grid-template-columns: minmax(0, 1fr) minmax(65px, 36%); }
+.budgetField input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 6px;
+  background: var(--field-bg);
+  color: var(--ink);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .modelChip:hover {
@@ -874,17 +954,6 @@
   font-size: 13px;
   font-weight: 500;
 }
-
-.menuText {
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-
-
 
 .error {
   margin: 0;
