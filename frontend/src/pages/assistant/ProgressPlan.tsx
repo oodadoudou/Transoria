@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AssistantEvent, AssistantJobSnapshot, AssistantPoll, PlanStep } from "@/bridge";
 import { CheckIcon, ChevronDownIcon } from "@/components/Icon";
+import { reviewFailureReason } from "@/components/failureType";
 import { format, useMessages } from "@/locales";
 import { localId } from "./ProposalCard";
 import styles from "./AssistantPage.module.css";
 
-type Step = { text: string; status: PlanStep["status"] | "failed" | "uncertain" };
+type Step = { text: string; error?: string; status: PlanStep["status"] | "failed" | "uncertain" };
 type Props =
   | { job: AssistantJobSnapshot; active: boolean }
   | { events: AssistantEvent[]; chatStart: number; doing: AssistantPoll["doing"]; stopping: boolean };
@@ -24,6 +25,7 @@ export function ProgressPlan(props: Props) {
       const range = start && start !== end ? `${start}–${end}` : start;
       steps.push({
         text: [unit.check, range, unit.work || unit.target_label].filter(Boolean).join(" · "),
+        error: unit.status === "failed" ? reviewFailureReason(unit.error, m) || status.failed : undefined,
         status: unit.status === "running" ? "doing" : unit.status,
       });
     }
@@ -75,7 +77,9 @@ export function ProgressPlan(props: Props) {
               {step.status === "done" ? <CheckIcon size={11} /> :
                 step.status === "doing" ? "●" : step.status === "failed" ? "!" : step.status === "uncertain" ? "?" : ""}
             </span>
-            <span>{step.text}</span>
+            <div>{step.text}
+              {step.error && <div className={styles.planFailure}>{step.error}</div>}
+            </div>
           </li>
         ))}
       </ol>}

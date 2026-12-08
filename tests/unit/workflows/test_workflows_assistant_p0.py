@@ -734,6 +734,28 @@ def test_invalid_review_reply_recovers_in_place(tmp_path):
     assert len(transport.captured) == 4
 
 
+@pytest.mark.parametrize("wrapper", ["fenced", "array", "object", "fenced_ok", "mixed", "empty", "trailing"])
+def test_wrapped_review_reply_preserves_evidence_checks(tmp_path, wrapper):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    record = {"id": "1/0:0", "old": "一", "new": "二", "issue": "other", "reason": "上下文为第二段。"}
+    formatted = json.dumps(record, ensure_ascii=False, indent=2)
+    replies = {"fenced": f"```json\n{formatted}\n```", "array": json.dumps([record]), "object": formatted,
+               "fenced_ok": "```\nOK\n```", "mixed": json.dumps([record, {"id": "missing"}]),
+               "empty": "[]", "trailing": f"```json\n{formatted}\n```\nunfinished"}
+    valid = wrapper in {"fenced", "array", "object", "fenced_ok"}
+    reply = _text_reply(replies[wrapper])
+    transport = QueuedTransport(responses=[_tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})),
+                                           reply, _text_reply("完成") if valid else reply])
+    env = _env(tmp_path, transport)
+    session_id = env.send("校对全书", sources=sources)
+    state = env.wait(session_id)
+    assert state["job"]["coverage"]["reviewed_total"] == int(valid)
+    assert len(env.proposals(session_id)) == int(valid and wrapper != "fenced_ok")
+    requests = [r for r in transport.captured if not r["payload"].get("tools")]
+    assert len(requests) == (1 if valid else 2)
+
+
 def test_old_chat_usage_is_not_charged_to_new_job(tmp_path):
     path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>原稿。</p>"])], title="书")
     records, _ = resolve_paths([str(path)])

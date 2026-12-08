@@ -72,6 +72,24 @@ def matched_terms(glossary: Glossary | None, items: Sequence[ReviewItem]) -> lis
     return list(terms.values())
 
 
+def _unwrap_review_reply(content: str) -> str:
+    """Normalize presentation only. Every record still goes through strict validation."""
+    content = content.strip()
+    lines = content.splitlines()
+    if len(lines) >= 3 and lines[0].strip().lower() in {"```", "```json", "```jsonl"} and lines[-1].strip() == "```":
+        content = "\n".join(lines[1:-1]).strip()
+    if content.startswith("[") or (content.startswith("{") and "\n" in content):
+        try:
+            records = json.loads(content)
+        except ValueError:
+            return content  # May already be JSONL.
+        if isinstance(records, dict):
+            records = [records]
+        if isinstance(records, list) and records and all(isinstance(item, dict) for item in records):
+            return "\n".join(json.dumps(item, ensure_ascii=False) for item in records)
+    return content
+
+
 async def review_positions(
     *,
     client: LlmClient,
@@ -121,7 +139,7 @@ async def review_positions(
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
     translations = {key: item.dst for key, item in by_id.items()}
-    edit_reply = response.content
+    edit_reply = _unwrap_review_reply(response.content) if strict_reply else response.content
     questions: list[ContextQuestion] = []
     if strict_reply and edit_reply.strip() != "OK":
         lines = [line for line in edit_reply.splitlines() if line.strip()]

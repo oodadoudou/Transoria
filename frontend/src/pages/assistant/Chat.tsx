@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { AmbiguousWork, AssistantEvent, AssistantPoll, AssistantProposal, PlanStep, TextProposal } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
-import { classifyFailure } from "@/components/failureType";
+import { reviewFailureReason } from "@/components/failureType";
 import { format, useMessages } from "@/locales";
 import { compactNumber } from "./Dialogs";
 import { CopyMessageButton } from "./CopyMessageButton";
@@ -363,8 +363,7 @@ function EventBlock({
             ].join(" · ")}
           </div>
           {event.failed_ranges.map((item) => {
-            const reason = /^Invalid review reply/i.test(item.error) ? m.jobInvalidReply
-              : classifyFailure("", item.error) === "contentFilter" ? m.jobFilteredReply : item.error;
+            const reason = reviewFailureReason(item.error, m);
             return (
               <div key={item.unit_id} className={styles.failedRange}>
                 <strong>{item.label}</strong>

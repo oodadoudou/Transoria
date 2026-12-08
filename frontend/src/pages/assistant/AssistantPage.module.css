@@ -1691,5 +1691,6 @@
 }
 
 .livePlanList .planStep { padding: 1px 0; overflow-wrap: anywhere; }
+.planFailure { color: var(--danger); font-size: 12px; }
 .livePlanList [data-status="failed"] .planMark { color: var(--danger); }
 .livePlanList [data-status="doing"] .planMark { color: var(--ink); font-size: 9px; }

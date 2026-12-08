@@ -78,3 +78,8 @@ export function classifyFailure(code: string, message: string): FailureType {
   }
   return "unknown";
 }
+
+export function reviewFailureReason(error: string, labels: { jobInvalidReply: string; jobFilteredReply: string }): string {
+  if (/^Invalid review reply/i.test(error)) return labels.jobInvalidReply;
+  return classifyFailure("", error) === "contentFilter" ? labels.jobFilteredReply : error;
+}
