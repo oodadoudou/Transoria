@@ -678,7 +678,14 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
             if context.should_stop() or context.budget_exhausted() or context.newer_instructions():
                 return
             try:
-                result = await reviewer.review(group, brief, record_usage)
+                try:
+                    result = await reviewer.review(group, brief, record_usage)
+                except LlmRequestError as exc:
+                    if (exc.code != "review.invalid_reply" or context.review_scope is None
+                            or context.should_stop() or context.newer_instructions() or context.budget_exhausted()):
+                        raise
+                    correction = "上一条审校回复格式无效。请按规定逐行返回 JSON 记录，仅引用待审段落 ID；无发现时只返回 OK。"
+                    result = await reviewer.review(group, f"{brief}\n{correction}", record_usage)
             except LlmRequestError as exc:
                 errors.append(exc)
                 failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")

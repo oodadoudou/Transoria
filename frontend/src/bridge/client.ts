@@ -669,7 +669,11 @@ export type AssistantEvent = { seq: number; at: string } & (
       pending_proposals: number;
       open_uncertainties: number;
       coverage: AssistantJobCoverage;
-      failed_ranges: Array<{ unit_id: string; label: string; start_id: string; end_id: string; error: string }>;
+      failed_ranges: Array<{
+        unit_id: string; label: string; start_id: string; end_id: string; error: string;
+        remaining_count?: number | null;
+        uncovered_ranges?: AssistantJobUnit["uncovered_ranges"];
+      }>;
     }
   | { kind: "warning"; messages: string[] }
   | { kind: "compacted"; summary: string; tokens: number }

@@ -128,7 +128,7 @@ async def review_positions(
         supplied = {item.segment_id: item.dst for item in [*context, *items]}
         edits: list[str] = []
         if not lines:
-            raise LlmRequestError("Invalid review reply: expected edit records or OK; retry this range")
+            raise LlmRequestError("Invalid review reply: expected edit records or OK", code="review.invalid_reply")
         for line in lines:
             parsed = parse_review_reply(line, items=translations)
             if parsed:
@@ -141,10 +141,10 @@ async def review_positions(
             except ValueError:
                 record = None
             if not isinstance(record, dict):
-                raise LlmRequestError("Invalid review reply: expected edit records or OK; retry this range")
+                raise LlmRequestError("Invalid review reply: expected edit records or OK", code="review.invalid_reply")
             fields = ("id", "question", "reason", "evidence", "context_segment_id", "context_quote")
             if not all(isinstance(record.get(key), str) and record[key].strip() for key in fields):
-                raise LlmRequestError("Invalid review reply: expected a grounded question, edit records or OK")
+                raise LlmRequestError("Invalid review reply: expected a grounded question, edit records or OK", code="review.invalid_reply")
             if allowed_issues and record.get("issue") not in allowed_issues:
                 continue
             finding = ContextQuestion(

@@ -520,7 +520,7 @@ export function AssistantPage() {
             canAnswer={!!model}
             busy={busy}
             inlineProposals={proposals}
-            currentReview={job ? { jobId: job.id, uncertainties: openUncertainties } : undefined}
+            currentReview={job ? { jobId: job.id, pending: pendingCount, uncertainties: openUncertainties, failed: job.counts.failed } : undefined}
             onResolve={resolve}
             onConfirmTargets={(targetIds) => void session.runJobAction("confirm_targets", { target_ids: targetIds })}
             onRetryFailed={() => void session.runJobAction("retry_failed")}

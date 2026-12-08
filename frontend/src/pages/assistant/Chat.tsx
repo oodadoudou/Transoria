@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { AmbiguousWork, AssistantEvent, AssistantPoll, AssistantProposal, PlanStep, TextProposal } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
+import { classifyFailure } from "@/components/failureType";
 import { format, useMessages } from "@/locales";
 import { compactNumber } from "./Dialogs";
 import { CopyMessageButton } from "./CopyMessageButton";
@@ -45,6 +46,7 @@ export function buildBlocks(events: AssistantEvent[]): Block[] {
     if (event.kind === "tool") calls += 1;
     if (["assistant", "ask", "note", "job_summary", "job_confirm", "job_checkpoint", "error", "stopped", "turn_report", "step_limit"].includes(event.kind))
       hasOutcome = true;
+    if (event.kind === "job_summary") proposed = 0;
     if (event.kind === "proposals") {
       proposed += event.count;
       continue;
@@ -83,7 +85,7 @@ interface ChatProps {
   canAnswer: boolean;
   busy?: boolean;
   inlineProposals?: AssistantProposal[];
-  currentReview?: { jobId: string; uncertainties: number };
+  currentReview?: { jobId: string; pending: number; uncertainties: number; failed: number };
   onResolve?: Resolve;
   onConfirmTargets?: (targetIds: string[]) => void;
   onRetryFailed?: () => void;
@@ -118,6 +120,7 @@ export function Chat({
     !("event" in block && block.event.kind === "plan" &&
       ((block.event.job_id && block.event.job_id === currentReview?.jobId) ||
        (chatStart !== undefined && block.event.seq >= chatStart))));
+  const latestSummary = events.filter((event) => event.kind === "job_summary").at(-1);
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
   const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending");
   const showInline = !running && inlineTexts.length > 0 && inlineTexts.length <= 3 && !!onResolve;
@@ -137,8 +140,8 @@ export function Chat({
         return (
           <EventBlock
             key={block.key}
-            event={block.event.kind === "job_summary" && currentReview?.jobId === block.event.job_id
-              ? { ...block.event, open_uncertainties: currentReview.uncertainties }
+            event={block.event.kind === "job_summary" && block.event.seq === latestSummary?.seq && currentReview?.jobId === block.event.job_id
+              ? { ...block.event, pending_proposals: currentReview.pending, open_uncertainties: currentReview.uncertainties }
               : block.event}
             answerable={canAnswer && !running && position > lastUser}
             canRewind={!running}
@@ -147,7 +150,8 @@ export function Chat({
             onAddNote={onAddNote}
             onOpenProposals={onOpenProposals}
             onConfirmTargets={onConfirmTargets}
-            onRetryFailed={onRetryFailed}
+            onRetryFailed={block.event.kind === "job_summary" && block.event.seq === latestSummary?.seq &&
+              currentReview?.jobId === block.event.job_id && currentReview.failed > 0 ? onRetryFailed : undefined}
             onRewind={onRewind}
           />
         );
@@ -346,7 +350,7 @@ function EventBlock({
       return (
         <div className={styles.jobSummaryCard}>
           <div className={styles.jobSummaryHead}>
-            <span>{m.jobSummaryTitle}</span>
+            <span>{event.failed > 0 ? m.jobPartialTitle : m.jobSummaryTitle}</span>
             <span className={styles.count}>
               {format(m.jobUnits, { done: event.done, total: event.total })} · {format(m.jobRounds, { n: event.rounds })}
             </span>
@@ -358,14 +362,28 @@ function EventBlock({
               format(m.coverageReviewed, { n: event.coverage.reviewed_total }),
             ].join(" · ")}
           </div>
-          {event.failed_ranges.length > 0 ? (
-            <div className={styles.eventError}>
-              {event.failed_ranges.map((item) => `${item.label}: ${item.error}`).join("\n")}
-            </div>
-          ) : null}
+          {event.failed_ranges.map((item) => {
+            const reason = /^Invalid review reply/i.test(item.error) ? m.jobInvalidReply
+              : classifyFailure("", item.error) === "contentFilter" ? m.jobFilteredReply : item.error;
+            return (
+              <div key={item.unit_id} className={styles.failedRange}>
+                <strong>{item.label}</strong>
+                {item.remaining_count != null && <span> · {format(m.jobRemainingSegments, { n: item.remaining_count })}</span>}
+                <div>{reason}</div>
+                {(reason !== item.error || item.remaining_count != null) && (
+                  <details><summary>{m.jobErrorDetails}</summary>
+                    {reason !== item.error && <div>{item.error}</div>}
+                    {item.remaining_count != null && item.uncovered_ranges?.map(range => (
+                      <div key={range.start_id}>{range.start_id} – {range.end_id}</div>
+                    ))}
+                  </details>
+                )}
+              </div>
+            );
+          })}
           <div className={styles.options}>
             <button type="button" className={styles.option} onClick={() => onOpenProposals("proposals")}>
-              {m.openReview} ({event.pending_proposals})
+              {format(m.jobPendingReview, { n: event.pending_proposals })}
             </button>
             {event.open_uncertainties > 0 ? (
               <button type="button" className={styles.option} onClick={() => onOpenProposals("uncertainties")}>

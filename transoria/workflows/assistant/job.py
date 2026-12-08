@@ -914,7 +914,7 @@ async def run_job(
                     delay = min(backoff_base * (2 ** (unit.attempts - 1)), MAX_BACKOFF_SECONDS)
                     await _interruptible_sleep(delay, context.should_stop)
                     continue
-                unit.uncovered_ranges = remaining_ranges
+                unit.uncovered_ranges = _contiguous_ranges(_uncovered_ids(job, unit, unit_ids), context.workspace)
                 unit.status = "failed"
                 unit.error = str(exc)[:300]
                 job.updated_at = _now()
@@ -995,18 +995,21 @@ async def run_job(
     persist_job(job)
     context.emit("plan", {"steps": job.plan_steps()})
     pending_prop, open_unc = pending_counts() if pending_counts is not None else (0, 0)
-    failed_ranges = [
-        {
-            "unit_id": u.id,
-            "label": u.label(),
-            "start_id": u.start_id,
-            "end_id": u.end_id,
-            "error": u.error,
-            "uncovered_ranges": [dict(r) for r in u.uncovered_ranges],
-        }
-        for u in job.units
-        if u.status == "failed"
-    ]
+    failed_ranges = []
+    for unit in job.units:
+        if unit.status != "failed":
+            continue
+        ids = _unit_segment_ids(unit, context.workspace)
+        missing = _uncovered_ids(job, unit, ids)
+        failed_ranges.append({
+            "unit_id": unit.id,
+            "label": unit.label(),
+            "start_id": unit.start_id,
+            "end_id": unit.end_id,
+            "error": unit.error,
+            "uncovered_ranges": _contiguous_ranges(missing, context.workspace) if ids else unit.uncovered_ranges,
+            "remaining_count": len(missing) if ids else None,
+        })
     context.emit(
         "job_summary",
         {

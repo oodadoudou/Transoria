@@ -1212,6 +1212,12 @@ export interface Messages {
     jobRetryFailed: string;
     jobUnits: string;
     jobRounds: string;
+    jobPartialTitle: string;
+    jobRemainingSegments: string;
+    jobInvalidReply: string;
+    jobFilteredReply: string;
+    jobErrorDetails: string;
+    jobPendingReview: string;
     jobSummaryTitle: string;
     coverageScanned: string;
     coverageRead: string;

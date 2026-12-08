@@ -693,6 +693,47 @@ def test_batch_requires_valid_receipt_and_inherits_focus(tmp_path, reply, review
     assert prompts and all(all(s in str(messages) for s in ("保留旧称呼", "小说责编", "仅查敬语")) for messages in prompts)
 
 
+@pytest.mark.parametrize("failure", ["invalid", "filtered"])
+def test_failed_batch_keeps_sibling_coverage_and_retries_only_missing_segments(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr("transoria.workflows.assistant.session.REVIEW_GROUP", 1)
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.MAX_REVIEW_CONCURRENCY", 1)
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    ids = ["1/0:0", "1/0:1"]
+    call = _tool_reply(("batch_review", {"segment_ids": ids}))
+    bad = _text_reply('{"id":"unknown"}')
+    filtered = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+    transport = QueuedTransport(responses=[call, _text_reply("OK"), *([bad, bad] if failure == "invalid" else [filtered])])
+    env = _env(tmp_path, transport)
+    sid = env.send("校对全书", sources=sources)
+    state = env.wait(sid)
+    assert state["job"]["status"] == "partial"
+    assert state["job"]["coverage"]["reviewed_total"] == 1
+    [gap] = next(e for e in state["events"] if e["kind"] == "job_summary")["failed_ranges"]
+    missing = [{"start_id": ids[1], "end_id": ids[1], "count": 1}]
+    assert gap["remaining_count"] == 1 and gap["uncovered_ranges"] == missing
+    assert state["job"]["units"][0]["uncovered_ranges"] == missing
+    assert len(transport.captured) == (4 if failure == "invalid" else 3)
+    if failure == "invalid":
+        assert "上一条审校回复格式无效" in str(transport.captured[-1]["payload"]["messages"])
+    transport.responses.extend([call, _text_reply("OK"), _text_reply("结束")])
+    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    final = env.wait(sid)["job"]
+    assert final["status"] == "completed" and final["coverage"]["reviewed_total"] == 2
+    assert not transport.responses
+
+
+def test_invalid_review_reply_recovers_in_place(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    transport = QueuedTransport(responses=[_tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})),
+                                           _text_reply('{"id":"unknown"}'), _text_reply("OK"), _text_reply("完成")])
+    env = _env(tmp_path, transport)
+    state = env.wait(env.send("校对全书", sources=sources))
+    assert state["job"]["status"] == "completed" and state["job"]["coverage"]["reviewed_total"] == 1
+    assert len(transport.captured) == 4
+
+
 def test_old_chat_usage_is_not_charged_to_new_job(tmp_path):
     path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>原稿。</p>"])], title="书")
     records, _ = resolve_paths([str(path)])

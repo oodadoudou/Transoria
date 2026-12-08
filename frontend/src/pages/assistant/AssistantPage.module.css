@@ -1545,6 +1545,17 @@
   color: var(--ink);
 }
 
+.failedRange {
+  border-top: 1px solid var(--hairline);
+  padding-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.failedRange details { color: var(--muted); }
+.failedRange summary { cursor: pointer; }
+
 .jobSummaryMeta {
   color: var(--muted);
   font-size: 12px;
