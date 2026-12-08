@@ -16,7 +16,7 @@ from pathlib import Path
 from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
 from transoria.workflows.translation.review import duplicates_translated_sentence
-from transoria.workflows.assistant.align import VALID_ROLES, is_alignment_marker, suggest_workspace_roles
+from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.job import JobState
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
 from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
@@ -62,10 +62,7 @@ def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, 
                 continue
             model_items.append({**item, "origin": "model"})
             continue
-        # Older ranges only saved their first paragraph, so only singletons can be safely hidden.
-        if end == item.get("segment_id") and item.get("status") == "open" and is_alignment_marker(
-            str(item.get("dst") or ""), str(item.get("src") or "")
-        ):
+        if item.get("status") == "open":
             continue
         alignment_items.append({**item, "origin": "alignment", "alignment_end_id": end})
     return model_items + alignment_items

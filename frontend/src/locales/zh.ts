@@ -1763,6 +1763,7 @@ export const zh: Messages = {
     termDst: "统一译名",
     termNote: "备注",
     modelFinding: "模型存疑",
+    contextOnly: "无双语依据 · 译文上下文判断",
     alignmentFinding: "自动对齐",
     uncertaintyReason: "存疑原因",
     possibleReadings: "候选方案",

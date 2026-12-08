@@ -446,7 +446,7 @@ function UncertaintyCard({
   return (
     <article className={`${styles.card} ${resolved ? styles.cardDone : ""}`.trim()}>
       <div className={styles.cardHead}>
-        <span className={styles.targetMeta}>{alignment ? m.alignmentFinding : m.modelFinding}</span>
+        <span className={styles.targetMeta}>{alignment ? m.alignmentFinding : item.src?.trim() ? m.modelFinding : m.contextOnly}</span>
         <span className={styles.segmentId}>{localId(item.segment_id)}{rangeEnd && ` – ${rangeEnd}`}</span>
         {item.source_label ? <span className={styles.targetMeta}>{item.source_label}</span> : null}
         {item.ref_segment_id ? (
@@ -459,6 +459,7 @@ function UncertaintyCard({
       <p className={styles.uncertaintyQuestion}>{item.question}</p>
       {item.reason ? <p className={styles.reason}>{!alignment && <strong>{m.uncertaintyReason} · </strong>}{item.reason}</p> : null}
       {item.evidence && <blockquote className={styles.source}>{item.evidence}</blockquote>}
+      {item.context_quote && <blockquote className={styles.source}>{localId(item.context_segment_id ?? "")} · {item.context_quote}</blockquote>}
       {item.model_reply && <details open>
         <summary>{m.turnReply}</summary>
         <MiniMarkdown text={item.model_reply} />

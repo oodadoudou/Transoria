@@ -12,14 +12,13 @@ from datetime import datetime, timezone
 
 from transoria.llm.client import LlmRequestError
 from transoria.llm.tools import ChatMessage
-from transoria.workflows.assistant.align import is_alignment_marker
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     TurnContext,
     TurnResult,
     run_turn,
 )
-from transoria.workflows.assistant.tools import OpProposal, UncertaintyProposal
+from transoria.workflows.assistant.tools import OpProposal
 from transoria.workflows.translation.review import ReviewSuggestion
 from transoria.workflows.assistant.workspace import Workspace
 
@@ -270,7 +269,6 @@ class JobState:
     max_steps_per_round: int = MAX_STEPS_PER_TURN
     pinned_hashes: dict[str, str] = field(default_factory=dict)
     changed_sources: list[str] = field(default_factory=list)
-    alignment_recorded_books: list[str] = field(default_factory=list)
     units: list[WorkUnit] = field(default_factory=list)
     coverage: CoverageLedger = field(default_factory=CoverageLedger)
     budget_tokens: int = 0
@@ -303,7 +301,6 @@ class JobState:
         self.coverage.clear_book(book_id)
         if new_hash:
             self.pinned_hashes[book_id] = new_hash
-        self.alignment_recorded_books = [bid for bid in self.alignment_recorded_books if bid != book_id]
         # Chapter boundaries and segment IDs belong to a specific edition.
         fresh = build_job(workspace, goal=self.goal, focus=self.focus)
         replacement = [unit for unit in fresh.units if unit.book_id == book_id]
@@ -371,7 +368,6 @@ class JobState:
             "max_steps_per_round": self.max_steps_per_round,
             "pinned_hashes": dict(self.pinned_hashes),
             "changed_sources": list(self.changed_sources),
-            "alignment_recorded_books": list(self.alignment_recorded_books),
             "units": [unit.to_dict() for unit in self.units],
             "coverage": self.coverage.to_dict(),
             "budget_tokens": self.budget_tokens,
@@ -395,7 +391,6 @@ class JobState:
             max_steps_per_round=int(data.get("max_steps_per_round") or MAX_STEPS_PER_TURN),
             pinned_hashes={str(k): str(v) for k, v in raw_hashes.items()},
             changed_sources=[str(item) for item in data.get("changed_sources") or []],
-            alignment_recorded_books=[str(item) for item in data.get("alignment_recorded_books") or []],
             units=[WorkUnit.from_dict(item) for item in data.get("units") or [] if isinstance(item, Mapping)],
             coverage=CoverageLedger.from_dict(data.get("coverage") if isinstance(data.get("coverage"), Mapping) else None),
             budget_tokens=int(data.get("budget_tokens") or 0),
@@ -593,37 +588,6 @@ def _applicable_term_decisions(
     return out
 
 
-def _unreliable_alignment_proposals(workspace: Workspace, book_id: str, allowed: set[str]) -> list[UncertaintyProposal]:
-    """Builds complete, untruncated alignment-gap uncertainties for ``book_id`` (grouping contiguous runs)."""
-
-    bad = [
-        seg for seg in workspace.book_segments(book_id)
-        if seg.segment_id in allowed and not seg.alignment_reliable and not is_alignment_marker(seg.dst, seg.src)
-    ]
-    if not bad:
-        return []
-    spans = _contiguous_ranges([seg.segment_id for seg in bad], workspace)
-    out: list[UncertaintyProposal] = []
-    ref = workspace.books.get(workspace.books[book_id].pair_with)
-    for span in spans:
-        start_id = str(span["start_id"])
-        end_id = str(span["end_id"])
-        count = int(span["count"])
-        if count == 1:
-            question = "双语对照段落无法可靠匹配，需要人工确认原文对应关系"
-        else:
-            question = f"双语对照区间 {start_id} 到 {end_id}（共 {count} 段）无法可靠匹配，需要人工确认对应关系"
-        out.append(
-            UncertaintyProposal(
-                segment_id=start_id,
-                question=question,
-                reason=(f"在《{ref.label}》中未找到能可靠对应的段落。" if ref else "本次扫描未能读取配对的参考书。"),
-                alignment_end_id=end_id,
-            )
-        )
-    return out
-
-
 def _unit_prompt(
     job: JobState,
     unit: WorkUnit,
@@ -665,7 +629,7 @@ def _unit_prompt(
         lines.append(relay_note)
     lines.append(
         "请只处理上述待审剩余区间：使用 batch_review 或 read 实际检查未覆盖段落，确认错误后用 propose_edits/replace_text 提交到目标书；"
-        "如有需要译者判断的疑点，用 record_uncertainty 指出具体字句、疑点和缺少的依据；仅分隔符或标点匹配失败无需提问。"
+        "如有需要译者判断的疑点，用 record_uncertainty 指出具体字句、疑点和缺少的依据；缺少可靠原文时继续结合译文前后段核查，只报告能解释的具体矛盾。"
         "必须通过工具实际审校完上述剩余段落，未实际检查的段落不会计为完成。"
     )
     return "\n".join(lines)
@@ -715,21 +679,6 @@ async def run_job(
     job.changed_sources = []
     persist_job(job)
     context.emit("plan", {"steps": job.plan_steps()})
-
-    # Record ALL unreliable bilingual alignment spans for every target book not yet checked (no 50-item truncation).
-    if context.save_uncertainties is not None:
-        for info in context.workspace.target_books():
-            if info.id in job.alignment_recorded_books:
-                continue
-            selected = {
-                sid for unit in job.units if unit.book_id == info.id
-                for sid in _unit_segment_ids(unit, context.workspace)
-            }
-            unreliable = _unreliable_alignment_proposals(context.workspace, info.id, selected)
-            if unreliable:
-                context.save_uncertainties(unreliable)
-            job.alignment_recorded_books.append(info.id)
-        persist_job(job)
 
     while True:
         if context.should_stop():

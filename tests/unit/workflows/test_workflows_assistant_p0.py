@@ -3,6 +3,7 @@ bounded auto-relay, read-only guards, version pinning, work-scoped term decision
 
 from __future__ import annotations
 
+import json
 import shutil
 import time
 import zipfile
@@ -442,8 +443,8 @@ def test_budget_checked_inside_relay_loop_and_version_pin_on_resume(tmp_path: Pa
     assert state["job"]["changed_sources"] == []
 
 
-def test_work_scoped_term_decisions_and_untruncated_alignment_gaps(tmp_path: Path) -> None:
-    """Term decisions stay isolated per work unless global; >50 unreliable alignments are ALL recorded without truncation."""
+def test_work_scoped_term_decisions_and_alignment_gaps_are_not_findings(tmp_path: Path) -> None:
+    """Term decisions stay isolated per work unless global; missing reference matches do not create review questions."""
 
     # 1. Work-scoped vs global term decisions.
     decisions = [
@@ -474,7 +475,7 @@ def test_work_scoped_term_decisions_and_untruncated_alignment_gaps(tmp_path: Pat
     env.wait(started["session_id"])
 
     unc = env.call("uncertainties", {"session_id": started["session_id"]})["uncertainties"]
-    assert len(unc) == 60  # ALL 60 unreliable spans recorded — zero 50-item truncation!
+    assert unc == []
 
 
 def test_unattended_restart_recovery_resumes_only_pending_units_without_duplication(tmp_path: Path) -> None:
@@ -725,13 +726,33 @@ def test_unattended_questions_go_to_final_review_without_a_continue_click(tmp_pa
     assert not any(e["kind"] in {"ask", "step_limit"} for e in state["events"])
 
 
-def test_alignment_gaps_skip_scene_breaks_but_keep_text_and_possible_omissions():
-    from transoria.workflows.assistant.job import _unreliable_alignment_proposals
-
-    rows = [("“……”", ""), ("***", ""), ("甲？", ""), ("——", ""), ("……", "누구야"), ("☆ ☆ ☆", ""), ("2", "")]
-    workspace = Workspace.build([(BookInfo("1", "译文", "txt", None, None), [
-        {"segment_id": f"0:{i}", "dst": dst, "src": src, "alignment_reliable": False}
-        for i, (dst, src) in enumerate(rows)
-    ])])
-    spans = _unreliable_alignment_proposals(workspace, "1", set(workspace.position))
-    assert [(s.segment_id, s.alignment_end_id) for s in spans] == [(f"1/0:{i}", f"1/0:{i}") for i in [2, 4, 6]]
+@pytest.mark.parametrize(("with_reference", "valid_quote"), [(False, True), (True, True), (False, False)])
+def test_context_only_batch_checks_neighbour_and_returns_grounded_question(tmp_path, with_reference, valid_quote):
+    target = _make_epub(tmp_path / "小说_中文.epub", [("ch.xhtml", [
+        "<p>同章锚点。</p>", "<p>屋里只有姐姐，她已经出门了。</p>", "<p>她仍在屋里回答。</p>",
+    ])], title="小说")
+    paths = [str(target)]
+    if with_reference:
+        ref = _make_epub(tmp_path / "小说_双语.epub", [("ch.xhtml", [_bi("앵커", "同章锚点。")])], title="小说")
+        paths.append(str(ref))
+    sources, _ = resolve_paths(paths)
+    bid = next(str(i + 1) for i, record in enumerate(sources) if record["path"] == str(target))
+    sid, neighbour = f"{bid}/0:2", f"{bid}/0:1"
+    finding = {"id": sid, "question": "回答者是否另有其人？", "reason": "前段写姐姐已经出门，本段却说她仍在屋里。",
+               "evidence": "她仍在屋里", "context_segment_id": neighbour, "context_quote": "她已经出门了" if valid_quote else "她还没出门"}
+    transport = QueuedTransport(responses=[_tool_reply(("batch_review", {"segment_ids": [sid]})),
+                                           _text_reply(json.dumps(finding, ensure_ascii=False)), _text_reply("已审。")])
+    env = _env(tmp_path, transport)
+    session_id = env.send("检查这段的叙事逻辑", sources=sources)
+    questions = env.call("uncertainties", {"session_id": session_id})["uncertainties"]
+    if not valid_quote:
+        assert questions == [] and env.proposals(session_id) == []
+        steps = env.call("poll", {"session_id": session_id})["events"]
+        assert any(e.get("tool") == "batch_review" and not e["ok"] for e in steps)
+        return
+    [item] = questions
+    assert item["src"] == "" and item["origin"] == "model" and item["reason"] == finding["reason"]
+    assert (item["context_segment_id"], item["context_quote"]) == (neighbour, "她已经出门了")
+    assert env.proposals(session_id) == []
+    request = transport.captured[1]["payload"]["messages"][-1]["content"]
+    assert "屋里只有姐姐" in request and "她仍在屋里回答" in request

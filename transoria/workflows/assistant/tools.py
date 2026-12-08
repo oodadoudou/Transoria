@@ -68,7 +68,8 @@ class UncertaintyProposal:
     reason: str
     missing_evidence: str = ""
     candidates: tuple[str, ...] = ()
-    alignment_end_id: str = ""
+    context_segment_id: str = ""
+    context_quote: str = ""
     model_reply: str = ""
     evidence: str = ""
     replacements: tuple[str, ...] = ()
@@ -351,7 +352,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="record_uncertainty",
         description=(
-            "Record an uncertain item when evidence is insufficient or alignment is unreliable, "
+            "Record a concrete question about the text. For context-only reasoning explain the conflict and cite the supporting translation using context_segment_id and context_quote. "
             "Quote exact words from this segment in evidence. Rate confidence that a real issue needs a decision, "
             "not confidence in the solution. Skip speculative issues. For usable translation alternatives "
             "supply independent old/new fragments against the current translation; candidates are discussion only."
@@ -362,6 +363,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "question": _STR,
                 "reason": _STR,
                 "missing_evidence": _STR,
+                "context_segment_id": _STR,
+                "context_quote": _STR,
                 "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
                 "evidence": _STR,
                 "replacements": {"type": "array", "maxItems": MAX_OPTIONS,
@@ -1267,6 +1270,12 @@ def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -
     evidence = quote.strip() if isinstance(quote, str) else ""
     if confidence not in ("medium", "high") or not evidence or not (evidence in segment.src or evidence in segment.dst):
         raise ValueError("Give medium/high confidence and an exact quote from this segment, or skip the issue.")
+    context_id = str(arguments.get("context_segment_id") or "").strip()
+    context_quote = str(arguments.get("context_quote") or "").strip()
+    if context_id or context_quote:
+        neighbour = workspace.get(context_id)
+        if not neighbour or neighbour.book != segment.book or not context_quote or context_quote not in neighbour.dst:
+            raise ValueError("Quote the exact translation and segment ID from the same book.")
     replacements = []
     options = arguments.get("replacements") or []
     if not isinstance(options, list) or len(options) > MAX_OPTIONS:
@@ -1290,6 +1299,8 @@ def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -
         question=question,
         reason=reason,
         missing_evidence=missing,
+        context_segment_id=context_id,
+        context_quote=context_quote,
         candidates=cands,
         evidence=evidence,
         replacements=tuple(replacements),

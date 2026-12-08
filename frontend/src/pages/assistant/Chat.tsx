@@ -151,6 +151,7 @@ export function Chat({
               <div className={styles.inlineProposalHead}>
                 <span className={styles.inlineProposalMeta}>
                   {localId(item.segment_id)}
+                  {!item.src?.trim() && ` · ${m.contextOnly}`}
                   {item.source_label ? ` · ${item.source_label}` : ""}
                 </span>
                 <span className={styles.inlineProposalActions}>

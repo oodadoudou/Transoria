@@ -508,11 +508,11 @@ def test_old_alignment_noise_hidden_from_counts_without_erasing_history(tmp_path
     store.write_uncertainties(session, items, [])
     visible = env.call("uncertainties", {"session_id": sid})["uncertainties"]
     assert [(i["id"], i["origin"]) for i in visible] == [
-        ("model", "model"), ("kept", "alignment"), ("omission", "alignment"), ("range", "alignment"),
+        ("model", "model"), ("kept", "alignment"),
     ]
-    assert env.call("poll", {"session_id": sid})["uncertainty_count"] == 3
+    assert env.call("poll", {"session_id": sid})["uncertainty_count"] == 1
     resolved = env.call("resolve_uncertainty", {"session_id": sid, "id": "model", "action": "keep"})
-    assert len(resolved["uncertainties"]) == 4
+    assert len(resolved["uncertainties"]) == 2
     assert store.read_uncertainties(session)[0][0] == marker
 
 

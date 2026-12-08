@@ -1807,6 +1807,7 @@ export const en: Messages = {
     termDst: "Translation",
     termNote: "Note",
     modelFinding: "Model review",
+    contextOnly: "Translation context only · no source",
     alignmentFinding: "Automatic alignment",
     uncertaintyReason: "Reason",
     possibleReadings: "Alternatives",

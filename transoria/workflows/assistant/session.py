@@ -24,6 +24,7 @@ from transoria.workflows.assistant.tools import (
     UncertaintyProposal,
     batch_positions,
     describe_arguments,
+    generic_uncertainty_reason,
     run_tool,
 )
 from transoria.workflows.assistant.workspace import Workspace
@@ -579,7 +580,7 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
         for start in range(0, len(group), REVIEW_GROUP)
     ]
     gate = asyncio.Semaphore(max(1, reviewer.concurrency))
-    done = reviewed = 0
+    done = reviewed = doubts = 0
     failures: list[str] = []
     errors: list[LlmRequestError] = []
     suggestions: list[ReviewSuggestion] = []
@@ -593,7 +594,7 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
         emit("usage", TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict())
 
     async def run(group: Sequence[int]) -> None:
-        nonlocal done, reviewed
+        nonlocal done, reviewed, doubts
         async with gate:
             if context.should_stop() or context.budget_exhausted():
                 return
@@ -606,6 +607,13 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
                 errors.append(exc)
                 failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
             else:
+                if result.questions and context.save_uncertainties:
+                    doubts += context.save_uncertainties(tuple(
+                        UncertaintyProposal(segment_id=q.segment_id, question=q.question, reason=q.reason,
+                                            evidence=q.evidence, context_segment_id=q.context_segment_id,
+                                            context_quote=q.context_quote)
+                        for q in result.questions if not generic_uncertainty_reason(q.reason)
+                    ))
                 reviewed += len(result.reviewed)
                 reviewed_ids.extend(result.reviewed)
                 skipped = context.save(result.suggestions) if result.suggestions else ()
@@ -627,6 +635,7 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
         f"suggestions shown to the user: {len(suggestions)}"
         + (f" ({', '.join(f'{issue} {count}' for issue, count in by_issue.most_common())})" if by_issue else ""),
         f"rejected by checks: {len(rejections)}",
+        *([f"context questions saved: {doubts}"] if doubts else []),
         *([f"not shown, rejected by the user before: {len(repeated)}"] if repeated else []),
     ]
     if failures:

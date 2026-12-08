@@ -604,6 +604,8 @@ export interface AssistantJobSnapshot {
 export interface AssistantUncertainty {
   origin: "alignment" | "model";
   alignment_end_id?: string;
+  context_segment_id?: string;
+  context_quote?: string;
   model_reply?: string;
   evidence?: string;
   replacements?: string[];

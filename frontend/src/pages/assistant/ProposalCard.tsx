@@ -170,6 +170,7 @@ export function ProposalCard({
         ) : (
           <span className={item.kind === "text" ? styles.segmentId : styles.cardTitle}>{title}</span>
         )}
+        {item.kind === "text" && !item.src?.trim() && <span className={styles.targetMeta}>{m.contextOnly}</span>}
         {item.source_label ? (
           <span className={styles.targetMeta} title={item.source_label}>
             {item.source_label}
@@ -278,6 +279,7 @@ export function BatchCard({
           ) : null}
         </span>
       </div>
+      {!expanded && first?.kind === "text" && !first.src?.trim() && <span className={styles.targetMeta}>{m.contextOnly}</span>}
       {!expanded && first ? <Body item={first} draft={null} onDraft={() => undefined} /> : null}
       {first?.reason ? <p className={styles.reason}>{first.reason}</p> : null}
     </article>

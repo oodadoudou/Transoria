@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -25,11 +26,22 @@ CONTEXT_AFTER = 3
 
 
 @dataclass(frozen=True)
+class ContextQuestion:
+    segment_id: str
+    question: str
+    reason: str
+    evidence: str
+    context_segment_id: str
+    context_quote: str
+
+
+@dataclass(frozen=True)
 class ReviewBatchOutcome:
     reviewed: tuple[str, ...]
     suggestions: tuple[ReviewSuggestion, ...]
     rejections: tuple[ReviewRejection, ...]
     usage: TokenUsage
+    questions: tuple[ContextQuestion, ...] = ()
 
 
 def _file_of(segment_id: str) -> str:
@@ -80,7 +92,15 @@ async def review_positions(
     context = context_items(book, positions, reviewed)
     terms = matched_terms(glossary, [*items, *context])
     if strict_reply:
-        system_prompt += "\nIf the entire batch has no corrections, reply exactly OK."
+        system_prompt += "\nIf there are no findings, reply exactly OK."
+        if any(not item.src.strip() for item in items):
+            system_prompt += (
+                "\nFor a source-free item with a concrete contextual contradiction and no certain correction, "
+                "return a question instead of an edit. Use one JSON line with id, question, reason, evidence "
+                "(exact quote from its dst), context_segment_id and context_quote (exact supporting translation "
+                "from a supplied paragraph). Explain how the two quotes conflict in the requested language. "
+                "Skip speculative questions."
+            )
     user_prompt = build_review_user_prompt(items, context=context, glossary=terms)
     if review_brief:
         user_prompt = f"[Review instructions]\n{review_brief}\n\n{user_prompt}"
@@ -98,11 +118,39 @@ async def review_positions(
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
     translations = {key: item.dst for key, item in by_id.items()}
-    if strict_reply and response.content.strip() != "OK":
-        lines = [line for line in response.content.splitlines() if line.strip()]
-        if not lines or any(not parse_review_reply(line, items=translations) for line in lines):
+    edit_reply = response.content
+    questions: list[ContextQuestion] = []
+    if strict_reply and edit_reply.strip() != "OK":
+        lines = [line for line in edit_reply.splitlines() if line.strip()]
+        supplied = {item.segment_id: item.dst for item in [*context, *items]}
+        edits: list[str] = []
+        if not lines:
             raise LlmRequestError("Invalid review reply: expected edit records or OK; retry this range")
-    for proposal in parse_review_reply(response.content, items=translations):
+        for line in lines:
+            if parse_review_reply(line, items=translations):
+                edits.append(line)
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if not isinstance(record, dict):
+                raise LlmRequestError("Invalid review reply: expected edit records or OK; retry this range")
+            fields = ("id", "question", "reason", "evidence", "context_segment_id", "context_quote")
+            if not all(isinstance(record.get(key), str) and record[key].strip() for key in fields):
+                raise LlmRequestError("Invalid review reply: expected a grounded question, edit records or OK")
+            finding = ContextQuestion(
+                segment_id=record["id"].strip(), question=record["question"].strip(), reason=record["reason"].strip(),
+                evidence=record["evidence"].strip(), context_segment_id=record["context_segment_id"].strip(),
+                context_quote=record["context_quote"].strip(),
+            )
+            item = by_id.get(finding.segment_id)
+            if (item is None or item.src.strip() or finding.evidence not in item.dst
+                    or finding.context_quote not in supplied.get(finding.context_segment_id, "")):
+                raise LlmRequestError("Context question cites unavailable translation evidence; retry this range")
+            questions.append(finding)
+        edit_reply = "\n".join(edits)
+    for proposal in parse_review_reply(edit_reply, items=translations):
         outcome = gate_proposal(
             proposal,
             by_id[proposal.segment_id],
@@ -119,6 +167,7 @@ async def review_positions(
         suggestions=tuple(suggestions),
         rejections=tuple(rejections),
         usage=response.usage,
+        questions=tuple(questions),
     )
 
 

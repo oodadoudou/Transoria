@@ -1215,6 +1215,7 @@ export interface Messages {
     termDst: string;
     termNote: string;
     modelFinding: string;
+    contextOnly: string;
     alignmentFinding: string;
     uncertaintyReason: string;
     possibleReadings: string;

@@ -59,8 +59,10 @@ Output format:
 
 
 _NO_SOURCE_NOTE = (
-    "[Note] Items with an empty src have no original text. Check only the translation itself: wrong or "
-    "missing characters, garbled words, grammar that breaks the meaning, names written inconsistently."
+    "[Note] For each item with empty src, review the translation in context, including adjacent [Review] "
+    "and [Context] paragraphs. Check speaker, pronoun, sequence of actions, timeline and names. "
+    "Quote translated wording and explain the contradiction in the reason. Preserve plausible readings. "
+    "Missing source alone is not a finding; do not infer missing source text or claim a verified mistranslation."
 )
 
 
