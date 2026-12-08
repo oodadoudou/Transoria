@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { assistantBridge, dialogsBridge, type AssistantChange, type AssistantContext } from "@/bridge";
+import { assistantBridge, dialogsBridge, type AssistantChange, type AssistantContext, type QuickPrompt } from "@/bridge";
 import { Button } from "@/components/Button";
 import { ChevronDownIcon, CloseIcon, FolderIcon, UndoIcon } from "@/components/Icon";
 import { ModalOverlay } from "@/components/ModalOverlay";
@@ -218,6 +218,31 @@ export function BackupDialog({ onChoose, onClose }: { onChoose: (backup: boolean
       }
     >
       {null}
+    </Shell>
+  );
+}
+
+export function QuickPromptDialog({ initial, existing, onSave, onCancel, onRemove }: {
+  initial: QuickPrompt;
+  existing: readonly QuickPrompt[];
+  onSave: (prompt: QuickPrompt) => void;
+  onCancel: () => void;
+  onRemove?: () => void;
+}) {
+  const m = useMessages().assistant;
+  const [label, setLabel] = useState(initial.label ?? "");
+  const [text, setText] = useState(initial.text);
+  return (
+    <Shell title={m.savePrompt} onClose={onCancel} foot={<>
+      {onRemove && <Button variant="quiet" onClick={onRemove}>{m.removePrompt}</Button>}
+      <span className={styles.spacer} />
+      <Button variant="ghost" onClick={onCancel}>{m.cancel}</Button>
+      <Button disabled={!text.trim() || existing.some((prompt) => prompt.text.trim() === text.trim())} onClick={() => onSave({ label: label.trim(), text: text.trim() })}>{m.save}</Button>
+    </>}>
+      <label htmlFor="quick-prompt-name">{m.promptName}</label>
+      <input id="quick-prompt-name" autoFocus className={styles.termInput} value={label} onChange={(e) => setLabel(e.target.value)} />
+      <label htmlFor="quick-prompt-text">{m.promptText}</label>
+      <textarea id="quick-prompt-text" className={styles.textInput} value={text} onChange={(e) => setText(e.target.value)} />
     </Shell>
   );
 }

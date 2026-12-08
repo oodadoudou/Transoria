@@ -501,6 +501,7 @@ export type ReviewCheck =
   | "function_word_residue"
   | "target_language_weak"
   | "glossary_dropped"
+  | "duplicate_translation"
   | "fragment_not_found";
 
 export interface ReviewBlocked extends Omit<ReviewSuggestion, "status"> {

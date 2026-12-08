@@ -7,6 +7,9 @@ translation (alignment, residue, glossary) before a person sees it.
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -49,6 +52,7 @@ Output format:
 - For each wrong part of a translation in [Review], output one JSON object per line:
   {{"id": "<id>", "old": "<the wrong text, copied exactly from the translation>", "new": "<its correction>", "issue": "<issue>", "reason": "<short reason>"}}
 - <old> must occur exactly once in that translation; add a few neighbouring characters when it would not. Several wrong parts of one item take several lines.
+- Before proposing an omission, locate the meaning in the full translation and neighbouring context, including paraphrases, merged sentences and shortened names. Add only a specific missing detail supported by the source. If already expressed, skip it.
 - <issue> is one of: {issues}.
 - Write <reason> in {target_language}.
 - Output nothing for items whose translation is correct. Output nothing else."""
@@ -209,6 +213,38 @@ def parse_review_reply(raw: str, *, items: Mapping[str, str]) -> list[ReviewProp
     return list(proposals.values())
 
 
+def _sentences(text: str) -> list[str]:
+    parts = re.split(r"[。!?！？…\n]+|(?<!\d)\.|\.(?!\d)", unicodedata.normalize("NFKC", text))
+    return [clean for part in parts if (clean := re.sub(r"""[\s,，、:：;；“”‘’「」『』"']+""", "", part))]
+
+
+def _shortened_copy(existing: str, added: str) -> bool:
+    # A missing character well inside a long otherwise identical sentence (e.g. a shortened name).
+    if len(added) < 16 or len(existing) != len(added) + 1:
+        return False
+    gap = next((i for i, char in enumerate(added) if char != existing[i]), len(added))
+    return (3 <= gap <= len(added) - 3 and "\u4e00" <= existing[gap] <= "\u9fff"
+            and existing[gap] not in "不没沒无無未非别別莫零一二两兩三四五六七八九十百千万萬亿億"
+            and existing[gap + 1:] == added[gap:])
+
+
+def duplicates_translated_sentence(original: str, suggested: str, source: str) -> bool:
+    if len(suggested) <= len(original) or not original.strip():
+        return False
+    before, after = _sentences(original), _sentences(suggested)
+    if len(after) <= len(before):
+        return False
+    old, new = Counter(before), Counter(after)
+    retained = old & new
+    added = new - old
+    if not any(len(line) >= 10 and (line in retained or any(_shortened_copy(prior, line) for prior in retained))
+               for line in added):
+        return False
+    # Extra source sentences or repeated dialogue can justify repetition in the translation.
+    source_lines = _sentences(source)
+    return len(source_lines) < len(after) and len(source_lines) == len(set(source_lines))
+
+
 def gate_proposal(
     proposal: ReviewProposal,
     item: ReviewItem,
@@ -235,6 +271,8 @@ def gate_proposal(
     reference = item.src or item.dst
     if suggested.count("\n") != reference.count("\n"):
         return ReviewRejection(suggestion, ("line_count",))
+    if duplicates_translated_sentence(item.dst, suggested, item.src):
+        return ReviewRejection(suggestion, ("duplicate_translation",))
     verdict = evaluate_segment_confidence(
         reference,
         suggested,

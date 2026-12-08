@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -644,9 +645,13 @@ def _unit_prompt(
         f"[整书任务检查点 · 第 {job.rounds + 1} 轮 | 单元 {unit.id}（已完成 {counts['done']}/{counts['total']}）]",
         f"用户要求：{job.goal}",
         f"本次专项：{job.focus}",
-        f"当前修改目标：book {unit.book_id}（{unit.target_label}），第 {unit.chapter} 章。",
+        f"当前修改目标：{unit.target_label}（book ID {unit.book_id}）。",
         f"待审剩余区间（共 {remaining_count} 段）：{remaining_text}",
     ]
+    if remaining_ranges:
+        first = remaining_ranges[0]
+        args = {key: first[key] for key in ("start_id", "end_id")}
+        lines.append(f"首个待审区间的工具参数：{json.dumps(args, ensure_ascii=False)}。直接用于 read 或 batch_review。")
     if pair_line:
         lines.append(pair_line)
     scoped_decisions = _applicable_term_decisions(term_decisions, unit.work)

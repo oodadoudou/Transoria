@@ -107,3 +107,25 @@ def test_gate_drops_unchanged_and_rejects_unsafe_fixes() -> None:
     assert isinstance(dropped, ReviewRejection)
     assert dropped.failed == ("glossary_dropped",) and dropped.dropped_term == "敏智"
     assert dropped.to_dict()["suggested_dst"] == "民智笑了。"
+
+
+def test_review_does_not_add_a_second_translation_of_the_same_sentence() -> None:
+    original = "她推开了门。小林看着陈明手中的车票，终于明白了他为什么要走。"
+    repeated = "小林看着明手中的车票，终于明白了他为什么要走。"
+    source = "그녀가 문을 열었다. 차표를 보고서야 떠나는 이유를 알았다."
+    item = ReviewItem("0:5", source, original)
+    for extra in (original.split("。")[1] + "。", repeated, repeated.replace("，", "、")):
+        result = _gate(ReviewProposal(item.segment_id, original + extra, "omission", "遗漏动作"), item)
+        assert isinstance(result, ReviewRejection) and result.failed == ("duplicate_translation",)
+
+
+def test_review_keeps_genuine_omissions_refrains_and_edits_to_existing_repetition() -> None:
+    line = "她再次举起了手中的那张车票。"
+    for src, old, new in [
+        ("그녀는 차표를 들었다. 그리고 창밖을 봤다.", line, line + "她随后望向窗外。"),
+        ("그녀는 다시 차표를 들었다. 그녀는 다시 차표를 들었다.", line, line * 2),
+        ("이미 말했는데 아직도 믿지 않았다.", line * 2, line * 2 + "对方仍然没有相信。"),
+        ("그녀가 차표를 들었다.", line, line.replace("她再次", "她终于")),
+    ]:
+        result = _gate(ReviewProposal("0:5", new, "omission", "对照原文"), ReviewItem("0:5", src, old))
+        assert isinstance(result, ReviewSuggestion)

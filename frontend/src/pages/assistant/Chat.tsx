@@ -507,7 +507,7 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
           .filter(Boolean)
           .join(" · ")
       : step.summary;
-  const expandable = step.rejected.length > 0 || Boolean(step.evidence || step.samples?.length);
+  const expandable = step.rejected.length > 0 || Boolean((step.ok && step.evidence) || step.samples?.length);
 
   return (
     <>
@@ -524,9 +524,10 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
         ) : null}
         <span className={step.ok ? styles.toolSummary : styles.toolFailed}>{detail}</span>
       </button>
+      {!step.ok && (step.evidence || step.summary) && <p className={styles.toolError}>{step.evidence || step.summary}</p>}
       {open ? (
         <ul className={styles.rejectedList}>
-          {step.evidence && <li className={styles.rejectedText}>{step.evidence}</li>}
+          {step.ok && step.evidence && <li className={styles.rejectedText}>{step.evidence}</li>}
           {step.samples?.map((sample) => (
             <li key={sample.id}>
               <details>

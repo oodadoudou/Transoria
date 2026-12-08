@@ -735,3 +735,22 @@ def test_accept_independent_epub_searches_in_one_batch(tmp_path: Path) -> None:
     [change] = env.call("changes", {"session_id": sid})["changes"]
     assert not env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})["skipped"]
     assert path.read_bytes() == original
+
+
+def test_saved_duplicate_translation_is_hidden_and_skipped_in_bulk_accept(tmp_path: Path) -> None:
+    from transoria.bridge.handlers.assistant_store import SessionStore
+
+    env = _env(tmp_path, QueuedTransport(responses=[]))
+    path = tmp_path / "book.txt"
+    original = "他认真核对了手中的两张车票。"
+    path.write_text(original, encoding="utf-8")
+    sid = env.call("create_workspace", {"paths": [str(path)]})["session_id"]
+    store = SessionStore(env.root / "cache" / "assistant")
+    item = {"id": "copy", "kind": "text", "status": "pending", "source": "1", "segment_id": "1/0:0",
+            "src": "그는 승차권 두 장을 확인했다.", "original_dst": original, "suggested_dst": original * 2, "issue": "omission"}
+    accepted = {**item, "id": "prior", "status": "accepted"}
+    store.write_proposals(store.load(sid), [item, accepted], [])
+    assert env.proposals(sid) == [accepted]
+    result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": ["copy"]})
+    assert result["skipped"] == ["copy"]
+    assert path.read_text("utf-8") == original

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent } from "react"
 import {
   assistantBridge,
   settingsBridge,
+  type AssistantSettings,
   type AssistantProposal,
   type AssistantResolveResult,
   type AssistantUncertainty,
@@ -30,9 +31,9 @@ type Pending =
   | { sessionId: string; action: "accept"; ids: string[]; dst?: string }
   | { sessionId: string; action: "edit"; uid: string; dst: string };
 
-function saveAssistant<K extends "quick_prompts" | "instructions">(key: K, value: K extends "instructions" ? string : { text: string }[]) {
+function saveAssistant<K extends keyof AssistantSettings>(key: K, value: AssistantSettings[K]) {
   const store = useSettingsStore.getState();
-  store.updateField("assistant", key, value as never);
+  store.updateField("assistant", key, value);
   void store.saveNow("assistant");
 }
 
@@ -538,8 +539,7 @@ export function AssistantPage() {
             instructionsEdited={!!settings?.instructions}
             onOpenInstructions={() => setDialog("instructions")}
             savedPrompts={savedPrompts}
-            onSavePrompt={(text) => saveAssistant("quick_prompts", [...savedPrompts, { text }])}
-            onRemovePrompt={(index) => saveAssistant("quick_prompts", savedPrompts.filter((_, position) => position !== index))}
+            onChangePrompts={(prompts) => saveAssistant("quick_prompts", prompts)}
           />
         </div>
       </section>

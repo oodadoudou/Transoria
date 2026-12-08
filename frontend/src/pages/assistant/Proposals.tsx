@@ -126,6 +126,7 @@ export function Proposals({
   const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
   const visible = useMemo(() => filter === "rejected" ? rejected : proposals.filter((item) => item.status === filter),
     [filter, proposals, rejected]);
+  const briefNotice = notice && !notice.includes("\n") && notice.length <= 64;
   const positionKey = tab === "uncertainties" ? tab : filter;
   const restored = useRef("");
   const count = tab === "uncertainties" ? uncertainties.length : visible.length;
@@ -355,16 +356,15 @@ export function Proposals({
             )}
           </div>
         )}
-        {notice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
-        {tab === "uncertainties" ? (
-          <div key={positionKey} className={styles.proposalsList} ref={listRef} onScroll={rememberScroll}>
+        {briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
+        <div key={positionKey} className={styles.proposalsList} ref={listRef} onScroll={rememberScroll}>
+          {notice && !briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
+          {tab === "uncertainties" ? <>
             {uncertainties.length === 0 ? <p className={styles.empty}>{m.noUncertainties}</p> : null}
             {uncertainties.map((item) => (
               <UncertaintyCard key={item.id} item={item} busy={busy} onResolve={onResolveUncertainty} />
             ))}
-          </div>
-        ) : (
-          <div key={positionKey} className={styles.proposalsList} ref={listRef} onScroll={rememberScroll}>
+          </> : <>
             {sections.length === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
             {sections.map((section) => {
               const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);
@@ -408,8 +408,8 @@ export function Proposals({
                 </section>
               );
             })}
-          </div>
-        )}
+          </>}
+        </div>
       </div>
     </ModalOverlay>
   );

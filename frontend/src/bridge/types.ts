@@ -225,8 +225,13 @@ export interface ReplacementSettings {
   stop_on_first_error: boolean;
 }
 
+export interface QuickPrompt {
+  label?: string;
+  text: string;
+}
+
 export interface AssistantSettings {
-  quick_prompts: { text: string }[];
+  quick_prompts: QuickPrompt[];
   instructions: string;
 }
 

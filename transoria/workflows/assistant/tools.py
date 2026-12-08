@@ -131,7 +131,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         name="read",
         description=(
             "Read full original and translation of segments, with neighbours from the same chapter. "
-            "Give book + chapter, segment_id with neighbours, segment_ids, or start_id and end_id. Follow next start_id or char_offset when paginated."
+            "Use one selector: book + chapter, an exact segment_id with neighbours, segment_ids, or start_id and end_id. Copy IDs from the checkpoint or overview; chapter indices need not start at 1. Follow pagination cursors."
         ),
         parameters=_object(
             {
@@ -433,7 +433,11 @@ def run_tool(workspace: Workspace, call: ToolCall) -> ToolOutcome:
 def _book_id(workspace: Workspace, value: object) -> object:
     if not isinstance(value, str) or value in workspace.books:
         return value
-    return next((info.id for info in workspace.books.values() if value == info.label), value)
+    for info in workspace.books.values():
+        if value == info.label:
+            return info.id
+    match = re.fullmatch(r"book\s+(\d+)", value.strip(), re.IGNORECASE)
+    return match[1] if match and match[1] in workspace.books else value
 
 
 def _segment_id(workspace: Workspace, value: object) -> object:
@@ -469,7 +473,7 @@ def _unknown_id(workspace: Workspace, segment_id: str) -> str:
     chapter = _chapter_of(segment_id)
     ids = [segment.segment_id for segment in workspace.segments if _chapter_of(segment.segment_id) == chapter]
     if ids:
-        return f"unknown segment id {segment_id!r}; {chapter} runs from {ids[0]} to {ids[-1]}"
+        return f"unknown segment id {segment_id!r}; {chapter} runs from {ids[0]} to {ids[-1]}. Read the chapter with book={ids[0].split('/')[0]} chapter={chapter.split('/')[-1]}, or copy an exact ID."
     return f"unknown segment id {segment_id!r}; ids are <book id>/<chapter>:<index>, book ids: {', '.join(workspace.books) or 'none'}"
 
 
@@ -503,6 +507,10 @@ def _overview(workspace: Workspace, _arguments: Mapping[str, object]) -> ToolOut
             + pair_note
             + align_note
         )
+        chapters = workspace.book_chapters(info.id)
+        if chapters:
+            lines.append("    chapter starts: " + ", ".join(c.start_id for c in chapters[:12])
+                         + (f" (first 12 of {len(chapters)})" if len(chapters) > 12 else ""))
     lines.append("tables:" if workspace.tables else "tables: none")
     for table in workspace.tables.values():
         glossary = " (glossary)" if table.data.glossary_columns() else ""
@@ -557,13 +565,14 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     end_id = str(arguments.get("end_id") or "")
     if isinstance(raw_ids, list) and raw_ids:
         picked = _known_ids(workspace, raw_ids)
-    elif "chapter" in arguments:
+    elif "chapter" in arguments and not (start_id or arguments.get("segment_id")):
         book = str(arguments.get("book") or "")
         if not book:
             raise ValueError("give book and chapter together")
         picked = [workspace.position[s.segment_id] for s in workspace.book_segments(book) if s.chapter == str(arguments["chapter"])]
         if not picked:
-            raise ValueError("unknown or empty chapter")
+            starts = ", ".join(c.start_id for c in workspace.book_chapters(book)[:12])
+            raise ValueError(f"Unknown or empty chapter {arguments['chapter']!r}. Use the checkpoint start_id and end_id; chapter starts: {starts or 'none'}")
     elif start_id:
         end_target = end_id or start_id
         for sid in (start_id, end_target):
@@ -587,6 +596,9 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
             if 0 <= position < len(workspace.segments)
             and _chapter_of(workspace.segments[position].segment_id) == chapter
         ]
+    explicit_book = str(arguments.get("book") or "")
+    if explicit_book and any(workspace.segments[pos].book != explicit_book for pos in picked):
+        raise ValueError("The supplied IDs do not belong to the selected book; copy their book ID from overview")
     char_offset = _int(arguments, "char_offset", 0, low=0, high=2**31 - 1)
     if char_offset:
         sid = str(arguments.get("segment_id", ""))

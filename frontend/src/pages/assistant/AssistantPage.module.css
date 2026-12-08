@@ -316,7 +316,7 @@
 }
 
 .sourceRemove,
-.templateRemove {
+.templateEdit {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -331,7 +331,7 @@
 }
 
 .sourceRemove:hover:not(:disabled),
-.templateRemove:hover {
+.templateEdit:hover {
   background: var(--hover-wash);
   color: var(--ink);
 }
@@ -567,6 +567,13 @@
   margin-left: auto;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+.toolError {
+  margin: 3px 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .toolFailed {
@@ -1055,6 +1062,15 @@
 
 .templates {
   display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.templateList {
+  display: flex;
+  min-width: 0;
+  max-height: 90px;
+  overflow: auto;
   flex-wrap: wrap;
   gap: 6px;
 }
@@ -1089,16 +1105,18 @@
   padding-right: 24px;
 }
 
-.savedTemplate .templateRemove {
+.savedTemplate .templateEdit {
   margin-left: -23px;
   visibility: hidden;
 }
 
-.savedTemplate:hover .templateRemove {
+.savedTemplate:focus-within .templateEdit,
+.savedTemplate:hover .templateEdit {
   visibility: visible;
 }
 
 .templateAdd {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1137,7 +1155,7 @@
     opacity: 1;
   }
 
-  .savedTemplate .templateRemove {
+  .savedTemplate .templateEdit {
     visibility: visible;
   }
 }

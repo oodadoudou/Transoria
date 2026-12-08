@@ -204,3 +204,15 @@ def test_task_glossaries_override_shared_rules_only_for_their_own_book() -> None
         assert f"contains '{label}': 1" in outcome.text
         assert "通用" not in run_tool(workspace, _call("glossary", book=bid)).text
     assert not run_tool(workspace, _call("term_usage", src="alpha")).ok
+
+
+def test_read_checkpoint_ids_take_precedence_over_a_display_unit_label() -> None:
+    index = _workspace([{"segment_id": "1/2:8", "src": "", "dst": "起点"},
+                        {"segment_id": "1/2:11", "src": "", "dst": "终点"}], [])
+    assert "chapter starts: 1/2:8" in run_tool(index, _call("overview")).text
+    for args in ({"segment_id": "1/2:8"}, {"start_id": "1/2:8", "end_id": "1/2:11"}):
+        result = run_tool(index, _call("read", book="book 1", chapter="2#1", **args))
+        assert result.ok and result.read_ids == ("1/2:8", "1/2:11")
+    bad = run_tool(index, _call("read", book="1", chapter="2#1", segment_id="1/2:1"))
+    assert not bad.ok and "1/2:8" in bad.text and not bad.read_ids
+    assert not run_tool(index, _call("read", book="2", segment_id="1/2:8")).ok

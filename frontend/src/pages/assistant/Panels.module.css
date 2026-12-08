@@ -51,7 +51,7 @@
 
 .proposalsList {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   flex-direction: column;
   gap: 14px;
   min-height: 0;
@@ -636,6 +636,7 @@
 
 .reviewToolbar {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
@@ -653,9 +654,15 @@
 }
 
 .reviewNotice {
-  margin: 4px 12px;
+  flex: none;
+  margin: 0;
   color: var(--ink);
+  background: var(--panel);
+  line-height: 1.5;
   white-space: pre-line;
-  max-height: 5em;
-  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.dialog > .reviewNotice {
+  padding: 5px 12px;
 }

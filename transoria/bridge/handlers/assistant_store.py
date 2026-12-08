@@ -15,6 +15,7 @@ from pathlib import Path
 
 from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
+from transoria.workflows.translation.review import duplicates_translated_sentence
 from transoria.workflows.assistant.align import VALID_ROLES, is_alignment_marker, suggest_workspace_roles
 from transoria.workflows.assistant.job import JobState
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
@@ -293,6 +294,12 @@ class SessionStore:
         data = _read_json(session.directory / PROPOSALS_FILE)
         items = [dict(item) for item in data.get("items") or [] if isinstance(item, Mapping)]
         rejected = [dict(item) for item in data.get("rejected") or [] if isinstance(item, Mapping)]
+        # Apply the current gate to pending suggestions saved by earlier versions.
+        items = [item for item in items if not (
+            item.get("status") == "pending" and item.get("kind") == "text"
+            and duplicates_translated_sentence(str(item.get("original_dst") or ""),
+                                               str(item.get("suggested_dst") or ""), str(item.get("src") or ""))
+        )]
         return items, rejected
 
     def write_proposals(

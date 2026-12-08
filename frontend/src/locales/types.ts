@@ -1172,6 +1172,8 @@ export interface Messages {
     backupYes: string;
     backupNo: string;
     savePrompt: string;
+    promptName: string;
+    promptText: string;
     removePrompt: string;
     contextWindow: string;
     workTarget: string;
