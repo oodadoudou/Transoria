@@ -3,6 +3,7 @@ bounded auto-relay, read-only guards, version pinning, work-scoped term decision
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import time
@@ -691,6 +692,43 @@ def test_batch_requires_valid_receipt_and_inherits_focus(tmp_path, reply, review
     assert job["status"] == ("completed" if reviewed else "partial")
     prompts = [request["payload"]["messages"] for request in transport.captured if not request["payload"].get("tools")]
     assert prompts and all(all(s in str(messages) for s in ("保留旧称呼", "小说责编", "仅查敬语")) for messages in prompts)
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(2, 2), (12, 8)])
+def test_whole_book_parallel_batches_respect_model_limit_and_review_each_target_once(tmp_path, configured, expected):
+    paragraphs = 200
+    ids = [f"1/0:{i}" for i in range(paragraphs)]
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>这是第{i}段。</p>" for i in range(paragraphs)])])
+    sources, _ = resolve_paths([str(path)])
+
+    class ParallelTransport:
+        def __init__(self):
+            self.reviewed = []
+            self.active = self.peak = 0
+            self.requested = False
+
+        async def execute(self, url, headers, payload, timeout):
+            if payload.get("tools"):
+                if self.requested:
+                    return _text_reply("完成")
+                self.requested = True
+                return _tool_reply(("batch_review", {"start_id": ids[0], "end_id": ids[-1]}))
+            review_text = payload["messages"][-1]["content"].split("[Review]\n", 1)[1].split("\n\n", 1)[0]
+            self.reviewed.append([json.loads(line)["id"] for line in review_text.splitlines()])
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            await asyncio.sleep(0)
+            self.active -= 1
+            return _text_reply("OK")
+
+    transport = ParallelTransport()
+    env = _env(tmp_path, transport)
+    ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": configured})
+    job = env.wait(env.send("校对全书，只查人称性别", sources=sources))["job"]
+    assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == paragraphs
+    assert transport.peak == expected
+    assert sorted(sid for group in transport.reviewed for sid in group) == sorted(ids)
+    assert list(map(len, transport.reviewed)) == [20] * 10
 
 
 @pytest.mark.parametrize("failure", ["invalid", "filtered"])

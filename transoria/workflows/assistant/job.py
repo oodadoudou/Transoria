@@ -633,12 +633,14 @@ def _unit_prompt(
     ])
     if remaining_ranges:
         first = remaining_ranges[0]
-        args = {key: first[key] for key in ("start_id", "end_id")}
-        lines.append(f"首个待审区间的工具参数：{json.dumps(args, ensure_ascii=False)}。直接用于 read 或 batch_review。")
+        args = {"start_id": first["start_id"], "end_id": remaining_ranges[-1]["end_id"]}
+        lines.append(f"批量审校参数：{json.dumps(args, ensure_ascii=False)}。需要提交修改建议时，"
+                     "优先用一次 batch_review 并行核查剩余段落，在 focus 中传递用户的范围和排除项。工具会跳过已审段落。")
+        lines.append(f"只需分析或需要单独核实证据时，用 read 从 {first['start_id']} 读取。")
     if relay_note:
         lines.append(relay_note)
     lines.append(
-        "请只处理上述待审剩余区间：使用 batch_review 或 read 实际检查未覆盖段落，确认错误后用 propose_edits/replace_text 提交到目标书；"
+        "只处理上述未覆盖段落。batch_review 会直接保存通过校验的建议；自行用 read 核实并需要修改时，才用 propose_edits/replace_text 提交到目标书。"
         "如有需要译者判断的疑点，用 record_uncertainty 指出具体字句、疑点和缺少的依据；缺少可靠原文时继续结合译文前后段核查，只报告能解释的具体矛盾。"
         "必须通过工具实际审校完上述剩余段落，未实际检查的段落不会计为完成。"
     )
