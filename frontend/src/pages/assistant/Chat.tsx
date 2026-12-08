@@ -66,6 +66,7 @@ interface ChatProps {
   canAnswer: boolean;
   busy?: boolean;
   inlineProposals?: AssistantProposal[];
+  currentReview?: { jobId: string; uncertainties: number };
   onResolve?: Resolve;
   onConfirmTargets?: (targetIds: string[]) => void;
   onRetryFailed?: () => void;
@@ -83,6 +84,7 @@ export function Chat({
   canAnswer,
   busy = false,
   inlineProposals = [],
+  currentReview,
   onResolve,
   onConfirmTargets,
   onRetryFailed,
@@ -113,7 +115,9 @@ export function Chat({
         return (
           <EventBlock
             key={block.key}
-            event={block.event}
+            event={block.event.kind === "job_summary" && currentReview?.jobId === block.event.job_id
+              ? { ...block.event, open_uncertainties: currentReview.uncertainties }
+              : block.event}
             answerable={canAnswer && !running && position > lastUser}
             canRewind={!running}
             onAnswer={onAnswer}

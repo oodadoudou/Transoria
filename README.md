@@ -21,7 +21,7 @@
 - **Structure-preserving translation** — EPUB or TXT in, the same book out: chapters, styles and layout intact, with resumable runs.
 - **Consistent terminology** — extract, review and enforce a glossary so every name reads the same from the first page to the last.
 - **Built-in proofreading** — every passage is checked against the source for untranslated text, omissions and inconsistent names, with one-click retranslation.
-- **Whole-book assistant** — add files or folders, pair a translation with its bilingual reference, and review suggested changes and unresolved passages together. Review decisions are saved per chat. Apply changes individually, by group, or all at once, and undo accepted edits.
+- **Agent Assistant (beta)** — add files or folders, pair a translation with its bilingual reference, and review suggested changes and unresolved passages together. Review cards distinguish model findings from alignment gaps and show the supporting evidence. Decisions are saved per chat. Apply changes individually, by group, or all at once, and undo accepted edits.
 - **Bring your own model** — major providers and OpenAI-compatible endpoints, with presets, multi-route concurrency, rate limits and automatic fallback.
 - **Complete EPUB toolkit** — edit content, batch-replace, compress, merge, convert, repair and update metadata.
 

@@ -719,3 +719,15 @@ def test_unattended_questions_go_to_final_review_without_a_continue_click(tmp_pa
     assert state["job"]["status"] == "completed"
     assert state["uncertainty_count"] == 1
     assert not any(e["kind"] in {"ask", "step_limit"} for e in state["events"])
+
+
+def test_alignment_gaps_skip_scene_breaks_but_keep_text_and_possible_omissions():
+    from transoria.workflows.assistant.job import _unreliable_alignment_proposals
+
+    rows = [("“……”", ""), ("***", ""), ("甲？", ""), ("——", ""), ("……", "누구야"), ("☆ ☆ ☆", ""), ("2", "")]
+    workspace = Workspace.build([(BookInfo("1", "译文", "txt", None, None), [
+        {"segment_id": f"0:{i}", "dst": dst, "src": src, "alignment_reliable": False}
+        for i, (dst, src) in enumerate(rows)
+    ])])
+    spans = _unreliable_alignment_proposals(workspace, "1", set(workspace.position))
+    assert [(s.segment_id, s.alignment_end_id) for s in spans] == [(f"1/0:{i}", f"1/0:{i}") for i in [2, 4, 6]]

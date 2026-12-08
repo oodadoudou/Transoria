@@ -209,7 +209,7 @@ async def run_turn(
             if confirmed and context.on_coverage and seen_read_ids:
                 context.on_coverage("review", sorted(seen_read_ids), context.check_name)
             return TurnResult(progress=total_progress, steps=steps_run)
-        results, step_progress = await _run_calls(context, response.tool_calls, seen_calls, seen_read_ids, seen_scanned_books, fragment_offsets)
+        results, step_progress = await _run_calls(context, response.tool_calls, seen_calls, seen_read_ids, seen_scanned_books, fragment_offsets, model_reply=text)
         add(response.assistant_message())
         for result in results:
             add(result)
@@ -347,6 +347,7 @@ async def _run_calls(
     seen_read_ids: set[str],
     seen_scanned_books: set[str],
     fragment_offsets: dict[str, int],
+    *, model_reply: str = "",
 ) -> tuple[list[ChatMessage], int]:
     # These lookups have no shared write effects. Preserve provider call order in history.
     independent = {"overview", "search", "read", "term_usage", "table_read", "glossary", "list_flags", "glossary_check", "scan_translation"}
@@ -411,7 +412,7 @@ async def _run_calls(
             if outcome.proposals:
                 outcome = _without_rejected(outcome, context.save(outcome.proposals))
             if outcome.uncertainties and context.save_uncertainties is not None:
-                context.save_uncertainties(outcome.uncertainties)
+                context.save_uncertainties(tuple(replace(item, model_reply=model_reply) for item in outcome.uncertainties))
         fragment_advanced = False
         if outcome.fragment:
             sid, start, end, total = outcome.fragment

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import threading
 from collections.abc import Mapping, Sequence
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
-from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
+from transoria.workflows.assistant.align import VALID_ROLES, is_alignment_marker, suggest_workspace_roles
 from transoria.workflows.assistant.job import JobState
 from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
 
@@ -25,6 +26,43 @@ CHANGES_FILE = "changes.json"
 JOB_FILE = "job.json"
 UNCERTAINTIES_FILE = "uncertainties.json"
 BLOBS_DIRNAME = "blobs"
+
+
+def _legacy_alignment_end(item: Mapping[str, object]) -> str:
+    if item.get("reason") != "目标版与双语对照版存在章节切分或拆合段差异，自动对齐置信度不足":
+        return ""
+    match = re.fullmatch(r"未对齐范围：(.*?)\.\.(.*?)（(\d+) 段）", str(item.get("missing_evidence", "")))
+    if not match:
+        return ""
+    start, end, count = match.groups()
+    if start != item.get("segment_id"):
+        return ""
+    question = (
+        "双语对照段落无法可靠匹配，需要人工确认原文对应关系" if count == "1"
+        else f"双语对照区间 {start} 到 {end}（共 {count} 段）无法可靠匹配，需要人工确认对应关系"
+    )
+    return end if question == item.get("question") else ""
+
+
+def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, object]]:
+    model_items = []
+    alignment_items = []
+    for item in items:
+        end = item.get("alignment_end_id")
+        if "origin" not in item:
+            end = _legacy_alignment_end(item)
+            if end:
+                item = {**item, "reason": "扫描时未找到能可靠对应的参考段落。", "missing_evidence": ""}
+        if not end:
+            model_items.append({**item, "origin": "model"})
+            continue
+        # Older ranges only saved their first paragraph, so only singletons can be safely hidden.
+        if end == item.get("segment_id") and item.get("status") == "open" and is_alignment_marker(
+            str(item.get("dst") or ""), str(item.get("src") or "")
+        ):
+            continue
+        alignment_items.append({**item, "origin": "alignment", "alignment_end_id": end})
+    return model_items + alignment_items
 
 
 def now() -> str:

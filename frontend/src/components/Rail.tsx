@@ -81,7 +81,7 @@ function buildTree(messages: ReturnType<typeof useMessages>): {
       },
       {
         id: "assistant",
-        label: messages.rail.assistant,
+        label: `${messages.rail.assistant} (beta)`,
         children: null,
       },
       {

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 from transoria.llm.client import LlmRequestError
 from transoria.llm.tools import ChatMessage
+from transoria.workflows.assistant.align import is_alignment_marker
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     TurnContext,
@@ -594,11 +595,15 @@ def _applicable_term_decisions(
 def _unreliable_alignment_proposals(workspace: Workspace, book_id: str, allowed: set[str]) -> list[UncertaintyProposal]:
     """Builds complete, untruncated alignment-gap uncertainties for ``book_id`` (grouping contiguous runs)."""
 
-    bad = [seg for seg in workspace.book_segments(book_id) if not seg.alignment_reliable and seg.segment_id in allowed]
+    bad = [
+        seg for seg in workspace.book_segments(book_id)
+        if seg.segment_id in allowed and not seg.alignment_reliable and not is_alignment_marker(seg.dst, seg.src)
+    ]
     if not bad:
         return []
     spans = _contiguous_ranges([seg.segment_id for seg in bad], workspace)
     out: list[UncertaintyProposal] = []
+    ref = workspace.books.get(workspace.books[book_id].pair_with)
     for span in spans:
         start_id = str(span["start_id"])
         end_id = str(span["end_id"])
@@ -611,8 +616,8 @@ def _unreliable_alignment_proposals(workspace: Workspace, book_id: str, allowed:
             UncertaintyProposal(
                 segment_id=start_id,
                 question=question,
-                reason="目标版与双语对照版存在章节切分或拆合段差异，自动对齐置信度不足",
-                missing_evidence=f"未对齐范围：{start_id}..{end_id}（{count} 段）",
+                reason=(f"在《{ref.label}》中未找到能可靠对应的段落。" if ref else "本次扫描未能读取配对的参考书。"),
+                alignment_end_id=end_id,
             )
         )
     return out
@@ -655,7 +660,7 @@ def _unit_prompt(
         lines.append(relay_note)
     lines.append(
         "请只处理上述待审剩余区间：使用 batch_review 或 read 实际检查未覆盖段落，确认错误后用 propose_edits/replace_text 提交到目标书；"
-        "遇到双语对齐不可靠或证据不足的条目，调用 record_uncertainty 记录存疑后继续，不要因为单个疑点停住整个任务；"
+        "如有需要译者判断的疑点，用 record_uncertainty 指出具体字句、疑点和缺少的依据；仅分隔符或标点匹配失败无需提问。"
         "必须通过工具实际审校完上述剩余段落，未实际检查的段落不会计为完成。"
     )
     return "\n".join(lines)

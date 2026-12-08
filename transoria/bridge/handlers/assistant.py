@@ -21,7 +21,7 @@ from transoria.bridge.handlers.assistant_apply import (
     language,
     load_workspace,
 )
-from transoria.bridge.handlers.assistant_store import Session, SessionStore, now
+from transoria.bridge.handlers.assistant_store import Session, SessionStore, now, visible_uncertainties
 from transoria.llm.client import LlmRequestError
 from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
@@ -332,6 +332,9 @@ def build_assistant_handlers(
                         "ref_segment_id": segment.ref_segment_id if segment else "",
                         "src": segment.src if segment else "",
                         "dst": segment.dst if segment else "",
+                        "origin": "alignment" if item.alignment_end_id else "model",
+                        "alignment_end_id": item.alignment_end_id,
+                        "model_reply": item.model_reply,
                         "question": item.question,
                         "reason": item.reason,
                         "missing_evidence": item.missing_evidence,
@@ -478,7 +481,7 @@ def build_assistant_handlers(
             unc_items, _ = store.read_uncertainties(session)
         return (
             sum(1 for item in prop_items if item.get("status") == "pending"),
-            sum(1 for item in unc_items if item.get("status") == "open"),
+            sum(1 for item in visible_uncertainties(unc_items) if item.get("status") == "open"),
         )
 
     def _run_job_worker(session: Session, job: JobState, *, backoff_base: float = 1.5) -> None:
@@ -715,7 +718,7 @@ def build_assistant_handlers(
             "job": job.snapshot() if job else None,
             "ambiguous_works": ambiguous,
             "pending_proposals": sum(1 for item in prop_items if item.get("status") == "pending"),
-            "uncertainty_count": sum(1 for item in unc_items if item.get("status") == "open"),
+            "uncertainty_count": sum(1 for item in visible_uncertainties(unc_items) if item.get("status") == "open"),
             "term_decisions": decisions,
         }
 
@@ -892,7 +895,7 @@ def build_assistant_handlers(
         session = session_of(payload)
         with session.store_lock:
             items, decisions = store.read_uncertainties(session)
-        return {"uncertainties": items, "term_decisions": decisions}
+        return {"uncertainties": visible_uncertainties(items), "term_decisions": decisions}
 
     def resolve_uncertainty(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -974,7 +977,7 @@ def build_assistant_handlers(
             store.write_uncertainties(session, items, decisions)
         store.persist(session)
         return {
-            "uncertainties": items,
+            "uncertainties": visible_uncertainties(items),
             "term_decisions": decisions,
             "skipped": result.skipped,
             "warnings": result.warnings,

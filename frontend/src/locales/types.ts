@@ -1205,6 +1205,12 @@ export interface Messages {
     termSrc: string;
     termDst: string;
     termNote: string;
+    modelFinding: string;
+    alignmentFinding: string;
+    uncertaintyReason: string;
+    possibleReadings: string;
+    firstParagraph: string;
+    turnReply: string;
     missingEvidence: string;
     resolvedKept: string;
     resolvedEdited: string;

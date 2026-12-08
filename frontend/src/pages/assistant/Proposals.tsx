@@ -4,6 +4,7 @@ import { Button } from "@/components/Button";
 import { CheckIcon, CloseIcon } from "@/components/Icon";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useMessages } from "@/locales";
+import { MiniMarkdown } from "./MiniMarkdown";
 import { Action, BatchCard, ProposalCard, localId, type Resolve } from "./ProposalCard";
 import { readReviewView, saveReviewView, type ReviewFilter, type ReviewTab } from "./reviewView";
 import styles from "./Panels.module.css";
@@ -430,6 +431,8 @@ function UncertaintyCard({
   const [termDst, setTermDst] = useState(item.candidates[0] ?? "");
   const [termNote, setTermNote] = useState("");
   const [termGlobal, setTermGlobal] = useState(false);
+  const alignment = item.origin === "alignment";
+  const rangeEnd = item.alignment_end_id && item.alignment_end_id !== item.segment_id ? localId(item.alignment_end_id) : "";
   const resolved = item.status !== "open";
   const statusLabel =
     item.status === "kept"
@@ -443,7 +446,8 @@ function UncertaintyCard({
   return (
     <article className={`${styles.card} ${resolved ? styles.cardDone : ""}`.trim()}>
       <div className={styles.cardHead}>
-        <span className={styles.segmentId}>{localId(item.segment_id)}</span>
+        <span className={styles.targetMeta}>{alignment ? m.alignmentFinding : m.modelFinding}</span>
+        <span className={styles.segmentId}>{localId(item.segment_id)}{rangeEnd && ` – ${rangeEnd}`}</span>
         {item.source_label ? <span className={styles.targetMeta}>{item.source_label}</span> : null}
         {item.ref_segment_id ? (
           <span className={styles.refMeta}>
@@ -453,14 +457,22 @@ function UncertaintyCard({
         {statusLabel ? <span className={styles.changeMeta}>{statusLabel}</span> : null}
       </div>
       <p className={styles.uncertaintyQuestion}>{item.question}</p>
-      {item.reason ? <p className={styles.reason}>{item.reason}</p> : null}
+      {item.reason ? <p className={styles.reason}>{!alignment && <strong>{m.uncertaintyReason} · </strong>}{item.reason}</p> : null}
+      {item.model_reply && <details open>
+        <summary>{m.turnReply}</summary>
+        <MiniMarkdown text={item.model_reply} />
+      </details>}
+      {item.candidates.length > 0 && <div>
+        <span className={styles.source}>{m.possibleReadings}</span>
+        <ul>{item.candidates.map((text, i) => <li key={i}>{text}</li>)}</ul>
+      </div>}
       {item.missing_evidence ? (
         <p className={styles.source}>
           {m.missingEvidence}: {item.missing_evidence}
         </p>
       ) : null}
       {item.src ? <p className={styles.source}>{item.src}</p> : null}
-      {item.dst ? <p className={styles.inlineDiff}>{item.dst}</p> : null}
+      {item.dst ? <p className={styles.inlineDiff}>{rangeEnd && <span className={styles.source}>{m.firstParagraph} · </span>}{item.dst}</p> : null}
       {!resolved && onResolve ? (
         mode === "edit" ? (
           <div className={styles.uncertaintyForm}>
@@ -540,12 +552,12 @@ function UncertaintyCard({
             <Button size="sm" variant="quiet" disabled={busy} onClick={() => onResolve(item.id, "keep")}>
               {m.keepAsIs}
             </Button>
-            <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("edit")}>
+            {!rangeEnd && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("edit")}>
               {m.manualEdit}
-            </Button>
-            <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("term")}>
+            </Button>}
+            {!alignment && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("term")}>
               {m.decideTerm}
-            </Button>
+            </Button>}
           </div>
         )
       ) : null}

@@ -255,6 +255,15 @@ def suggest_workspace_roles(sources: Sequence[Mapping[str, object]]) -> tuple[li
     return items, ambiguous
 
 
+def is_alignment_marker(dst: str, src: str) -> bool:
+    """Scene breaks and punctuation-only dialogue provide no lexical alignment evidence."""
+    def marker(text: str) -> bool:
+        return all(char.isspace() or unicodedata.category(char).startswith("P") or char in "★☆※✦✧"
+                   for char in text)
+
+    return bool(dst.strip()) and marker(dst) and marker(src)
+
+
 def _norm_text(text: str) -> str:
     return _PUNCT_SPACE_RE.sub("", unicodedata.normalize("NFKC", text)).casefold()
 

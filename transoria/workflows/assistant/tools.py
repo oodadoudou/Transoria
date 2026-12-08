@@ -67,6 +67,8 @@ class UncertaintyProposal:
     reason: str
     missing_evidence: str = ""
     candidates: tuple[str, ...] = ()
+    alignment_end_id: str = ""
+    model_reply: str = ""
 
 
 Proposal = ReviewSuggestion | RowProposal | OpProposal
@@ -336,7 +338,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         name="record_uncertainty",
         description=(
             "Record an uncertain item when evidence is insufficient or alignment is unreliable, "
-            "so the translator can decide later without pausing the remaining chapters."
+            "quote the relevant words, explain what remains ambiguous, and give supported alternatives if available."
         ),
         parameters=_object(
             {

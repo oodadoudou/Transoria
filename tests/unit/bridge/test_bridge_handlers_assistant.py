@@ -462,3 +462,44 @@ def test_saved_review_survives_reopen_and_bulk_action_only_applies_pending_ids(t
     undone = env.call("resolve", {"session_id": sid, "action": "undo", "ids": ["pronoun"]})
     assert undone["proposals"][0]["status"] == "pending" and undone["rejected"] == rejected
     assert env.call("proposals", {"session_id": sid}) == {"proposals": undone["proposals"], "rejected": rejected}
+
+
+def test_uncertainty_card_keeps_public_tool_turn_reply_and_structured_evidence(tmp_path: Path) -> None:
+    call = _tool_reply(("record_uncertainty", {
+        "segment_id": "1/0:0", "question": "此处指谁？", "reason": "上文有两位说话人。",
+        "missing_evidence": "未标出发言人。", "candidates": ["甲", "乙"],
+    }))
+    call.body["choices"][0]["message"]["content"] = "<think>internal</think>两位角色都可能在这里开口。"
+    env = _env(tmp_path, QueuedTransport(responses=[call, _text_reply("已记录")]))
+    sid = env.send("检查这句话", sources=[TASK_SOURCE])
+    [item] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert item["origin"] == "model" and item["model_reply"] == "两位角色都可能在这里开口。"
+    assert item["reason"] == "上文有两位说话人。" and item["candidates"] == ["甲", "乙"]
+
+
+def test_old_alignment_noise_hidden_from_counts_without_erasing_history(tmp_path: Path) -> None:
+    from transoria.bridge.handlers.assistant_store import SessionStore
+
+    env = _env(tmp_path, QueuedTransport(responses=[_text_reply("好")]))
+    sid = env.send("你好", sources=[TASK_SOURCE])
+    store = SessionStore(env.root / "cache" / "assistant")
+    session = store.load(sid)
+    marker = {
+        "id": "noise", "status": "open", "segment_id": "1/0:0", "dst": "“…….”", "src": "",
+        "question": "双语对照段落无法可靠匹配，需要人工确认原文对应关系",
+        "reason": "目标版与双语对照版存在章节切分或拆合段差异，自动对齐置信度不足",
+        "missing_evidence": "未对齐范围：1/0:0..1/0:0（1 段）",
+    }
+    items = [marker, {**marker, "id": "kept", "status": "kept"}, {**marker, "id": "omission", "src": "누구야"},
+             {**marker, "id": "range", "question": "双语对照区间 1/0:0 到 1/0:1（共 2 段）无法可靠匹配，需要人工确认对应关系",
+              "missing_evidence": "未对齐范围：1/0:0..1/0:1（2 段）"},
+             {**marker, "id": "model", "question": "引号是否缺了一半？"}]
+    store.write_uncertainties(session, items, [])
+    visible = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert [(i["id"], i["origin"]) for i in visible] == [
+        ("model", "model"), ("kept", "alignment"), ("omission", "alignment"), ("range", "alignment"),
+    ]
+    assert env.call("poll", {"session_id": sid})["uncertainty_count"] == 3
+    resolved = env.call("resolve_uncertainty", {"session_id": sid, "id": "model", "action": "keep"})
+    assert len(resolved["uncertainties"]) == 4
+    assert store.read_uncertainties(session)[0][0] == marker

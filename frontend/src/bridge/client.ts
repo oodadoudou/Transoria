@@ -601,6 +601,9 @@ export interface AssistantJobSnapshot {
 }
 
 export interface AssistantUncertainty {
+  origin: "alignment" | "model";
+  alignment_end_id?: string;
+  model_reply?: string;
   id: string;
   status: "open" | "kept" | "edited" | "term_decided";
   at: string;
