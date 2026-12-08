@@ -223,11 +223,11 @@ export function AssistantPage() {
     void act(() => assistantBridge.undo(id, { after_seq: seq })).then(loadUncertainties);
   };
 
-  const locate = (item: TextProposal) => {
+  const locateFor = (item: TextProposal) => {
     const source = session.sources.find((entry) => entry.id === item.source);
-    if (source?.kind === "task" && source.task_id) openProofreadingTask(source.task_id, [], localId(item.segment_id));
+    const taskId = source?.kind === "task" ? source.task_id : null;
+    if (taskId) return () => openProofreadingTask(taskId, [], localId(item.segment_id));
   };
-  const locatable = session.sources.some((item) => item.kind === "task");
 
   const modelId = app?.active_assistant_model_id ?? null;
   const model = modelId ? profiles.profiles.find((item) => item.id === modelId) : undefined;
@@ -580,7 +580,7 @@ export function AssistantPage() {
           busy={busy}
           onResolve={resolve}
           onResolveUncertainty={(uid, action, extra) => void resolveUncertainty(uid, action, extra)}
-          onLocate={locatable ? locate : undefined}
+          locateFor={locateFor}
           onClose={() => {
             if (session.sessionId) saveReviewView(session.sessionId, { open: false });
             setDialog(null);

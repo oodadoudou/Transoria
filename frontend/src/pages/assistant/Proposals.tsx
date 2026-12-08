@@ -6,7 +6,7 @@ import { ModalOverlay } from "@/components/ModalOverlay";
 import { useMessages } from "@/locales";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { splitDiff } from "../translation/AiReviewPanel";
-import { Action, BatchCard, ProposalCard, localId, type Resolve } from "./ProposalCard";
+import { Action, BatchCard, ProposalCard, type Resolve } from "./ProposalCard";
 import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewFilter, type ReviewTab } from "./reviewView";
 import styles from "./Panels.module.css";
 
@@ -27,7 +27,7 @@ interface ProposalsProps {
   busy: boolean;
   onResolve: Resolve;
   onResolveUncertainty?: ResolveUncertainty;
-  onLocate?: (item: TextProposal) => void;
+  locateFor?: (item: TextProposal) => (() => void) | undefined;
   onClose: () => void;
 }
 
@@ -108,7 +108,7 @@ export function Proposals({
   busy,
   onResolve,
   onResolveUncertainty,
-  onLocate,
+  locateFor,
   onClose,
 }: ProposalsProps) {
   const messages = useMessages();
@@ -301,7 +301,7 @@ export function Proposals({
       onSelect={onSelectOf(item.id)}
       busy={busy}
       onResolve={onResolve}
-      onLocate={onLocate}
+      onLocate={item.kind === "text" ? locateFor?.(item) : undefined}
     />
   );
 
@@ -451,7 +451,7 @@ function UncertaintyCard({
   const [termNote, setTermNote] = useState("");
   const [termGlobal, setTermGlobal] = useState(false);
   const alignment = item.origin === "alignment";
-  const rangeEnd = item.alignment_end_id && item.alignment_end_id !== item.segment_id ? localId(item.alignment_end_id) : "";
+  const isRange = item.alignment_end_id && item.alignment_end_id !== item.segment_id;
   const resolved = item.status !== "open";
   const statusLabel =
     item.status === "kept"
@@ -475,7 +475,6 @@ function UncertaintyCard({
     <article className={`${styles.card} ${styles.doubtCard} ${resolved ? styles.cardDone : ""}`.trim()}>
       <header className={styles.doubtHeader}>
         <div className={styles.doubtMeta}>
-          <span className={styles.segmentId}>{localId(item.segment_id)}{rangeEnd && ` – ${rangeEnd}`}</span>
           <span>{alignment ? m.alignmentFinding : item.src?.trim() ? m.modelFinding : m.contextOnly}</span>
           <span className={styles.targetMeta} title={item.source_label}>{item.source_label}</span>
           {statusLabel && <strong>{statusLabel}</strong>}
@@ -486,11 +485,11 @@ function UncertaintyCard({
       <dl className={styles.doubtPassages}>
         {!!item.src?.trim() && <div>
           <dt>{m.termSrc}</dt>
-          <dd>{item.src}{item.ref_segment_id && <small>{m.refSegment} {localId(item.ref_segment_id)}</small>}</dd>
+          <dd>{item.src}</dd>
         </div>}
         {item.dst && <div>
           <dt>{edited ? m.beforeEdit : m.currentTranslation}</dt>
-          <dd>{rangeEnd && <small>{m.firstParagraph}</small>}
+          <dd>{isRange && <small>{m.firstParagraph}</small>}
             {before ? <>{before[0]}{before[1] && <del>{before[1]}</del>}{before[2]}</> : item.dst}
           </dd>
         </div>}
@@ -526,7 +525,7 @@ function UncertaintyCard({
         {(evidence || context) && <details>
           <summary>{m.reviewEvidence}</summary>
           {evidence && <blockquote>{evidence}</blockquote>}
-          {context && <blockquote><strong>{m.context} {localId(item.context_segment_id ?? "")}</strong>{context}</blockquote>}
+          {context && <blockquote><strong>{m.context}</strong>{context}</blockquote>}
         </details>}
         {item.model_reply && <details>
           <summary>{m.turnReply}</summary>
@@ -612,7 +611,7 @@ function UncertaintyCard({
             <Button size="sm" variant="quiet" disabled={busy} onClick={() => onResolve(item.id, "keep")}>
               {m.keepAsIs}
             </Button>
-            {!rangeEnd && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("edit")}>
+            {!isRange && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("edit")}>
               {m.manualEdit}
             </Button>}
             {!alignment && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("term")}>

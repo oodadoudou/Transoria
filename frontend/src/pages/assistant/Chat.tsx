@@ -6,7 +6,7 @@ import { format, useMessages } from "@/locales";
 import { compactNumber } from "./Dialogs";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { MiniMarkdown } from "./MiniMarkdown";
-import { InlineDiff, localId, type Resolve } from "./ProposalCard";
+import { InlineDiff, type Resolve } from "./ProposalCard";
 import styles from "./AssistantPage.module.css";
 
 type StepEvent = Extract<AssistantEvent, { kind: "thinking" | "tool" }>;
@@ -170,9 +170,7 @@ export function Chat({
             <div key={item.id} className={styles.inlineProposalCard}>
               <div className={styles.inlineProposalHead}>
                 <span className={styles.inlineProposalMeta}>
-                  {localId(item.segment_id)}
-                  {!item.src?.trim() && ` · ${m.contextOnly}`}
-                  {item.source_label ? ` · ${item.source_label}` : ""}
+                  {[!item.src?.trim() && m.contextOnly, item.source_label].filter(Boolean).join(" · ")}
                 </span>
                 <span className={styles.inlineProposalActions}>
                   <button

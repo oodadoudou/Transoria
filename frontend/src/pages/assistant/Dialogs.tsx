@@ -36,7 +36,7 @@ function ChangeItem({ item, kind, partial, onReveal }: {
 }) {
   const m = useMessages().assistant;
   let content: ReactNode;
-  let label = item.local_id;
+  let label: string | undefined;
   if (kind === "text" && typeof item.before === "string" && typeof item.after === "string") {
     content = <InlineDiff before={item.before} after={item.after} />;
   } else if (kind === "row" && (Array.isArray(item.before) || Array.isArray(item.after))) {

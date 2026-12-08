@@ -1,5 +1,6 @@
+import { BookOpen } from "lucide-react";
 import { useState, type MouseEvent, type ReactNode } from "react";
-import type { AssistantProposal, OpProposal, RowProposal, TextProposal } from "@/bridge";
+import type { AssistantProposal, OpProposal, RowProposal } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, CloseIcon, EditIcon, UndoIcon } from "@/components/Icon";
 import { format, useMessages } from "@/locales";
 import { splitDiff } from "../translation/AiReviewPanel";
@@ -103,8 +104,7 @@ export function Action({
   );
 }
 
-function headline(item: AssistantProposal, m: ReturnType<typeof useMessages>["assistant"]): string {
-  if (item.kind === "text") return localId(item.segment_id);
+function headline(item: RowProposal | OpProposal, m: ReturnType<typeof useMessages>["assistant"]): string {
   if (item.kind === "row") return item.before && item.after ? m.rowUpdate : item.after ? m.rowAdd : m.rowDelete;
   return m.operations[item.operation as keyof typeof m.operations] ?? item.operation;
 }
@@ -152,37 +152,26 @@ export function ProposalCard({
 }: SelectableProps & {
   item: AssistantProposal;
   unitKey: string;
-  onLocate?: (item: TextProposal) => void;
+  onLocate?: () => void;
 }) {
   const m = useMessages().assistant;
   const [draft, setDraft] = useState<string | null>(null);
   const accepted = item.status === "accepted";
   const ids = [item.id];
-  const title = headline(item, m);
 
   return (
     <article className={cardClass(selected, accepted)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
       <div className={styles.cardHead}>
-        {item.kind === "text" && onLocate ? (
-          <button type="button" className={styles.segmentLink} title={m.locate} onClick={() => onLocate(item)}>
-            {title}
-          </button>
-        ) : (
-          <span className={item.kind === "text" ? styles.segmentId : styles.cardTitle}>{title}</span>
-        )}
+        {item.kind !== "text" && <span className={styles.cardTitle}>{headline(item, m)}</span>}
         {item.kind === "text" && !item.src?.trim() && <span className={styles.targetMeta}>{m.contextOnly}</span>}
         {item.source_label ? (
           <span className={styles.targetMeta} title={item.source_label}>
             {item.source_label}
           </span>
         ) : null}
-        {item.kind === "text" && item.ref_segment_id ? (
-          <span className={styles.refMeta} title={item.ref_source_label || item.ref_segment_id}>
-            {m.refSegment} {localId(item.ref_segment_id)}
-          </span>
-        ) : null}
         {accepted ? <CheckIcon size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
         <span className={styles.cardActions}>
+          {onLocate && <Action label={m.locate} onClick={onLocate}><BookOpen size={14} /></Action>}
           {item.status === "rejected" ? null : accepted ? (
             <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", ids)}>
               <UndoIcon size={14} />
