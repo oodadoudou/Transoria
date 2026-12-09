@@ -480,7 +480,7 @@ export interface ProofreadingItem {
   tags?: string[];
 }
 
-export type ReviewIssue = "name" | "gender" | "pronoun" | "omission" | "mistranslation" | "residue" | "other";
+export type ReviewIssue = "name" | "gender" | "pronoun" | "omission" | "mistranslation" | "address" | "style" | "residue" | "other";
 
 export interface ReviewSuggestion {
   segment_id: string;
@@ -533,6 +533,8 @@ export type AssistantTool =
   | "scan_translation"
   | "glossary_check"
   | "batch_review"
+  | "chapters"
+  | "review_job"
   | "propose_edits"
   | "replace_text"
   | "table_read"

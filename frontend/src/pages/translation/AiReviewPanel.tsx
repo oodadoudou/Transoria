@@ -5,7 +5,7 @@ import { format, useMessages } from "@/locales";
 import type { AiReviewProgress } from "./useAiReview";
 import styles from "./AiReviewPanel.module.css";
 
-const ISSUE_ORDER: ReviewIssue[] = ["name", "gender", "pronoun", "omission", "mistranslation", "residue", "other"];
+const ISSUE_ORDER: ReviewIssue[] = ["name", "gender", "pronoun", "omission", "mistranslation", "address", "style", "residue", "other"];
 
 interface AiReviewBarProps {
   running: boolean;

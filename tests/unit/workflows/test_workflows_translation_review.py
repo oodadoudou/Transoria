@@ -44,7 +44,7 @@ def test_reply_parsing_keeps_known_ids_and_normalises_issues() -> None:
     raw = """```jsonl
 {"id": "0:2", "old": "他", "new": "她", "issue": "Gender", "reason": "敏智是女性"}
 {"id": "9:9", "old": "x", "new": "y", "issue": "name"}
-{"id": "0:3", "dst": "我走了。", "issue": "style", "reason": ""}
+{"id": "0:3", "dst": "我走了。", "issue": "tone", "reason": ""}
 not json
 ```"""
 

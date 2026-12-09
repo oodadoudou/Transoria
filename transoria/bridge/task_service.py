@@ -43,6 +43,7 @@ from transoria.domain import (
     SubtaskStatus,
     TaskKind,
     TaskStatus,
+    language_prompt_label,
 )
 from transoria.formats.scanner import scan_input_directory
 from transoria.llm.client import ChatRequest, HttpxChatTransport, LlmClient
@@ -112,7 +113,7 @@ from transoria.workflows.glossary_review.orchestrator import (
     GlossaryReviewOrchestrator,
     GlossaryReviewResult,
 )
-from transoria.workflows.translation.confidence import evaluate_segment_confidence
+from transoria.workflows.translation.confidence import evaluate_segment_confidence, source_script_char_count
 from transoria.workflows.translation.rules import (
     Glossary,
     ReplacementRule as TranslationReplacementRule,
@@ -447,12 +448,13 @@ class _RetranslateQualityReviewGroup:
 
 _RETRANSLATE_QUALITY_DECISIONS = {"accept_new", "keep_existing", "uncertain"}
 _RETRANSLATE_QUALITY_COMPARATOR_PROMPT = (
-    "You are a conservative Korean-to-Chinese translation quality comparator. "
+    "You are a conservative translation quality comparator for the source and "
+    "target languages given with each item. "
     "Do not translate, rewrite, or improve either candidate. Compare the "
     "existing translation and the new candidate against the source and "
     "choose whether the new candidate is safe to store. Judge accuracy before "
     "fluency or style. Check semantic fidelity, omission, addition, negation, "
-    "entities, numbers, Korean omitted subjects, speaker and addressee, pronouns, "
+    "entities, numbers, omitted subjects, speaker and addressee, pronouns, "
     "honorific register, names, titles, relationships, and terminology visible "
     "in the source and candidates. "
     "A merely smoother stylistic variant is not enough to replace the existing "
@@ -463,34 +465,50 @@ _RETRANSLATE_QUALITY_COMPARATOR_PROMPT = (
     "hallucination, omission, or a semantic/function mismatch. "
     "Compare total quality rather than requiring either candidate to be perfect. "
     "If both candidates have defects, choose accept_new when the new candidate "
-    "clearly reduces a more serious defect, especially untranslated Korean "
-    "source residue, while preserving the overall meaning. Residual-script "
+    "clearly reduces a more serious defect, especially untranslated source-language "
+    "residue, while preserving the overall meaning. Residual-script "
     "counts are mechanical evidence, not proof of quality; intentional names, "
     "symbols, abbreviations, and quoted forms may need to remain. In "
     "metalinguistic explanations, wordplay, abbreviations, and derivation chains "
     "such as A>B>C, preserve the number, order, and relationship of the steps for "
-    "the target reader; raw Hangul surface forms are not inherently safer. "
-    "Translating Korean lexical meanings or transliterating Korean phonetic forms "
-    "into Chinese or Latin is not by itself a hallucination and does not break the "
-    "chain. If the existing translation leaves full Korean words or clauses "
-    "untranslated while the candidate makes the explanation understandable and "
-    "keeps the chain structure, treat that as a substantive improvement. Isolated "
-    "Jamo initials may remain when they are evidence used by the explanation. "
-    "For Korean source and a Chinese target, a short Latin candidate may "
-    "restore a foreign name, title, phrase, or dialogue spelled phonetically "
-    "in Hangul, regardless of capitalization or word spacing. Accept this "
-    "only if the source sounds clearly correspond to the candidate words "
-    "and the meaning and function are preserved. An ordinary Korean sentence "
-    "translated semantically into English is a wrong-target translation, "
-    "not phonetic restoration: reject it even if its meaning is accurate. "
-    "Reject unrelated Latin prose, omissions, and uncertain phonetic matches. "
-    "An unchanged Korean source is not evidence that preservation is correct. "
+    "the target reader; raw source-script surface forms are not inherently safer. "
+    "Translating source lexical meanings or transliterating source phonetic forms "
+    "is not by itself a hallucination and does not break the chain. If the existing "
+    "translation leaves full source-language words or clauses untranslated while the "
+    "candidate makes the explanation understandable and keeps the chain structure, "
+    "treat that as a substantive improvement. Isolated source-script letters may "
+    "remain when they are evidence used by the explanation. "
+    "A short candidate in another script may restore a foreign name, title, phrase, "
+    "or dialogue spelled phonetically in the source script, regardless of "
+    "capitalization or word spacing. Accept this only if the source sounds clearly "
+    "correspond to the candidate words and the meaning and function are preserved. "
+    "An ordinary source sentence translated into a language other than the target "
+    "is a wrong-target translation, not phonetic restoration: reject it even if its "
+    "meaning is accurate. Reject unrelated prose, omissions, and uncertain phonetic "
+    "matches. An unchanged source text is not evidence that preservation is correct. "
     "Assess each candidate independently before comparing them. Choose accept_new "
     "when the new candidate is clearly better overall and safe to store, even if "
     "a minor imperfection remains. Choose keep_existing when the existing "
     "translation is at least as accurate or the new candidate introduces an equal "
     "or more serious error. Choose uncertain when the evidence is insufficient."
 )
+
+
+def _language(value: str) -> Language | None:
+    try:
+        return Language(value)
+    except ValueError:
+        return None
+
+
+def _residual_script_evidence(
+    existing: str, candidate: str, source_language: str, target_language: str
+) -> dict[str, int]:
+    source, target = _language(source_language), _language(target_language)
+    counts = (source_script_char_count(existing, source, target), source_script_char_count(candidate, source, target))
+    if counts[0] is None or counts[1] is None:
+        return {}
+    return {"existing_source_script_char_count": counts[0], "new_candidate_source_script_char_count": counts[1]}
 
 
 def _decode_retranslate_quality_decision(raw: str) -> _RetranslateQualityDecision:
@@ -834,17 +852,8 @@ def _is_preserved_nonprose_retranslation(
     return overlap / len(source_structure) >= 0.6
 
 
-def _uses_korean_retranslation_quality_review(
-    metadata: Mapping[str, object],
-) -> bool:
-    return (
-        metadata.get("source_language") == Language.KOREAN.value
-        and metadata.get("target_language")
-        in {
-            Language.CHINESE_SIMPLIFIED.value,
-            Language.CHINESE_TRADITIONAL.value,
-        }
-    )
+def _uses_retranslation_quality_review(metadata: Mapping[str, object]) -> bool:
+    return bool(metadata.get("source_language")) and bool(metadata.get("target_language"))
 
 
 def _latin_retranslation_drift_partner(
@@ -937,14 +946,6 @@ def _is_korean_jamo(char: str) -> bool:
         or 0xA960 <= codepoint <= 0xA97F
         or 0xD7B0 <= codepoint <= 0xD7FF
         or 0xFFA0 <= codepoint <= 0xFFDC
-    )
-
-
-def _korean_script_char_count(text: str) -> int:
-    return sum(
-        1
-        for char in text
-        if 0xAC00 <= ord(char) <= 0xD7A3 or _is_korean_jamo(char)
     )
 
 
@@ -3063,14 +3064,14 @@ class TaskService:
             return
         source_text = _retranslate_source_text(job.seg_data)
         if (
-            _uses_korean_retranslation_quality_review(job.metadata)
+            _uses_retranslation_quality_review(job.metadata)
             and not _is_preserved_nonprose_retranslation(source_text, new_dst)
         ):
             quality_fingerprint = _hash_text(
                 json.dumps(
                     [
                         fingerprint,
-                        _RETRANSLATE_QUALITY_COMPARATOR_PROMPT,
+                        self._retranslate_comparator_prompt(job.metadata),
                         source_text,
                         job.original_dst,
                         new_dst,
@@ -3384,14 +3385,9 @@ class TaskService:
                 "source": item.source_text,
                 "existing_translation": item.existing_dst,
                 "new_candidate": item.candidate_dst,
-                "residual_script_evidence": {
-                    "existing_korean_char_count": _korean_script_char_count(
-                        item.existing_dst
-                    ),
-                    "new_candidate_korean_char_count": _korean_script_char_count(
-                        item.candidate_dst
-                    ),
-                },
+                "residual_script_evidence": _residual_script_evidence(
+                    item.existing_dst, item.candidate_dst, item.source_language, item.target_language
+                ),
                 "derivation_chain_evidence": {
                     "source_step_separator_count": item.source_text.count(">"),
                     "existing_step_separator_count": item.existing_dst.count(">"),
@@ -3403,7 +3399,9 @@ class TaskService:
             for index, item in enumerate(items)
         ]
         system_prompt = (
-            _RETRANSLATE_QUALITY_COMPARATOR_PROMPT
+            self._retranslate_comparator_prompt(
+                {"source_language": first.source_language, "target_language": first.target_language}
+            )
             + " Review every item independently. Return exactly one JSON object "
             'matching {"decisions":{"<id>":{"decision":"accept_new|'
             'keep_existing|uncertain","reason":"..."}}}. Return every supplied '
@@ -3456,7 +3454,7 @@ class TaskService:
         source_language = str(metadata.get("source_language", ""))
         target_language = str(metadata.get("target_language", ""))
         system_prompt = (
-            _RETRANSLATE_QUALITY_COMPARATOR_PROMPT
+            self._retranslate_comparator_prompt(metadata)
             + " Return exactly one JSON object with keys "
             '"decision" and "reason". The decision must be one of '
             '"accept_new", "keep_existing", or "uncertain".'
@@ -3468,14 +3466,9 @@ class TaskService:
                 "source": source_text,
                 "existing_translation": existing_dst,
                 "new_candidate": candidate_dst,
-                "residual_script_evidence": {
-                    "existing_korean_char_count": _korean_script_char_count(
-                        existing_dst
-                    ),
-                    "new_candidate_korean_char_count": _korean_script_char_count(
-                        candidate_dst
-                    ),
-                },
+                "residual_script_evidence": _residual_script_evidence(
+                    existing_dst, candidate_dst, source_language, target_language
+                ),
                 "derivation_chain_evidence": {
                     "source_step_separator_count": source_text.count(">"),
                     "existing_step_separator_count": existing_dst.count(">"),
@@ -3738,7 +3731,7 @@ class TaskService:
         quality_fingerprint = _hash_text(
             json.dumps(
                 {
-                    "prompt": _RETRANSLATE_QUALITY_COMPARATOR_PROMPT,
+                    "prompt": self._retranslate_comparator_prompt(metadata),
                     "model_snapshot": job.model_snapshot,
                     "items": [
                         [item.source_text, item.existing_dst, item.candidate_dst]
@@ -6846,6 +6839,19 @@ class TaskService:
                 details={"reason": "missing_api_key"},
             )
         return profile
+
+    def _retranslate_comparator_prompt(self, metadata: Mapping[str, object]) -> str:
+        settings = self.settings_store.load_all()
+        preset = self._resolve_prompt_preset(
+            settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
+        )
+        if preset.is_system or not preset.system_prompt.strip():
+            return _RETRANSLATE_QUALITY_COMPARATOR_PROMPT
+        guidance = preset.system_prompt.strip()
+        for key in ("source_language", "target_language"):
+            language = _language(str(metadata.get(key, "")))
+            guidance = guidance.replace("{" + key + "}", language_prompt_label(language) if language else "")
+        return f"{_RETRANSLATE_QUALITY_COMPARATOR_PROMPT}\n\nThe user's review guidance, including language-specific rules:\n{guidance}"
 
     def _resolve_prompt_preset(
         self, preset_id: str | None, *, kind: PromptKind

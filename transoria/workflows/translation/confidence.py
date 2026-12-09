@@ -674,15 +674,30 @@ def _looks_like_latin_product_identifier(text: str) -> bool:
     )
 
 
+def _source_script_pattern(language: Language | None) -> re.Pattern[str] | None:
+    if language is Language.KOREAN:
+        return _KOREAN_SOURCE_SCRIPT_PATTERN
+    if language is Language.JAPANESE:
+        return _JAPANESE_KANA_PATTERN
+    policy = _SOURCE_SCRIPT_POLICIES.get(language)
+    return policy.character_pattern if policy is not None else None
+
+
 def _source_script_ratio(text: str, source_language: Language | None) -> float:
-    if source_language is Language.KOREAN:
-        return _ratio(_KOREAN_SOURCE_SCRIPT_PATTERN, text)
-    if source_language is Language.JAPANESE:
-        return _ratio(_JAPANESE_KANA_PATTERN, text)
-    policy = _SOURCE_SCRIPT_POLICIES.get(source_language)
-    if policy is not None:
-        return _ratio(policy.character_pattern, text)
-    return 0.0
+    pattern = _source_script_pattern(source_language)
+    return _ratio(pattern, text) if pattern is not None else 0.0
+
+
+def _foreign_source_pattern(source_language: Language | None, target_language: Language | None) -> re.Pattern[str] | None:
+    pattern = _source_script_pattern(source_language)
+    return None if pattern is _source_script_pattern(target_language) else pattern
+
+
+def source_script_char_count(text: str, source_language: Language | None, target_language: Language | None) -> int | None:
+    """None when the source script is unknown or the target is written in the same script."""
+
+    pattern = _foreign_source_pattern(source_language, target_language)
+    return None if pattern is None else len(pattern.findall(text))
 
 
 def _latin_number_tokens(text: str) -> list[str]:

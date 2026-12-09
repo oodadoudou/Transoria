@@ -761,15 +761,15 @@ def test_consistency_context_is_trimmed_only_for_large_name_sets(tmp_path) -> No
             for i in range(count)
         )
 
-    small = _build_character_consistency_prompt(instruction_prompt="", novel_background="", rows=rows(100))
+    small = _build_character_consistency_prompt(instruction_prompt="", novel_background="", rows=rows(100), target_language="简体中文")
     assert small.count(excerpt + "3") == 100
 
-    large = _build_character_consistency_prompt(instruction_prompt="", novel_background="", rows=rows(400))
+    large = _build_character_consistency_prompt(instruction_prompt="", novel_background="", rows=rows(400), target_language="简体中文")
     assert large.count(excerpt + "1") == 400
     assert large.count(excerpt + "2") == 0
 
     huge_count = 1000
-    huge = _build_character_consistency_prompt(instruction_prompt="", novel_background="", rows=rows(huge_count))
+    huge = _build_character_consistency_prompt(instruction_prompt="", novel_background="", rows=rows(huge_count), target_language="简体中文")
     per_row = CONSISTENCY_CONTEXT_BUDGET_CHARS // huge_count
     assert huge.count('"context": "' + "가" * per_row + '"') == huge_count
 

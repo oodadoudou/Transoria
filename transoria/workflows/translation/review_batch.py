@@ -23,6 +23,7 @@ from transoria.workflows.translation.rules import Glossary
 
 CONTEXT_BEFORE = 8
 CONTEXT_AFTER = 3
+MAX_CONTEXT = 120
 
 
 @dataclass(frozen=True)
@@ -42,21 +43,28 @@ class ReviewBatchOutcome:
     rejections: tuple[ReviewRejection, ...]
     usage: TokenUsage
     questions: tuple[ContextQuestion, ...] = ()
+    # Malformed or unverifiable findings about reviewed items, discarded without failing the group.
+    dropped: int = 0
 
 
 def _file_of(segment_id: str) -> str:
     return segment_id.split(":", 1)[0]
 
 
-def context_items(book: Sequence[ReviewItem], positions: Sequence[int], reviewed: set[str]) -> list[ReviewItem]:
+def context_items(
+    book: Sequence[ReviewItem], positions: Sequence[int], reviewed: set[str], size: int = 0
+) -> list[ReviewItem]:
+    """``size`` widens the window to that many paragraphs on each side, across chapter files."""
+
+    before, after = (size, size) if size else (CONTEXT_BEFORE, CONTEXT_AFTER)
     picked: dict[int, ReviewItem] = {}
     for position in positions:
         file_key = _file_of(book[position].segment_id)
-        for neighbour in range(position - CONTEXT_BEFORE, position + CONTEXT_AFTER + 1):
+        for neighbour in range(position - before, position + after + 1):
             if not 0 <= neighbour < len(book) or neighbour in picked:
                 continue
             item = book[neighbour]
-            if item.segment_id in reviewed or _file_of(item.segment_id) != file_key:
+            if item.segment_id in reviewed or (not size and _file_of(item.segment_id) != file_key):
                 continue
             picked[neighbour] = item
     return [picked[index] for index in sorted(picked)]
@@ -105,13 +113,22 @@ async def review_positions(
     allowed_issues: Sequence[str] = (),
     strict_reply: bool = False,
     on_usage: Callable[[TokenUsage], None] | None = None,
+    context_size: int = 0,
+    can_widen: bool = True,
 ) -> ReviewBatchOutcome:
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
-    context = context_items(book, positions, reviewed)
+    context = context_items(book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT))
     terms = matched_terms(glossary, [*items, *context])
+    base_prompt = system_prompt
     if strict_reply:
         system_prompt += "\nIf there are no findings, reply exactly OK."
+        if can_widen:
+            system_prompt += (
+                "\nIf an item cannot be judged from the supplied paragraphs, output "
+                '{"id": "<id>", "more_context": <paragraphs needed on each side>} for it instead of guessing; '
+                f"it is sent again once with up to {MAX_CONTEXT} paragraphs on each side."
+            )
         if allowed_issues:
             system_prompt += "\nFor this task, every edit and question must have an issue from: " + ", ".join(allowed_issues) + ". Skip other findings."
         if any(not item.src.strip() for item in items):
@@ -141,6 +158,8 @@ async def review_positions(
     translations = {key: item.dst for key, item in by_id.items()}
     edit_reply = _unwrap_review_reply(response.content) if strict_reply else response.content
     questions: list[ContextQuestion] = []
+    widen: dict[str, int] = {}
+    dropped = 0
     if strict_reply and edit_reply.strip() != "OK":
         lines = [line for line in edit_reply.splitlines() if line.strip()]
         supplied = {item.segment_id: item.dst for item in [*context, *items]}
@@ -158,11 +177,17 @@ async def review_positions(
                 record = json.loads(line)
             except ValueError:
                 record = None
-            if not isinstance(record, dict):
+            if not isinstance(record, dict) or str(record.get("id", "")).strip() not in by_id:
                 raise LlmRequestError("Invalid review reply: expected edit records or OK", code="review.invalid_reply")
+            wanted = record.get("more_context")
+            if "more_context" in record and str(record.get("id", "")).strip() in by_id:
+                if can_widen:
+                    widen[str(record["id"]).strip()] = wanted if type(wanted) is int and wanted > 0 else MAX_CONTEXT
+                continue
             fields = ("id", "question", "reason", "evidence", "context_segment_id", "context_quote")
             if not all(isinstance(record.get(key), str) and record[key].strip() for key in fields):
-                raise LlmRequestError("Invalid review reply: expected a grounded question, edit records or OK", code="review.invalid_reply")
+                dropped += 1
+                continue
             if allowed_issues and record.get("issue") not in allowed_issues:
                 continue
             finding = ContextQuestion(
@@ -170,10 +195,11 @@ async def review_positions(
                 evidence=record["evidence"].strip(), context_segment_id=record["context_segment_id"].strip(),
                 context_quote=record["context_quote"].strip(),
             )
-            item = by_id.get(finding.segment_id)
-            if (item is None or item.src.strip() or finding.evidence not in item.dst
+            item = by_id[finding.segment_id]
+            if (item.src.strip() or finding.evidence not in item.dst
                     or finding.context_quote not in supplied.get(finding.context_segment_id, "")):
-                raise LlmRequestError("Context question cites unavailable translation evidence; retry this range")
+                dropped += 1
+                continue
             questions.append(finding)
         edit_reply = "\n".join(edits)
     for proposal in parse_review_reply(edit_reply, items=translations):
@@ -188,12 +214,26 @@ async def review_positions(
             suggestions.append(outcome)
         elif isinstance(outcome, ReviewRejection):
             rejections.append(outcome)
+    if widen:
+        local = {item.segment_id: position for item, position in zip(items, positions)}
+        wider = await review_positions(
+            client=client, model=model, system_prompt=base_prompt, book=book,
+            positions=[local[key] for key in widen], glossary=glossary,
+            source_language=source_language, target_language=target_language, log_label=log_label,
+            review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
+            on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
+        )
+        suggestions.extend(wider.suggestions)
+        rejections.extend(wider.rejections)
+        questions.extend(wider.questions)
+        dropped += wider.dropped
     return ReviewBatchOutcome(
         reviewed=tuple(item.segment_id for item in items),
         suggestions=tuple(suggestions),
         rejections=tuple(rejections),
         usage=response.usage,
         questions=tuple(questions),
+        dropped=dropped,
     )
 
 

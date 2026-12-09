@@ -1,3 +1,4 @@
+import { BookA } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
 import { Button } from "@/components/Button";
@@ -31,7 +32,7 @@ interface ProposalsProps {
   onClose: () => void;
 }
 
-const ISSUE_ORDER: ReviewIssue[] = ["name", "gender", "pronoun", "omission", "mistranslation", "residue", "other"];
+const ISSUE_ORDER: ReviewIssue[] = ["name", "gender", "pronoun", "omission", "mistranslation", "address", "style", "residue", "other"];
 
 type Entry = { kind: "single"; item: AssistantProposal } | { kind: "batch"; name: string; items: AssistantProposal[] };
 
@@ -471,74 +472,60 @@ function UncertaintyCard({
 
   const replacements = item.replacements ?? [];
   const edited = item.status === "edited" && !!item.resolution;
-  const options = edited ? [item.resolution!] : replacements;
-  const comparisons = options.map(text => ({ text, diff: splitDiff(item.dst, text) }));
-  const before = comparisons.length === 1 ? comparisons[0].diff.before : null;
+  const options = (edited ? [item.resolution!] : item.status === "open" ? replacements : []).filter(text => text !== item.dst);
   const candidates = item.candidates.filter(text => text !== item.dst && !repeatsReplacement(text, item.dst, options));
   const evidence = item.evidence?.trim();
-  const context = item.context_quote?.trim();
+  const quotes = [evidence && !item.dst.includes(evidence) ? evidence : "", item.context_quote?.trim() ?? ""].filter(Boolean);
+  const removed = options.length === 1 ? splitDiff(item.dst, options[0]).before : null;
+  const tag = alignment ? m.alignmentFinding : item.src?.trim() ? "" : m.contextOnly;
+  const resolve = !resolved && mode === "none" ? onResolve : undefined;
 
   return (
     <article className={`${styles.card} ${styles.doubtCard} ${resolved ? styles.cardDone : ""}`.trim()}>
-      <header className={styles.doubtHeader}>
-        <div className={styles.doubtMeta}>
-          <span>{alignment ? m.alignmentFinding : item.src?.trim() ? m.modelFinding : m.contextOnly}</span>
-          <span className={styles.targetMeta} title={item.source_label}>{item.source_label}</span>
-          {statusLabel && <strong>{statusLabel}</strong>}
-        </div>
-        <h3 className={styles.uncertaintyQuestion}>{item.question}</h3>
-      </header>
+      <div className={styles.cardHead}>
+        <h3 className={styles.uncertaintyQuestion} title={item.source_label}>
+          {[statusLabel, tag].filter(Boolean).map(text => <span key={text} className={styles.doubtTag}>{text}</span>)}
+          {item.question}
+        </h3>
+        <span className={styles.cardActions}>
+          {resolve && <>
+            {!alignment && <Action label={m.decideTerm} disabled={busy} onClick={() => setMode("term")}><BookA size={14} /></Action>}
+            {!isRange && <Action label={m.manualEdit} disabled={busy} onClick={() => setMode("edit")}><EditIcon size={14} /></Action>}
+            <Action label={m.keepAsIs} disabled={busy} onClick={() => resolve(item.id, "keep")}><CloseIcon size={14} /></Action>
+          </>}
+        </span>
+      </div>
 
-      <dl className={styles.doubtPassages}>
+      <dl className={styles.doubtText}>
         {!!item.src?.trim() && <div>
-          <dt>{m.termSrc}</dt>
-          <dd>{item.src}</dd>
+          <dt>{m.doubtSource}</dt>
+          <dd className={styles.doubtSrc}>{item.src}</dd>
         </div>}
         {item.dst && <div>
-          <dt>{edited ? m.beforeEdit : m.currentTranslation}</dt>
-          <dd>{isRange && <small>{m.firstParagraph}</small>}
-            {before ? <>{before[0]}{before[1] && <del>{before[1]}</del>}{before[2]}</> : item.dst}
-          </dd>
+          <dt>{m.doubtTranslation}</dt>
+          <dd>{removed ? <>{removed[0]}<del>{removed[1]}</del>{removed[2]}</> : item.dst}</dd>
         </div>}
-        {comparisons.map(({ text, diff }) => (
-          <div className={styles.doubtSuggestion} key={text}>
-            <dt>{edited ? m.appliedTranslation : m.suggestedTranslation}</dt>
-            <dd>{diff.after[0]}{diff.after[1] && <ins>{diff.after[1]}</ins>}{diff.after[2]}</dd>
-            {!resolved && onResolve && <Button size="sm" disabled={busy}
-              onClick={() => onResolve(item.id, "edit", { dst: text })}>{m.accept}</Button>}
-          </div>
-        ))}
-        {item.status === "term_decided" && item.resolution && <div>
-          <dt>{m.resolvedTerm}</dt><dd>{item.resolution}</dd>
-        </div>}
-        {candidates.length > 0 && <div>
-          <dt>{m.possibleReadings}</dt>
-          <dd><ul className={styles.doubtCandidates}>{candidates.map(text => (
-            <li key={text}>{text}
-              {!resolved && !alignment && onResolve && !replacements.length && item.candidates.includes(item.dst)
-                && item.dst.trim() && text.includes(item.dst) && (
-                  <Action label={m.manualEdit} disabled={busy} onClick={() => { setDraft(text); setMode("edit"); }}>
-                    <EditIcon size={14} />
-                  </Action>
-                )}
-            </li>
-          ))}</ul></dd>
+        {options.map(text => {
+          const added = splitDiff(item.dst, text).after;
+          return <div key={text} className={styles.doubtFix}>
+            <dt>{m.doubtFix}</dt>
+            <dd>{added[0]}{added[1] && <ins>{added[1]}</ins>}{added[2]}</dd>
+            {resolve && <Action label={m.accept} primary disabled={busy}
+              onClick={() => resolve(item.id, "edit", { dst: text })}><CheckIcon size={14} /></Action>}
+          </div>;
+        })}
+        {!resolved && candidates.length > 0 && <div>
+          <dt>{m.doubtOptions}</dt>
+          <dd className={styles.doubtCandidates}>{candidates.map(text => <span key={text}>{text}</span>)}</dd>
         </div>}
       </dl>
 
-      <div className={styles.doubtBasis}>
-        {item.reason && <p><strong>{m.uncertaintyReason}</strong>{item.reason}</p>}
+      {item.reason && <details className={styles.doubtReason}>
+        <summary><strong>{m.doubtReason}</strong>{item.reason}</summary>
         {item.missing_evidence && <p><strong>{m.missingEvidence}</strong>{item.missing_evidence}</p>}
-        {(evidence || context) && <details>
-          <summary>{m.reviewEvidence}</summary>
-          {evidence && <blockquote>{evidence}</blockquote>}
-          {context && <blockquote><strong>{m.context}</strong>{context}</blockquote>}
-        </details>}
-        {item.model_reply && <details>
-          <summary>{m.turnReply}</summary>
-          <MiniMarkdown text={item.model_reply} />
-        </details>}
-      </div>
+        {quotes.map(text => <blockquote key={text}>{text}</blockquote>)}
+        {item.model_reply && <MiniMarkdown text={item.model_reply} />}
+      </details>}
       {!resolved && onResolve ? (
         mode === "edit" ? (
           <div className={styles.uncertaintyForm}>
@@ -613,19 +600,7 @@ function UncertaintyCard({
               </Button>
             </div>
           </div>
-        ) : (
-          <div className={styles.uncertaintyActions}>
-            <Button size="sm" variant="quiet" disabled={busy} onClick={() => onResolve(item.id, "keep")}>
-              {m.keepAsIs}
-            </Button>
-            {!isRange && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("edit")}>
-              {m.manualEdit}
-            </Button>}
-            {!alignment && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("term")}>
-              {m.decideTerm}
-            </Button>}
-          </div>
-        )
+        ) : null
       ) : null}
     </article>
   );

@@ -235,8 +235,8 @@ _GLOSSARY_REVIEW_SYSTEM_ZH = """\
 要求：
 - 只依据术语本身、已有译文、分类、出现频率、参考文本和小说背景判断。
 - 保留合理且无需修改的术语。
-- 译文明显错误、含义不完整或命名不稳定时，给出更合适的中文译文。
-- 分类不准确时，给出更合适的中文分类。
+- 译文明显错误、含义不完整或命名不稳定时，给出更合适的 {target_language} 译文。
+- 分类不准确时，给出更合适的 {target_language} 分类。
 - 非术语、噪音、乱码、普通语气词或不应进入术语表的条目应标记删除。
 - 理由必须简短、具体。"""
 
@@ -246,8 +246,8 @@ Task: review a novel glossary against reference text and decide whether each ter
 Requirements:
 - Judge only from the term, current translation, category, frequency, reference text, and novel background.
 - Keep entries that are reasonable and need no change.
-- Suggest a better Chinese translation when the current translation is wrong, incomplete, or inconsistent.
-- Suggest a better Chinese category when the category is inaccurate.
+- Suggest a better {target_language} translation when the current translation is wrong, incomplete, or inconsistent.
+- Suggest a better {target_language} category when the category is inaccurate.
 - Mark non-terms, noise, corrupt text, generic particles, or entries that should not be in a glossary for deletion.
 - Reasons must be short and specific."""
 

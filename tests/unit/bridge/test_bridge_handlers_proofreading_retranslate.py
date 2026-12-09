@@ -1276,8 +1276,8 @@ def test_single_retranslate_quality_review_rejection_overrides_structure(
     comparison = json.loads(messages[-1]["content"])
     evidence = comparison["residual_script_evidence"]
     assert evidence == {
-        "existing_korean_char_count": 16,
-        "new_candidate_korean_char_count": 5,
+        "existing_source_script_char_count": 16,
+        "new_candidate_source_script_char_count": 5,
     }
     assert comparison["derivation_chain_evidence"] == {
         "source_step_separator_count": 6,
@@ -1456,15 +1456,17 @@ def test_single_retranslate_quality_review_failure_keeps_existing(
 
 
 @pytest.mark.parametrize("source_language", [Language.ENGLISH, Language.JAPANESE])
-def test_single_retranslate_quality_review_is_korean_only(
+def test_single_retranslate_quality_review_covers_every_language_with_user_guidance(
     tmp_path: Path,
     source_language: Language,
 ):
-    transport = _StubTransport(
-        translations_by_key={"0": "新的中文译文。"},
-        judge_fail=True,
-    )
+    transport = _StubTransport(translations_by_key={"0": "新的中文译文。"})
     service = _make_service(tmp_path, transport=transport)
+    PromptPresetStore(
+        path=service.prompts_cache_root / "prompts.translation_review.json", kind=PromptKind.TRANSLATION_REVIEW,
+    ).save([PromptPreset(id="mine", name="mine", kind=PromptKind.TRANSLATION_REVIEW,
+                         system_prompt="{source_language} 的敬语按人物关系判断。")])
+    service.settings_store.save_partial("app", {"active_translation_review_prompt_id": "mine"})
     router = BridgeRouter()
     register(router, service=service)
     source = "Source sentence." if source_language is Language.ENGLISH else "原文です。"
@@ -1478,12 +1480,16 @@ def test_single_retranslate_quality_review_is_korean_only(
         "proofreading.retranslate_segment",
         {"task_id": "translation-pf-rt-1", "segment_id": "0:0"},
     )
-    final = _wait_for_status(service, response["request_id"], {"completed", "failed"})
+    final = _wait_for_status(service, response["request_id"], {"completed", "failed", "unresolved"})
 
     assert final["status"] == "completed", final
-    assert len(transport.requests) == 1
-    snapshot = service.cache.load("translation-pf-rt-1")
-    assert _read_segment_dst(snapshot, "0:0") == "新的中文译文。"
+    assert len(transport.requests) == 2
+    system, comparison = (m["content"] for m in (transport.requests[-1]["messages"][0], transport.requests[-1]["messages"][-1]))
+    assert "Korean" not in system and "Chinese" not in system
+    assert "的敬语按人物关系判断。" in system and "{source_language}" not in system
+    assert json.loads(comparison)["residual_script_evidence"] == {
+        "existing_source_script_char_count": 0, "new_candidate_source_script_char_count": 0,
+    }
 
 
 def test_single_retranslate_quality_reviews_share_dynamic_batch(tmp_path: Path):

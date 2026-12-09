@@ -15,6 +15,7 @@ from openpyxl import Workbook
 
 from tests.helpers.transport import QueuedTransport, TransportResult
 from tests.unit.bridge.test_bridge_handlers_assistant import _env, _text_reply, _tool_reply
+from transoria.domain import Language
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.assistant import build_assistant_handlers, resolve_paths
 from transoria.bridge.handlers.assistant_apply import Applier, TaskAccess, load_workspace
@@ -27,7 +28,7 @@ from transoria.model_profiles import ModelProfileStore
 from transoria.runtime.cache import TaskCache
 from transoria.workflows.assistant.align import align_books
 from transoria.workflows.assistant.books import BookText, load_book, write_book_edits
-from transoria.workflows.assistant.job import _applicable_term_decisions, should_create_job
+from transoria.workflows.assistant.job import _applicable_term_decisions
 from transoria.workflows.assistant.tools import batch_positions, run_tool
 from transoria.workflows.assistant.workspace import BookInfo, Workspace
 
@@ -266,7 +267,7 @@ def test_reverse_model_only_says_done_has_zero_reviewed_coverage(tmp_path: Path)
     # Supply plenty of bare "完成" replies — backend must stop after MAX_NO_PROGRESS_ROUNDS per unit, NOT loop infinitely.
     transport = QueuedTransport(responses=[_text_reply("已完成全部检查。") for _ in range(20)])
     env = _env(tmp_path, transport)
-    started = env.call("send", {"message": "校对整本书", "sources": records, "max_steps_per_round": 2, "backoff_base": 0.0})
+    started = env.call("send", {"message": "校对整本书", "mode": "job", "sources": records, "max_steps_per_round": 2, "backoff_base": 0.0})
     state = env.wait(started["session_id"])
 
     assert state["job"]["status"] == "partial"
@@ -357,7 +358,7 @@ def test_adversarial_unattended_job_ch1_skips_ch2_loops_same_seg_ch3_succeeds_an
     env = _env(tmp_path, transport)
     # Also ensure review model is configured so Ch 3 executes real batch_review!
     env.settings.save_partial("app", {"active_translation_review_model_id": "agent"})
-    started = env.call("send", {"message": "校对整本书", "sources": records, "max_steps_per_round": 2, "backoff_base": 0.0})
+    started = env.call("send", {"message": "校对整本书", "mode": "job", "sources": records, "max_steps_per_round": 2, "backoff_base": 0.0})
     state = env.wait(started["session_id"])
 
     assert state["job"]["status"] == "partial"
@@ -407,6 +408,7 @@ def test_budget_checked_inside_relay_loop_and_version_pin_on_resume(tmp_path: Pa
         "send",
         {
             "message": "校对整本书",
+            "mode": "job",
             "sources": records,
             "max_steps_per_round": 1,
             "budget_tokens": 100,
@@ -472,7 +474,7 @@ def test_work_scoped_term_decisions_and_alignment_gaps_are_not_findings(tmp_path
     records, _ = resolve_paths([str(bi_epub), str(tg_epub)])
     transport = QueuedTransport(responses=[_text_reply("完成。") for _ in range(5)])
     env = _env(tmp_path, transport)
-    started = env.call("send", {"message": "校对整本书", "sources": records, "max_steps_per_round": 1, "backoff_base": 0.0})
+    started = env.call("send", {"message": "校对整本书", "mode": "job", "sources": records, "max_steps_per_round": 1, "backoff_base": 0.0})
     env.wait(started["session_id"])
 
     unc = env.call("uncertainties", {"session_id": started["session_id"]})["uncertainties"]
@@ -521,11 +523,8 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
     env = _env(tmp_path, transport)
     # Explicitly test single-model (no separate review model) read-verified flow here.
     env.settings.save_partial("app", {"active_translation_review_model_id": ""})
-    dummy_ws = Workspace.build([(BookInfo("1", "novel.epub", "epub", None, None), [{"segment_id": "0:0", "src": "", "dst": "hi"}])])
-    assert should_create_job("这个名字出现过几次？", dummy_ws) is False
-    assert should_create_job("校对整本书", dummy_ws) is True
 
-    started = env.call("send", {"message": "校对整本书", "sources": records, "max_steps_per_round": 1, "backoff_base": 0.0})
+    started = env.call("send", {"message": "校对整本书", "mode": "job", "sources": records, "max_steps_per_round": 1, "backoff_base": 0.0})
     session_id = started["session_id"]
     state = env.wait(session_id)
     assert state["job"]["status"] == "completed"
@@ -615,7 +614,7 @@ def test_accept_during_partial_chapter_resumes_remaining_passage(tmp_path: Path)
         _text_reply("已审第二段。\nREVIEWED"),
     ])
     env = _env(tmp_path, transport)
-    session_id = env.send_with("校对整本书", sources=records, max_steps_per_round=1, budget_tokens=164)
+    session_id = env.send_with("校对整本书", mode="job", sources=records, max_steps_per_round=1, budget_tokens=164)
     before = env.wait(session_id)["job"]
     assert before["pause_reason"] == "budget_exceeded"
     assert before["counts"]["done"] == 0 and before["coverage"]["reviewed_total"] == 1
@@ -671,7 +670,7 @@ def test_missing_target_stays_in_final_gaps(tmp_path):
     path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>未完成。</p>"])], title="书")
     records, _ = resolve_paths([str(path)])
     env = _env(tmp_path, QueuedTransport(responses=[_text_reply("提前结束") for _ in range(10)]))
-    sid = env.send("校对全书", sources=records)
+    sid = env.send_with("校对全书", sources=records, mode="job")
     path.rename(tmp_path / "moved.epub")
     env.call("job_action", {"session_id": sid, "action": "retry_failed"})
     state = env.wait(sid)["job"]
@@ -686,7 +685,7 @@ def test_batch_requires_valid_receipt_and_inherits_focus(tmp_path, reply, review
     call = _tool_reply(("batch_review", {"segment_ids": ["1/0:0"], "focus": "保留旧称呼"}))
     transport = QueuedTransport(responses=[call, _text_reply(reply), _text_reply("结束")] * 5)
     env = _env(tmp_path, transport)
-    sid = env.send_with("校对全书，仅查敬语", sources=records, identity="小说责编")
+    sid = env.send_with("校对全书，仅查敬语", mode="job", sources=records, identity="小说责编")
     job = env.wait(sid)["job"]
     assert job["coverage"]["reviewed_total"] == reviewed
     assert job["status"] == ("completed" if reviewed else "partial")
@@ -694,8 +693,8 @@ def test_batch_requires_valid_receipt_and_inherits_focus(tmp_path, reply, review
     assert prompts and all(all(s in str(messages) for s in ("保留旧称呼", "小说责编", "仅查敬语")) for messages in prompts)
 
 
-@pytest.mark.parametrize(("configured", "expected"), [(2, 2), (12, 8)])
-def test_whole_book_parallel_batches_respect_model_limit_and_review_each_target_once(tmp_path, configured, expected):
+@pytest.mark.parametrize(("limits", "expected"), [({"concurrency_limit": 2}, 2), ({"rpm_limit": 6000}, 10), ({"concurrency_limit": 16}, 10)])
+def test_whole_book_parallel_batches_follow_model_limits_and_review_each_target_once(tmp_path, limits, expected):
     paragraphs = 200
     ids = [f"1/0:{i}" for i in range(paragraphs)]
     path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>这是第{i}段。</p>" for i in range(paragraphs)])])
@@ -723,8 +722,8 @@ def test_whole_book_parallel_batches_respect_model_limit_and_review_each_target_
 
     transport = ParallelTransport()
     env = _env(tmp_path, transport)
-    ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": configured})
-    job = env.wait(env.send("校对全书，只查人称性别", sources=sources))["job"]
+    ModelProfileStore.from_cache_root(env.root / "cache").update("agent", limits)
+    job = env.wait(env.send_with("校对全书，只查人称性别", sources=sources, mode="job"))["job"]
     assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == paragraphs
     assert transport.peak == expected
     assert sorted(sid for group in transport.reviewed for sid in group) == sorted(ids)
@@ -734,7 +733,6 @@ def test_whole_book_parallel_batches_respect_model_limit_and_review_each_target_
 @pytest.mark.parametrize("failure", ["invalid", "filtered"])
 def test_failed_batch_keeps_sibling_coverage_and_retries_only_missing_segments(tmp_path, monkeypatch, failure):
     monkeypatch.setattr("transoria.workflows.assistant.session.REVIEW_GROUP", 1)
-    monkeypatch.setattr("transoria.bridge.handlers.assistant.MAX_REVIEW_CONCURRENCY", 1)
     path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"])])
     sources, _ = resolve_paths([str(path)])
     ids = ["1/0:0", "1/0:1"]
@@ -743,7 +741,8 @@ def test_failed_batch_keeps_sibling_coverage_and_retries_only_missing_segments(t
     filtered = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
     transport = QueuedTransport(responses=[call, _text_reply("OK"), *([bad, bad] if failure == "invalid" else [filtered])])
     env = _env(tmp_path, transport)
-    sid = env.send("校对全书", sources=sources)
+    ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": 1})
+    sid = env.send_with("校对全书", sources=sources, mode="job")
     state = env.wait(sid)
     assert state["job"]["status"] == "partial"
     assert state["job"]["coverage"]["reviewed_total"] == 1
@@ -767,7 +766,7 @@ def test_invalid_review_reply_recovers_in_place(tmp_path):
     transport = QueuedTransport(responses=[_tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})),
                                            _text_reply('{"id":"unknown"}'), _text_reply("OK"), _text_reply("完成")])
     env = _env(tmp_path, transport)
-    state = env.wait(env.send("校对全书", sources=sources))
+    state = env.wait(env.send_with("校对全书", sources=sources, mode="job"))
     assert state["job"]["status"] == "completed" and state["job"]["coverage"]["reviewed_total"] == 1
     assert len(transport.captured) == 4
 
@@ -786,7 +785,7 @@ def test_wrapped_review_reply_preserves_evidence_checks(tmp_path, wrapper):
     transport = QueuedTransport(responses=[_tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})),
                                            reply, _text_reply("完成") if valid else reply])
     env = _env(tmp_path, transport)
-    session_id = env.send("校对全书", sources=sources)
+    session_id = env.send_with("校对全书", sources=sources, mode="job")
     state = env.wait(session_id)
     assert state["job"]["coverage"]["reviewed_total"] == int(valid)
     assert len(env.proposals(session_id)) == int(valid and wrapper != "fenced_ok")
@@ -804,7 +803,7 @@ def test_old_chat_usage_is_not_charged_to_new_job(tmp_path):
     ])
     env = _env(tmp_path, transport)
     sid = env.send("你好", sources=records)
-    env.call("send", {"session_id": sid, "message": "校对全书", "budget_tokens": 4000})
+    env.call("send", {"session_id": sid, "message": "校对全书", "mode": "job", "budget_tokens": 4000})
     job = env.wait(sid)["job"]
     assert job["status"] == "completed" and 0 < job["tokens_used"] < 4000
 
@@ -817,7 +816,7 @@ def test_missing_before_first_run_recovers_after_file_returns(tmp_path):
         _tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})), _text_reply("OK"), _text_reply("完成"),
     ])
     env = _env(tmp_path, transport)
-    sid = env.send("校对全书", sources=records)
+    sid = env.send_with("校对全书", sources=records, mode="job")
     state = env.wait(sid)["job"]
     assert state["status"] == "partial" and not transport.captured
     moved.rename(path)
@@ -826,26 +825,106 @@ def test_missing_before_first_run_recovers_after_file_returns(tmp_path):
     assert state["status"] == "completed" and state["coverage"]["reviewed_total"] == 1
 
 
-def test_chapter_scope_uses_printed_headings_not_file_numbers():
+def test_job_ranges_come_from_the_model_and_chapters_lists_printed_headings():
     from transoria.workflows.assistant.job import build_job
 
     book = BookInfo("1", "target", "txt", None, None)
-    titles = ["目录", "第一章", "甲", "第二章", "乙", "第三章", "丙", "第四章", "丁"]
-    workspace = Workspace.build([(book, [{"segment_id": f"0:{i}", "dst": t} for i, t in enumerate(titles)])])
-    job = build_job(workspace, goal="只校对第 2 至 3 章")
-    assert [(u.start_id, u.end_id) for u in job.units] == [("1/0:3", "1/0:4"), ("1/0:5", "1/0:6")]
-    assert should_create_job("只查第二章至第三章", workspace)
-    unresolved = build_job(workspace, goal="只校对第3至5章")
-    assert len(unresolved.units) == 1 and unresolved.units[0].status == "failed"
+    titles = ["第一章", "甲", "第二章", "乙", "第三章", "丙"]
+    workspace = Workspace.build([(book, [{"segment_id": f"{i // 2}:{i}", "dst": t} for i, t in enumerate(titles)])])
+    outline = run_tool(workspace, ToolCall("c", "chapters", {"book": "1"})).text.splitlines()
+    assert outline[2:4] == ["  2. 第二章 | 1/1:2..1/1:3 (2)", "  3. 第三章 | 1/2:4..1/2:5 (2)"]
+    job = build_job(workspace, goal="审核前两章", ranges=[{"start_id": "1/0:0", "end_id": "1/1:3"}], issues=["address"])
+    assert [(u.start_id, u.end_id) for u in job.units] == [("1/0:0", "1/0:1"), ("1/1:2", "1/1:3")]
+    assert job.issues == ["address"] and type(job).from_dict(job.to_dict()).ranges == job.ranges
+
+
+def test_model_starts_scoped_job_and_only_requested_issue_kinds_are_kept(tmp_path):
+    ids = [f"1/0:{i}" for i in range(60)]
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>这是第{i}段。</p>" for i in range(60)])])
+    sources, _ = resolve_paths([str(path)])
+
+    class Transport:
+        def __init__(self):
+            self.steps = 0
+            self.briefs = []
+
+        async def execute(self, url, headers, payload, timeout):
+            if payload.get("tools"):
+                self.steps += 1
+                return {
+                    1: _tool_reply(("review_job", {"ranges": [{"start_id": ids[20], "end_id": ids[59]}],
+                                                   "issues": ["address"], "focus": "只查称呼"})),
+                    3: _tool_reply(("batch_review", {"start_id": ids[20], "end_id": ids[59]})),
+                }.get(self.steps, _text_reply("好"))
+            text = payload["messages"][-1]["content"]
+            self.briefs.append(text)
+            first = json.loads(text.split("[Review]\n", 1)[1].splitlines()[0])["id"]
+            second = json.loads(text.split("[Review]\n", 1)[1].splitlines()[1])["id"]
+            n1, n2 = (int(i.rsplit(":", 1)[1]) for i in (first, second))
+            return _text_reply("\n".join([
+                json.dumps({"id": first, "old": f"第{n1}段", "new": f"第{n1}节", "issue": "address", "reason": "称呼"}),
+                json.dumps({"id": second, "old": "这是", "new": "此乃", "issue": "style", "reason": "润色"}),
+            ]))
+
+    transport = Transport()
+    env = _env(tmp_path, transport)
+    sid = env.send("审核第21段之后的称呼", sources=sources)
+    state = env.wait(sid)
+    job = state["job"]
+    assert job["status"] == "completed" and job["issues"] == ["address"]
+    assert job["coverage"]["reviewed_total"] == 40
+    assert {p["issue"] for p in env.proposals(sid)} == {"address"} and len(env.proposals(sid)) == 2
+    assert all("只保留的问题类别：address" in brief for brief in transport.briefs)
+
+
+def test_conflicting_name_change_becomes_one_question_and_later_groups_see_known_names(tmp_path, monkeypatch):
+    monkeypatch.setattr("transoria.workflows.assistant.session.REVIEW_GROUP", 1)
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>莱德允来了。</p>", "<p>莱德允走了。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    ids = ["1/0:0", "1/0:1"]
+    new_names = iter(["雷德润", "莱德润"])
+
+    class Transport:
+        def __init__(self):
+            self.briefs = []
+            self.steps = 0
+
+        async def execute(self, url, headers, payload, timeout):
+            if payload.get("tools"):
+                self.steps += 1
+                return _tool_reply(("batch_review", {"segment_ids": ids})) if self.steps == 1 else _text_reply("好")
+            text = payload["messages"][-1]["content"]
+            self.briefs.append(text)
+            sid = json.loads(text.split("[Review]\n", 1)[1].splitlines()[0])["id"]
+            name = next(new_names)
+            return _text_reply(json.dumps({"id": sid, "old": "莱德允", "new": name, "issue": "name", "reason": "译名",
+                                           "term": "레드윤", "term_to": name}))
+
+    transport = Transport()
+    env = _env(tmp_path, transport)
+    ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": 1})
+    sid = env.send("检查人名", sources=sources)
+    env.wait(sid)
+    [kept] = env.proposals(sid)
+    [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert kept["suggested_dst"] == "雷德润来了。"
+    assert question["segment_id"] == ids[1] and question["candidates"] == ["雷德润", "莱德润"]
+    assert question["replacements"] == ["雷德润走了。", "莱德润走了。"]
+    assert "已建议的译名改法：레드윤 → 雷德润" in transport.briefs[1]
 
 
 def test_monolingual_scan_and_excluded_replacement():
-    book = BookInfo("b", "译文", "epub", None, None)
-    lines = ["文彩赫说道：“请坐。”"] * 4 + ["文采赫问道：“OK 吗？”", "这段完整的正文在两个段落中重复。"] * 2
+    book = BookInfo("b", "译文", "epub", Language.KOREAN, Language.CHINESE_SIMPLIFIED)
+    lines = ["文彩赫说道：“请坐。”"] * 4 + ["文采赫问道：“OK 그래，Oh my god 吗？”", "这段完整的正文在两个段落中重复。"] * 2
     ws = Workspace.build([(book, [{"segment_id": f"0:{i}", "dst": t} for i, t in enumerate(lines)])])
     report = run_tool(ws, ToolCall("scan", "scan_translation", {"book": "b"}))
     assert report.ok and "文采赫 ×2 / 文彩赫 ×4" in report.text
-    assert "foreign text OK" in report.text and "duplicate of" in report.text and not report.read_ids
+    assert all(f"foreign text {word}" in report.text for word in ("그래", "Oh", "god"))
+    assert "foreign text OK" not in report.text
+    assert "duplicate of" in report.text and not report.read_ids
+    english = BookInfo("e", "English", "epub", Language.FRENCH, Language.ENGLISH)
+    prose = Workspace.build([(english, [{"segment_id": "0:0", "dst": "She sat down and smiled. 好"}])])
+    assert run_tool(prose, ToolCall("scan", "scan_translation", {"book": "e"})).text.startswith("[e/0:0] foreign text 好\n")
     args = {"find": "文彩赫", "replace": "文采赫", "exclude_segment_ids": ["译文/0:1"]}
     preview = run_tool(ws, ToolCall("preview", "replace_text", {**args, "preview": True}))
     edited = run_tool(ws, ToolCall("edit", "replace_text", args))
@@ -861,7 +940,7 @@ def test_confirming_one_ambiguous_work_preserves_other_targets(tmp_path):
     records, _ = resolve_paths([str(p) for p in paths])
     transport = QueuedTransport(responses=[_text_reply("未审") for _ in range(10)])
     env = _env(tmp_path, transport)
-    sid = env.send("校对全书", sources=records)
+    sid = env.send_with("校对全书", sources=records, mode="job")
     assert env.wait(sid)["job"]["status"] == "pending_confirm"
     env.call("job_action", {"session_id": sid, "action": "confirm_targets", "target_ids": ["2"]})
     state = env.wait(sid)
@@ -878,7 +957,7 @@ def test_unattended_questions_go_to_final_review_without_a_continue_click(tmp_pa
         _text_reply("OK"), _text_reply("结束"),
     ])
     env = _env(tmp_path, transport)
-    sid = env.send("校对全书", sources=sources)
+    sid = env.send_with("校对全书", sources=sources, mode="job")
     state = env.wait(sid)
     assert state["job"]["status"] == "completed"
     assert state["uncertainty_count"] == 1
@@ -907,7 +986,8 @@ def test_context_only_batch_checks_neighbour_and_returns_grounded_question(tmp_p
     if not valid_quote:
         assert questions == [] and env.proposals(session_id) == []
         steps = env.call("poll", {"session_id": session_id})["events"]
-        assert any(e.get("tool") == "batch_review" and not e["ok"] for e in steps)
+        assert any(e.get("tool") == "batch_review" and e["ok"] for e in steps)
+        assert "malformed findings dropped: 1" in str(transport.captured[2]["payload"]["messages"])
         return
     [item] = questions
     assert item["src"] == "" and item["origin"] == "model" and item["reason"] == finding["reason"]
@@ -915,3 +995,92 @@ def test_context_only_batch_checks_neighbour_and_returns_grounded_question(tmp_p
     assert env.proposals(session_id) == []
     request = transport.captured[1]["payload"]["messages"][-1]["content"]
     assert "屋里只有姐姐" in request and "她仍在屋里回答" in request
+
+
+def test_reviewer_asks_for_more_context_and_main_model_can_widen_it(tmp_path):
+    paragraphs = [f"<p>第{i}段。</p>" for i in range(30)]
+    path = _make_epub(tmp_path / "书.epub", [("a.xhtml", paragraphs[:15]), ("b.xhtml", paragraphs[15:])])
+    sources, _ = resolve_paths([str(path)])
+    target = "1/1:20"
+
+    class Transport:
+        def __init__(self):
+            self.context_sizes = []
+            self.steps = 0
+
+        async def execute(self, url, headers, payload, timeout):
+            if payload.get("tools"):
+                self.steps += 1
+                call = ("batch_review", {"segment_ids": [target], "context": 2})
+                return _tool_reply(call) if self.steps == 1 else _text_reply("好")
+            text = payload["messages"][-1]["content"]
+            context = text.split("[Context] read-only\n", 1)[1].split("\n\n", 1)[0].splitlines()
+            self.context_sizes.append(len(context))
+            if len(self.context_sizes) == 1:
+                return _text_reply(json.dumps({"id": target, "more_context": 6}))
+            return _text_reply(json.dumps({"id": target, "old": "第20段", "new": "第二十段", "issue": "other", "reason": "前文用汉字"}))
+
+    transport = Transport()
+    env = _env(tmp_path, transport)
+    sid = env.send("检查第20段", sources=sources)
+    env.wait(sid)
+    assert transport.context_sizes == [4, 12]
+    assert [p["suggested_dst"] for p in env.proposals(sid)] == ["第二十段。"]
+
+
+def test_content_filter_is_narrowed_to_the_blocked_paragraph(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", [f"<p>第{i}段。</p>" for i in range(5)])])
+    sources, _ = resolve_paths([str(path)])
+    ids = [f"1/0:{i}" for i in range(5)]
+    blocked = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+
+    class Transport:
+        def __init__(self):
+            self.steps = 0
+            self.sizes = []
+
+        async def execute(self, url, headers, payload, timeout):
+            if payload.get("tools"):
+                self.steps += 1
+                return _tool_reply(("batch_review", {"segment_ids": ids})) if self.steps == 1 else _text_reply("好")
+            review = payload["messages"][-1]["content"].split("[Review]\n", 1)[1].split("\n\n", 1)[0]
+            self.sizes.append(len(review.splitlines()))
+            return blocked if ids[3] in review else _text_reply("OK")
+
+    transport = Transport()
+    env = _env(tmp_path, transport)
+    sid = env.send("检查这一章", sources=sources)
+    env.wait(sid)
+    assert transport.sizes == [5, 2, 3, 1, 2, 1, 1]
+    steps = env.call("poll", {"session_id": sid})["events"]
+    [tool] = [e for e in steps if e.get("tool") == "batch_review"]
+    assert tool["ok"] and tool["summary"] == "0/4"
+
+
+def test_name_consistency_compares_the_same_source_name_only():
+    from transoria.workflows.assistant.renames import name_conflict
+
+    known: dict[tuple[str, str], str] = {}
+    assert name_conflict("그룹장", "主管", "人事主管站起来。", "书", known) is None
+    assert name_conflict("장수근", "张秀根", "张秀根打来电话。", "书", known) is None
+    assert name_conflict("그룹장", "集团长", "连集团长都知道。", "书", known) == ("主管", "连主管都知道。")
+    assert name_conflict("그룹장", "集团长", "集团长。", "另一本书", known) is None
+
+
+def test_job_round_does_not_reread_reviewed_paragraphs_but_can_search(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>甲。</p>", "<p>乙。</p>", "<p>丙。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    ids = ["1/0:0", "1/0:1", "1/0:2"]
+    transport = QueuedTransport(responses=[
+        _tool_reply(("overview", {})),
+        _tool_reply(("batch_review", {"start_id": ids[0], "end_id": ids[-1]})), _text_reply("OK"),
+        _tool_reply(("read", {"start_id": ids[0], "end_id": ids[-1]}), ("search", {"query": "甲"})),
+        _text_reply("完成，无问题。"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("校对全书", sources=sources, mode="job")
+    state = env.wait(sid)
+    assert state["job"]["status"] == "completed"
+    tools = {e["tool"]: e["summary"] for e in state["events"] if e["kind"] == "tool"}
+    assert tools["overview"] == "in checkpoint" and tools["read"] == "already reviewed"
+    assert tools["search"] != "already reviewed"

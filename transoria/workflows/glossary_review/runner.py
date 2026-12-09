@@ -172,6 +172,7 @@ class GlossaryReviewSubtaskRunner:
                 instruction_prompt=instruction_prompt,
                 novel_background=str(payload.get("novel_background", "")),
                 rows=payload_rows,
+                target_language=language_prompt_label(self.target_language),
             )
         else:
             user_prompt = _build_user_prompt(
@@ -432,6 +433,7 @@ def _build_character_consistency_prompt(
     instruction_prompt: str,
     novel_background: str,
     rows: tuple[Mapping[str, object], ...],
+    target_language: str,
 ) -> str:
     context_limit = CONSISTENCY_CONTEXT_BUDGET_CHARS // max(1, len(rows))
     row_payload = [
@@ -458,12 +460,11 @@ def _build_character_consistency_prompt(
         (
             "[Rules]\n"
             "This is the final safety pass after all normal glossary review rounds. "
-            "Only check character-name consistency across source languages. Korean "
-            "names are the main risk: the same Hangul name, spacing variant, honorific "
-            "form, nickname, or partial mention may receive different Chinese names. "
-            "Also handle Japanese, Chinese, and other supported source languages when "
-            "rows clearly refer to the same named person or stable alias. Make Chinese "
-            "dst names and character info/category labels consistent. Use category "
+            "Only check character-name consistency. The same source name, spacing variant, "
+            "honorific form, nickname, or partial mention may receive different translated "
+            "names; handle every source language when rows clearly refer to the same named "
+            f"person or stable alias. Make the {target_language} dst names and character "
+            "info/category labels consistent. Use category "
             "or modify_category when entries for the same character use conflicting "
             "character labels, including gender, role type, alias type, or another "
             "user-defined category meaning. Choose the label best supported by context "

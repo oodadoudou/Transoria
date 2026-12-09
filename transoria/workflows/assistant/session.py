@@ -15,7 +15,6 @@ from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.workflows.assistant.prompt import COMPACT_PROMPT, build_system_prompt
-from transoria.workflows.assistant.scope import GENDER_ISSUES, GENDER_RULE, gender_only_request
 from transoria.workflows.assistant.tools import (
     MAX_OPTIONS,
     MAX_RESULT_CHARS,
@@ -26,10 +25,11 @@ from transoria.workflows.assistant.tools import (
     batch_positions,
     describe_arguments,
     generic_uncertainty_reason,
+    job_ranges,
     run_tool,
 )
 from transoria.workflows.assistant.workspace import Workspace
-from transoria.workflows.translation.review import ReviewRejection, ReviewSuggestion
+from transoria.workflows.translation.review import ISSUE_TYPES, ReviewRejection, ReviewSuggestion
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
 
 MAX_STEPS_PER_TURN = 200
@@ -87,17 +87,12 @@ class TurnResult:
 class Reviewer:
     """Runs a batch of workspace positions through the assistant model with the review prompt."""
 
-    review: Callable[[Sequence[int], str, Callable[[TokenUsage], None]], Awaitable[ReviewBatchOutcome]]
+    # review(positions, brief, on_usage, issues=(), context=0)
+    review: Callable[..., Awaitable[ReviewBatchOutcome]]
     concurrency: int = 4
 
 
 Steering = tuple[tuple[int, str], ...]
-
-
-def steered_gender_scope(initial: bool, messages: Steering) -> bool:
-    for _, text in messages:
-        initial = gender_only_request(text) or (initial and gender_only_request("只查性别\n" + text))
-    return initial
 
 
 @dataclass(frozen=True)
@@ -116,7 +111,9 @@ class TurnContext:
     on_coverage: RecordCoverage | None = None
     check_name: str = "proofread"
     review_brief: str = ""
-    gender_only: bool = False
+    issues: tuple[str, ...] = ()
+    known_renames: Callable[[], Sequence[str]] = lambda: ()
+    start_job: Callable[[Mapping[str, object]], str] | None = None
     review_scope: set[str] | None = None
     pending_review_ids: set[str] | None = None
     emit_step_limit: bool = True
@@ -204,13 +201,10 @@ async def run_turn(
                 base_context.steering_seen(updates[-1][0])
                 no_progress_streak = 0
                 seen_calls.clear()
-            context = replace(base_context, gender_only=steered_gender_scope(base_context.gender_only, updates),
-                              review_brief="\n".join(filter(None, [base_context.review_brief, *(t for _, t in updates)])),
+            context = replace(base_context, review_brief="\n".join(filter(None, [base_context.review_brief, *(t for _, t in updates)])),
                               newer_instructions=lambda: base_context.steering() != applied)
-            system_prompt = base_prompt + ("\n" + GENDER_RULE if context.gender_only else "")
+            system_prompt = base_prompt
             tools = TOOL_SPECS
-            if context.gender_only:
-                tools = tuple(spec for spec in tools if spec.name in _GENDER_TOOLS)
             if context.review_scope is not None:
                 tools = tuple(spec for spec in tools if spec.name not in {"ask_user", "update_plan", "book_export", "epub_fix", "table_edit"})
         if context.budget_exhausted():
@@ -468,18 +462,16 @@ async def _run_calls(
         if clarification and call is not clarification and call.name != "propose_note":
             results.append(_tool_message(call, "Wait for the user's answer before working on this request."))
             continue
-        if context.gender_only:
-            if call.name not in _GENDER_TOOLS or (
-                call.name in {"record_uncertainty", "replace_text"} and call.arguments.get("issue") not in GENDER_ISSUES
-            ):
-                results.append(_tool_message(call, GENDER_RULE))
-                continue
+        if context.issues and call.name in {"propose_edits", "replace_text", "record_uncertainty"}:
             if call.name == "propose_edits" and isinstance(call.arguments.get("edits"), list):
-                edits = [e for e in call.arguments["edits"] if isinstance(e, dict) and e.get("issue") in GENDER_ISSUES]
-                if not edits:
-                    results.append(_tool_message(call, GENDER_RULE))
-                    continue
+                edits = [e for e in call.arguments["edits"] if isinstance(e, dict) and e.get("issue") in context.issues]
                 call = replace(call, arguments={**call.arguments, "edits": edits})
+                in_scope = bool(edits)
+            else:
+                in_scope = call.arguments.get("issue") in context.issues
+            if not in_scope:
+                results.append(_tool_message(call, "Only these issue kinds are in scope: " + ", ".join(context.issues)))
+                continue
         sig = (call.name, json.dumps(call.arguments, ensure_ascii=False, sort_keys=True))
         seen_calls[sig] += 1
         if context.max_duplicate_calls > 0 and seen_calls[sig] > context.max_duplicate_calls and call.name not in {"update_plan", "propose_edits"}:
@@ -506,11 +498,16 @@ async def _run_calls(
         new_doubts = 0
         if call.name == "batch_review":
             outcome = await _batch_review(context, call)
+        elif call.name == "review_job":
+            outcome = _review_job(context, call)
         elif context.review_scope is not None and call.name in {"book_export", "epub_fix", "table_edit"}:
             outcome = ToolOutcome(text="This operation is outside the current chapter review.", summary="outside scope", ok=False)
         elif context.review_scope is not None and call.name == "ask_user":
             outcome = ToolOutcome(text="Save this question with record_uncertainty at its segment and continue the review.",
                                   summary="record_uncertainty", ok=False)
+        elif context.review_scope is not None and call.name == "overview":
+            outcome = ToolOutcome(text="The checkpoint message names the target and reference books. Continue the current range.",
+                                  summary="in checkpoint")
         elif context.review_scope is not None and call.name == "update_plan":
             outcome = ToolOutcome(text="The job tracks its chapter plan automatically. Continue the current range.",
                                   summary="job plan")
@@ -520,6 +517,8 @@ async def _run_calls(
                 asked_user = True
         else:
             outcome = await asyncio.to_thread(run_tool, context.workspace, call)
+            if call.name == "read" and _rereads_reviewed(context, outcome.read_ids):
+                outcome = ToolOutcome(text=_REVIEWED_NOTE, summary="already reviewed")
             if context.review_scope is not None:
                 proposals = tuple(p for p in outcome.proposals if not isinstance(p, ReviewSuggestion) or p.segment_id in context.review_scope)
                 doubts = tuple(p for p in outcome.uncertainties if p.segment_id in context.review_scope)
@@ -628,8 +627,31 @@ _USER_TOOLS: dict[str, Callable[[ToolCall, Emit], ToolOutcome]] = {
     "update_plan": _update_plan,
 }
 
-_GENDER_TOOLS = {"overview", "read", "search", "term_usage", "glossary", "table_read", "batch_review",
-                 "propose_edits", "replace_text", "record_uncertainty", "ask_user", "update_plan"}
+_REVIEWED_NOTE = ("batch_review has already checked these paragraphs and saved its edits and questions; do not re-read them. "
+                  "Check names or terms that must agree across chapters with search or term_usage, otherwise finish in one sentence.")
+
+
+def _rereads_reviewed(context: TurnContext, read_ids: Sequence[str]) -> bool:
+    scope, pending = context.review_scope, context.pending_review_ids
+    return bool(read_ids) and scope is not None and pending is not None and all(
+        sid in scope and sid not in pending for sid in read_ids
+    )
+
+
+def _review_job(context: TurnContext, call: ToolCall) -> ToolOutcome:
+    if context.start_job is None or context.review_scope is not None:
+        return ToolOutcome(text="A background review is already running. Continue the current range.",
+                           summary="job running", ok=False)
+    try:
+        ranges = job_ranges(context.workspace, call.arguments)
+        text = context.start_job({**call.arguments, "ranges": ranges, "issues": _issues(call.arguments.get("issues"))})
+    except ValueError as exc:
+        return ToolOutcome(text=f"Error: {exc}", summary=str(exc)[:80], ok=False)
+    return ToolOutcome(text=text, summary=f"{len(ranges)} ranges" if ranges else "all target books")
+
+
+def _issues(value: object) -> tuple[str, ...]:
+    return tuple(item for item in value if item in ISSUE_TYPES) if isinstance(value, list) else ()
 
 
 async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
@@ -661,7 +683,7 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
         for start in range(0, len(group), REVIEW_GROUP)
     ]
     gate = asyncio.Semaphore(max(1, reviewer.concurrency))
-    done = reviewed = doubts = 0
+    done = reviewed = doubts = dropped = 0
     failures: list[str] = []
     errors: list[LlmRequestError] = []
     suggestions: list[ReviewSuggestion] = []
@@ -672,47 +694,66 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     def record_usage(usage: TokenUsage) -> None:
         emit("usage", TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict())
 
+    async def attempt(group: Sequence[int], brief: str) -> None:
+        nonlocal done, reviewed, doubts, dropped
+        try:
+            try:
+                result = await reviewer.review(group, brief, record_usage, issues=issues, context=width)
+            except LlmRequestError as exc:
+                if (exc.code != "review.invalid_reply" or context.review_scope is None
+                        or context.should_stop() or context.newer_instructions() or context.budget_exhausted()):
+                    raise
+                correction = "上一条审校回复格式无效。请按规定逐行返回 JSON 记录，仅引用待审段落 ID；无发现时只返回 OK。"
+                result = await reviewer.review(group, f"{brief}\n{correction}", record_usage, issues=issues, context=width)
+        except LlmRequestError as exc:
+            if exc.code == "llm.content_filter" and len(group) > 1 and not (context.should_stop() or context.newer_instructions()):
+                # Narrow a provider block down to the paragraphs that trigger it.
+                half = len(group) // 2
+                for part in (group[:half], group[half:]):
+                    await attempt(part, brief)
+                return
+            errors.append(exc)
+            failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
+        else:
+            if context.newer_instructions():
+                return
+            if result.questions and context.save_uncertainties:
+                doubts += context.save_uncertainties(tuple(
+                    UncertaintyProposal(segment_id=q.segment_id, question=q.question, reason=q.reason,
+                                        evidence=q.evidence, context_segment_id=q.context_segment_id,
+                                        context_quote=q.context_quote)
+                    for q in result.questions if not generic_uncertainty_reason(q.reason)
+                ))
+            reviewed += len(result.reviewed)
+            dropped += result.dropped
+            skipped = context.save(result.suggestions) if result.suggestions else ()
+            repeated.extend(skipped)
+            suggestions.extend(item for item in result.suggestions if item not in skipped)
+            rejections.extend(result.rejections)
+            # Record only after the findings are saved, before a sibling group can be cancelled.
+            if result.reviewed and context.on_coverage is not None:
+                context.on_coverage("review", result.reviewed, context.check_name)
+        done += len(group)
+        emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": done, "total": len(positions)})
+
     async def run(group: Sequence[int]) -> None:
-        nonlocal done, reviewed, doubts
         async with gate:
             if context.should_stop() or context.budget_exhausted() or context.newer_instructions():
                 return
-            try:
-                try:
-                    result = await reviewer.review(group, brief, record_usage)
-                except LlmRequestError as exc:
-                    if (exc.code != "review.invalid_reply" or context.review_scope is None
-                            or context.should_stop() or context.newer_instructions() or context.budget_exhausted()):
-                        raise
-                    correction = "上一条审校回复格式无效。请按规定逐行返回 JSON 记录，仅引用待审段落 ID；无发现时只返回 OK。"
-                    result = await reviewer.review(group, f"{brief}\n{correction}", record_usage)
-            except LlmRequestError as exc:
-                errors.append(exc)
-                failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
-            else:
-                if context.newer_instructions():
-                    return
-                if result.questions and context.save_uncertainties:
-                    doubts += context.save_uncertainties(tuple(
-                        UncertaintyProposal(segment_id=q.segment_id, question=q.question, reason=q.reason,
-                                            evidence=q.evidence, context_segment_id=q.context_segment_id,
-                                            context_quote=q.context_quote)
-                        for q in result.questions if not generic_uncertainty_reason(q.reason)
-                    ))
-                reviewed += len(result.reviewed)
-                skipped = context.save(result.suggestions) if result.suggestions else ()
-                repeated.extend(skipped)
-                suggestions.extend(item for item in result.suggestions if item not in skipped)
-                rejections.extend(result.rejections)
-                # Record only after the findings are saved, before a sibling group can be cancelled.
-                if result.reviewed and context.on_coverage is not None:
-                    context.on_coverage("review", result.reviewed, context.check_name)
-            done += len(group)
-            emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": done, "total": len(positions)})
+            # Read at launch so groups queued behind the gate follow names already suggested.
+            renames = "；".join(context.known_renames())
+            await attempt(group, "\n".join(filter(None, [base_brief, renames and f"已建议的译名改法：{renames}", defaults])))
 
-    brief = "\n".join(f"{label}：{value}" for label, value in (
-        ("默认审阅视角", context.identity), ("默认工作要求", context.instructions),
-        ("工具专项", call.arguments.get("focus")), ("本次用户要求", context.review_brief),
+    requested = _issues(call.arguments.get("issues"))
+    issues = tuple(i for i in requested if i in context.issues) or context.issues if context.issues else requested
+    width = call.arguments.get("context")
+    width = width if type(width) is int and width > 0 else 0
+    base_brief = "\n".join(f"{label}：{value}" for label, value in (
+        ("本次用户要求", context.review_brief), ("工具专项", call.arguments.get("focus")),
+        ("只保留的问题类别", ", ".join(issues)),
+    ) if value)
+    defaults = "\n".join(f"{label}：{value}" for label, value in (
+        ("默认工作要求", context.instructions), ("默认审阅视角", context.identity),
     ) if value)
     await asyncio.gather(*(run(group) for group in groups))
     if errors and context.review_scope is not None:
@@ -724,8 +765,9 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
         f"suggestions shown to the user: {len(suggestions)}"
         + (f" ({', '.join(f'{issue} {count}' for issue, count in by_issue.most_common())})" if by_issue else ""),
         f"rejected by checks: {len(rejections)}",
+        *([f"malformed findings dropped: {dropped}"] if dropped else []),
         *([f"context questions saved: {doubts}"] if doubts else []),
-        *([f"not shown, rejected by the user before: {len(repeated)}"] if repeated else []),
+        *([f"not shown as edits (rejected before, or a name change that conflicts and was saved as a question): {len(repeated)}"] if repeated else []),
     ]
     if failures:
         lines.append(f"failed requests: {len(failures)}; first: {failures[0]}")

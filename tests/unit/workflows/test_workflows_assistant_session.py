@@ -14,7 +14,6 @@ from transoria.workflows.assistant import session as agent_session
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.workflows.assistant.job import JobState, build_job, run_job
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
-from transoria.workflows.assistant.scope import gender_only_request
 from transoria.workflows.assistant.session import Reviewer, TurnContext, compact_tool_results, run_turn
 from transoria.workflows.assistant.workspace import BookInfo, Workspace
 from transoria.workflows.translation.review import ReviewSuggestion, build_review_system_prompt
@@ -90,7 +89,7 @@ def test_batch_review_runs_groups_reports_progress_and_saves(monkeypatch) -> Non
     index = _index(5)
     seen: list[list[int]] = []
 
-    async def review(positions: Sequence[int], brief: str, on_usage) -> ReviewBatchOutcome:
+    async def review(positions: Sequence[int], brief: str, on_usage, **_options) -> ReviewBatchOutcome:
         seen.append(list(positions))
         if positions[0] == 2:
             raise LlmRequestError("boom")
@@ -131,7 +130,7 @@ def test_steering_in_batch_preserves_completed_groups_and_updates_remaining_brie
     saved = []
     batch = _batch_call(start_id="1/0:0", end_id="1/0:2")
 
-    async def review(positions, brief, on_usage):
+    async def review(positions, brief, on_usage, **_options):
         nonlocal updates
         pos = positions[0]
         requests.append((pos, brief))
@@ -167,7 +166,7 @@ def test_restart_in_parallel_batch_only_reviews_unfinished_segments(monkeypatch)
     async def interrupt():
         blocked = asyncio.Event()
 
-        async def review(positions, brief, on_usage):
+        async def review(positions, brief, on_usage, **_options):
             if positions[0] != 0:
                 blocked.set()
                 await asyncio.Event().wait()
@@ -190,7 +189,7 @@ def test_restart_in_parallel_batch_only_reviews_unfinished_segments(monkeypatch)
     assert restarted.coverage.reviewed_for(job.focus, "1") == {"1/0:0", "1/0:1"}
     assert len(saved) == restarted.units[0].proposals == 1
 
-    async def review_rest(positions, brief, on_usage):
+    async def review_rest(positions, brief, on_usage, **_options):
         assert f"本次用户要求：{goal}" in brief
         remaining.extend(positions)
         return ReviewBatchOutcome(tuple(workspace.segments[p].segment_id for p in positions), (), (), TokenUsage())
@@ -254,14 +253,20 @@ def test_agent_scopes_review_presets_without_changing_standalone_review():
     assert "Output format:" in custom
 
 
-def test_exclusive_gender_scope_respects_additional_goals_and_exclusions():
-    assert gender_only_request("核对全书主要角色的性别，检查他/她和称谓是否与原文一致。不要去过度润色文笔。一切都遵循原文。")
-    assert gender_only_request("维持小说文笔 只判断性别错误")
-    assert gender_only_request("Only check gender.")
-    assert not gender_only_request("不要只查性别")
-    assert not gender_only_request("只查性别和译名")
-    assert not gender_only_request("全面校对，优先检查性别")
-    assert not gender_only_request("只查性别，另外检查专有名词")
+def test_job_issue_scope_keeps_only_requested_kinds_from_direct_edits() -> None:
+    index = _index(2)
+    edits = [{"segment_id": "1/0:0", "old": "译文", "new": "她", "issue": "gender", "reason": "女性"},
+             {"segment_id": "1/0:1", "old": "译文", "new": "原文", "issue": "mistranslation", "reason": "无关"}]
+    client = ScriptedClient(_calls(("propose_edits", {"edits": edits})),
+                            _calls(("record_uncertainty", {"segment_id": "1/0:1", "question": "?", "issue": "typo"})),
+                            ChatResponse(content="完成", usage=TokenUsage()))
+    saved, doubts = [], []
+    context = TurnContext(client=client, model=MODEL, workspace=index, emit=lambda *_: None,
+                          save=lambda items: saved.extend(items) or [], should_stop=lambda: False,
+                          save_uncertainties=lambda items: doubts.extend(items) or len(items), issues=("gender", "pronoun"))
+    asyncio.run(run_turn(context, history=(), user_text="只查性别", record=lambda _: None, rewrite=lambda _: None))
+    assert [item.segment_id for item in saved] == ["1/0:0"] and not doubts
+    assert any("Only these issue kinds are in scope: gender, pronoun" in (m.content or "") for m in client.requests[2].history)
 
 
 def _calls(*calls: tuple[str, dict]) -> ChatResponse:

@@ -32,6 +32,8 @@ ISSUE_TYPES: tuple[str, ...] = (
     "pronoun",
     "omission",
     "mistranslation",
+    "address",
+    "style",
     "residue",
     "other",
 )
@@ -54,6 +56,7 @@ Output format:
 - <old> must occur exactly once in that translation; add a few neighbouring characters when it would not. Several wrong parts of one item take several lines.
 - Before proposing an omission, locate the meaning in the full translation and neighbouring context, including paraphrases, merged sentences and shortened names. Add only a specific missing detail supported by the source. If already expressed, skip it.
 - <issue> is one of: {issues}.
+- For a name issue (a person, place or title), also give "term": the name as written in the source (without a source, as currently translated) and "term_to": its corrected form.
 - Write <reason> in {target_language}.
 - Output nothing for items whose translation is correct. Output nothing else."""
 
@@ -88,6 +91,8 @@ class ReviewProposal:
     reason: str
     # Set when an old/new fragment could not be placed; the gate rejects the proposal.
     unplaced: str = ""
+    term: str = ""
+    term_to: str = ""
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,9 @@ class ReviewSuggestion:
     reason: str
     # Edits from one book-wide replacement share a group and are shown together.
     group: str = ""
+    # For a name fix: the name as written in the source (or the old translation) and its corrected form.
+    term: str = ""
+    term_to: str = ""
 
     def to_dict(self) -> dict[str, str]:
         data = {
@@ -108,6 +116,8 @@ class ReviewSuggestion:
             "issue": self.issue,
             "reason": self.reason,
         }
+        if self.term and self.term_to:
+            data = {**data, "term": self.term, "term_to": self.term_to}
         return {**data, "group": self.group} if self.group else data
 
 
@@ -205,12 +215,15 @@ def parse_review_reply(raw: str, *, items: Mapping[str, str]) -> list[ReviewProp
             text, unplaced = dst, ""
         else:
             continue
+        term, term_to = (str(parsed.get(key) or "").strip() for key in ("term", "term_to"))
         proposals[segment_id] = ReviewProposal(
             segment_id=segment_id,
             dst=text,
             issue=earlier.issue if earlier is not None else (issue if issue in ISSUE_TYPES else "other"),
             reason="；".join(part for part in (earlier.reason if earlier else "", reason) if part),
             unplaced=unplaced,
+            term=earlier.term if earlier is not None and earlier.term else term,
+            term_to=earlier.term_to if earlier is not None and earlier.term else term_to,
         )
     return list(proposals.values())
 
@@ -264,6 +277,8 @@ def gate_proposal(
         suggested_dst=suggested,
         issue=proposal.issue,
         reason=proposal.reason,
+        term=proposal.term if proposal.issue == "name" else "",
+        term_to=proposal.term_to if proposal.issue == "name" else "",
     )
     if proposal.unplaced:
         return ReviewRejection(suggestion, ("fragment_not_found",))

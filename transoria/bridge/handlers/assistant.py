@@ -40,10 +40,9 @@ from transoria.workflows.assistant.job import (
     JobState,
     build_job,
     run_job,
-    should_create_job,
 )
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
-from transoria.workflows.assistant.scope import CONTINUE_REQUESTS, GENDER_ISSUES, GENDER_RULE, gender_only_request, vague_book_request
+from transoria.workflows.assistant.renames import describe_renames, name_conflict, name_renames
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     SUMMARY_LEAD,
@@ -52,7 +51,6 @@ from transoria.workflows.assistant.session import (
     TurnUsage,
     compact_messages,
     run_turn,
-    steered_gender_scope,
     summary_history,
     summarize_partial_turn,
 )
@@ -70,7 +68,6 @@ ASSISTANT_DIRNAME = "assistant"
 MAX_MESSAGE_CHARS = 20_000
 TITLE_CHARS = 40
 MAX_IDENTITY_CHARS = 4_000
-MAX_REVIEW_CONCURRENCY = 8
 MAX_REPORTED = 30
 SHORT_CHARS = 80
 TABLE_SUFFIXES = (".xlsx",)
@@ -217,6 +214,26 @@ def _replaces(entry: Mapping[str, object], pending: Mapping[str, object]) -> boo
     return _same_change(entry, pending)
 
 
+_CONTINUE_REQUESTS = {"继续", "续查", "继续检查", "接着查", "resume", "continue", "keep going"}
+
+def _name_conflict(
+    proposal: Proposal, entry: Mapping[str, object], known: dict[tuple[str, str], str]
+) -> UncertaintyProposal | None:
+    if not isinstance(proposal, ReviewSuggestion) or not (proposal.term and proposal.term_to):
+        return None
+    found = name_conflict(proposal.term, proposal.term_to, proposal.suggested_dst, str(entry.get("work", "")), known)
+    if found is None:
+        return None
+    settled, aligned = found
+    return UncertaintyProposal(
+        segment_id=proposal.segment_id,
+        question=f"{proposal.term}: {settled} / {proposal.term_to}",
+        reason=proposal.reason,
+        candidates=(settled, proposal.term_to),
+        replacements=tuple(text for text in (aligned, proposal.suggested_dst) if text),
+    )
+
+
 def _identity(payload: Mapping[str, object]) -> str:
     raw = payload.get("identity", "")
     if not isinstance(raw, str) or len(raw) > MAX_IDENTITY_CHARS:
@@ -285,19 +302,33 @@ def build_assistant_handlers(
         return windows[key]
 
     def save(session: Session, workspace: Workspace, proposals: Sequence[Proposal]) -> list[Proposal]:
+        conflicts: list[UncertaintyProposal] = []
         with session.store_lock:
             items, rejected = store.read_proposals(session)
+            known = name_renames(items)
             skipped: list[Proposal] = []
             for proposal in proposals:
                 entry = _proposal_entry(proposal, workspace)
                 if any(_same_change(entry, old) for old in rejected):
                     skipped.append(proposal)
                     continue
+                conflict = _name_conflict(proposal, entry, known)
+                if conflict:
+                    skipped.append(proposal)
+                    conflicts.append(conflict)
+                    continue
                 items = [item for item in items if not (item.get("status") == "pending" and _replaces(entry, item))]
                 items.append(entry)
             store.write_proposals(session, items, rejected)
+        if conflicts:
+            save_uncertainties(session, workspace, conflicts)
         emit(session, "proposals", {"count": len(proposals) - len(skipped)})
         return skipped
+
+    def known_renames(session: Session) -> list[str]:
+        with session.store_lock:
+            items, _rejected = store.read_proposals(session)
+        return describe_renames(name_renames(items))
 
     def save_uncertainties(
         session: Session, workspace: Workspace, uncertainties: Sequence[UncertaintyProposal]
@@ -345,7 +376,7 @@ def build_assistant_handlers(
             emit(session, "uncertainties", {"count": added})
         return added
 
-    def reviewer(workspace: Workspace, model: ModelConfig, client, *, gender_scope: Callable[[], bool]) -> Reviewer:
+    def reviewer(workspace: Workspace, model: ModelConfig, client) -> Reviewer:
         settings = service.settings_store.load_all()
         preset = service._resolve_prompt_preset(
             settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
@@ -359,7 +390,9 @@ def build_assistant_handlers(
             book_items.append(ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst))
         prompts: dict[tuple[object, object], str] = {}
 
-        async def review_group(positions: Sequence[int], brief: str, on_usage) -> ReviewBatchOutcome:
+        async def review_group(
+            positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0
+        ) -> ReviewBatchOutcome:
             first = workspace.segments[positions[0]]
             source_language, target_language = workspace.languages(first)
             source_language, target_language = source_language or fallback[0], target_language or fallback[1]
@@ -370,13 +403,13 @@ def build_assistant_handlers(
                 prompts[key] = build_agent_review_prompt(
                     preset, source_language=source_language, target_language=target_language
                 )
-            gender_only = gender_scope()
             return await review_positions(
                 client=client,
                 model=model,
-                system_prompt=prompts[key] + ("\n" + GENDER_RULE if gender_only else ""),
+                system_prompt=prompts[key],
                 review_brief=brief,
-                allowed_issues=GENDER_ISSUES if gender_only else (),
+                allowed_issues=tuple(issues),
+                context_size=context,
                 strict_reply=True,
                 on_usage=on_usage,
                 book=by_book[first.book],
@@ -387,7 +420,7 @@ def build_assistant_handlers(
                 log_label="assistant review",
             )
 
-        return Reviewer(review=review_group, concurrency=min(MAX_REVIEW_CONCURRENCY, effective_concurrency_limit(model)))
+        return Reviewer(review=review_group, concurrency=effective_concurrency_limit(model))
 
     def feedback(session: Session) -> str:
         """What the user rejected or undid since the model's last turn, told once."""
@@ -525,7 +558,6 @@ def build_assistant_handlers(
 
     def _run_job_worker(session: Session, job: JobState, *, backoff_base: float = 1.5) -> None:
         model = assistant_model()
-        gender_only = gender_only_request(job.goal)
         settings = service.settings_store.load_all()
         window = context_window(model)
         with session.lock:
@@ -571,8 +603,8 @@ def build_assistant_handlers(
                         save=lambda proposals: save(session, workspace, proposals),
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
-                        reviewer=reviewer(workspace, model, client, gender_scope=lambda: steered_gender_scope(gender_only, session.steering)),
-                        gender_only=gender_only,
+                        reviewer=reviewer(workspace, model, client),
+                        known_renames=lambda: known_renames(session),
                         steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                         instructions=settings.assistant.instructions,
                         identity=identity,
@@ -636,7 +668,6 @@ def build_assistant_handlers(
             session.context_window = window
             before = session.usage
             turn_start = int(session.activity.get("from_seq", len(session.events))) - 1
-            previous = next((e for e in reversed(session.events[:turn_start]) if e["kind"] in {"user", "ask", "assistant"}), {})
         # A repeated whole-book request or an explicit continuation uses the original
         # checkpoint and budget. A plain "continue" belongs to the most recent turn.
         if explicit_mode != "chat":
@@ -659,23 +690,7 @@ def build_assistant_handlers(
         if errors:
             emit(session, "warning", {"messages": errors})
 
-        vague_request = bool(workspace.books) and vague_book_request(text)
-        if vague_request and not session.history:
-            english = text.isascii()
-            question = "What would you like me to check?" if english else "你希望我检查什么？"
-            options = ["Gender only", "Proofread the whole book"] if english else ["只查性别", "全面校对"]
-            record(session, ChatMessage(role="user", content=text))
-            record(session, ChatMessage(role="assistant", content=question))
-            emit(session, "ask", {"question": question, "options": options, "request": text})
-            return
-        book_sources = any(src.get("kind") in {"epub", "txt", "task"} for src in sources)
-        if vague_request:
-            # Let the conversation resolve an implicit reference before scheduling a book job.
-            explicit_mode = "chat"
-        elif previous.get("request") and not explicit_mode and (text in previous.get("options", []) or gender_only_request(text)):
-            if should_create_job(str(previous["request"]), workspace, has_book_sources=book_sources):
-                explicit_mode = "job"
-        if should_create_job(text, workspace, explicit_mode=explicit_mode, has_book_sources=book_sources):
+        def begin_job(goal: str, ranges: Sequence[Mapping[str, str]] = (), issues: Sequence[str] = ()) -> None:
             with session.lock:
                 updated_sources, ambiguous = suggest_workspace_roles(session.sources)
                 session.sources = updated_sources
@@ -683,9 +698,10 @@ def build_assistant_handlers(
             if ambiguous:
                 pending_job = build_job(
                     workspace, sources=updated_sources,
-                    goal=text,
+                    goal=goal,
                     max_steps_per_round=max_steps_per_round,
                     budget_tokens=budget_tokens,
+                    ranges=ranges, issues=issues,
                 )
                 pending_job.status = "pending_confirm"
                 pending_job.pause_reason = "ambiguous_targets"
@@ -698,20 +714,36 @@ def build_assistant_handlers(
                 return
             job = build_job(
                 workspace, sources=updated_sources,
-                goal=text,
+                goal=goal,
                 max_steps_per_round=max_steps_per_round,
                 budget_tokens=budget_tokens,
+                ranges=ranges, issues=issues,
             )
             with session.store_lock:
                 with session.lock:
                     session.bind_job(job.id)
                 store.write_job(session, job)
             _run_job_worker(session, job, backoff_base=backoff_base)
+
+        if explicit_mode == "job" and (workspace.books or any(src.get("kind") in {"epub", "txt", "task"} for src in sources)):
+            begin_job(text)
             return
 
         notes = feedback(session)
         user_text = "\n\n".join(part for part in (notes, f"[无法读取的来源]\n" + "\n".join(errors) if errors else "", text) if part)
         client = service.llm_client_factory()
+        requested: dict[str, object] = {}
+
+        def request_job(arguments: Mapping[str, object]) -> str:
+            ranges = list(arguments.get("ranges") or [])
+            for item in ranges:
+                segment = workspace.get(item["start_id"])
+                info = workspace.books.get(segment.book) if segment else None
+                if info is None or info.role != "target":
+                    raise ValueError(f"{item['start_id']} is not in a book being revised")
+            requested.update(ranges=ranges, issues=list(arguments.get("issues") or []),
+                             focus=str(arguments.get("focus") or "").strip())
+            return "Scheduled. It starts after your reply: state its scope in one sentence and stop."
 
         async def main() -> None:
             counts = {"calls": 0, "proposed": 0, "doubts": 0}
@@ -732,16 +764,17 @@ def build_assistant_handlers(
                 return added
 
             brief = text
-            if text.strip().rstrip("。.!！").casefold() in CONTINUE_REQUESTS:
+            if text.strip().rstrip("。.!！").casefold() in _CONTINUE_REQUESTS:
                 with session.lock:
                     brief = next((e["text"] for e in reversed(session.events[:turn_start]) if e["kind"] == "user"
-                                  and e["text"].strip().rstrip("。.!！").casefold() not in CONTINUE_REQUESTS), text)
-            gender_only = gender_only_request(brief)
+                                  and e["text"].strip().rstrip("。.!！").casefold() not in _CONTINUE_REQUESTS), text)
+            requested["goal"] = brief
             context = TurnContext(
                 client=client, model=model, workspace=workspace, emit=turn_event, save=save_changes,
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
-                reviewer=reviewer(workspace, model, client, gender_scope=lambda: steered_gender_scope(gender_only, session.steering)),
-                review_brief=brief, gender_only=gender_only,
+                reviewer=reviewer(workspace, model, client),
+                review_brief=brief,
+                start_job=request_job, known_renames=lambda: known_renames(session),
                 steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                 instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
                 budget_exhausted=lambda: bool(budget_tokens and session.usage.input_tokens - before.input_tokens
@@ -795,6 +828,9 @@ def build_assistant_handlers(
             }
             if any(spent.values()):
                 emit(session, "tokens", spent)
+        if "ranges" in requested and not session.stop.is_set():
+            goal, focus = str(requested["goal"]), str(requested["focus"])
+            begin_job(goal if not focus or focus in goal else f"{goal}\n{focus}", requested["ranges"], requested["issues"])
 
     def send(payload: Mapping[str, object]) -> dict[str, object]:
         text = expect_string(payload, "message").strip()
@@ -1242,6 +1278,8 @@ def build_assistant_handlers(
                 focus=job.focus,
                 max_steps_per_round=job.max_steps_per_round,
                 budget_tokens=job.budget_tokens,
+                ranges=job.ranges,
+                issues=job.issues,
             )
             with session.store_lock:
                 with session.lock:

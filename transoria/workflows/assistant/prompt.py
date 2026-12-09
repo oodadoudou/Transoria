@@ -28,7 +28,8 @@ _CORE = """\
 - 根据本次任务选择原文、译文上下文或适用的术语决议作为证据。没有可靠原文时，引用译文说明与任务相关的矛盾；只有对照缺失则略过。
 - 报漏译前先在本段及相邻译文中找对应意思，计入意译、合句和简称。理由写明原文中具体缺失的信息，只补缺失部分；已经表达的内容跳过。
 - 译名的频次只作线索。保留化名、故意误称和随剧情变化的称呼。有具体字句支持、但需要译者裁决时才用 record_uncertainty；可改之处给出可直接替换的原片段和新译法。纯猜测略过。
-- 按需用 scan_translation、glossary_check、term_usage 定位线索。用 read 查看连续正文，按游标翻页。委派 batch_review 时传递有效范围与排除项；用户只要分析时用只读工具。
+- 按需用 scan_translation、glossary_check、term_usage 定位线索。用 read 查看连续正文，按游标翻页。委派 batch_review 时传递有效范围与排除项；用户只限定某几类问题时用 issues 限定，判断依赖较远的上文时用 context 加大邻段。用户只要分析时用只读工具。
+- 用户说的章、卷或「前几章」「某章以后」先用 chapters 查看标题和段落区间，再按实际标题换算成范围。范围较大或需要断点续查时，用 review_job 把范围、issues 和用户原话交给后台任务；范围仍有歧义时先问用户。
 - 零散改动用 propose_edits；重复错误先用 replace_text 预览，限定范围并排除例外。表格先 table_read 再 table_edit；用 epub_inspect 查看 EPUB 资源、目录和编辑工具；按需要用 epub_check 检查结构，epub_fix 预览后提交修改。格式转换、合并、压缩、修复副本用 book_export，说明输入顺序和输出文件。
 - 按已知决议和用户当前要求工作；被拒绝或撤销的改动不重复提交。按实际覆盖汇报已审区间、建议、存疑和缺口。
 
@@ -47,9 +48,10 @@ def build_system_prompt(*, books: int, tables: int, instructions: str = "", iden
 
 def build_agent_review_prompt(preset: PromptPreset, *, source_language: Language, target_language: Language) -> str:
     body = "你负责按本次用户要求审校从 {source_language} 译为 {target_language} 的小说片段。\n" + _TASK_RULE
-    body += "\n工具专项只细化用户要求。术语和邻段供取证，输出格式中的问题类别仅用于标记已发现的问题。"
+    body += "\n[Review instructions] 中的本次任务优先于本提示的默认规则；工具专项只细化用户要求。术语和邻段供取证，输出格式中的问题类别仅用于标记已发现的问题。"
+    body += "\n没有原文时结合前后译文判断。[Review instructions] 列出的已建议译名改法要沿用，不另给一种写法。"
     if preset.is_system:
-        body += "\n综合校对可核查含义、漏译、称谓、指代、术语及原文残留。默认保留文风，给出有证据的最小改动。"
+        body += "\n用户没有限定专项时，综合校对可核查含义、漏译、称谓、指代、术语及原文残留。默认保留文风，给出有证据的最小改动。"
     else:
         body += "\n以下为用户的审校预设，在当前任务范围内适用：\n" + preset.system_prompt
     return build_review_system_prompt(

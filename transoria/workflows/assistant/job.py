@@ -31,82 +31,12 @@ MAX_NO_PROGRESS_ROUNDS = 2
 DEFAULT_BACKOFF_SECONDS = 1.5
 MAX_BACKOFF_SECONDS = 15.0
 
-_JOB_INTENT_RE = re.compile(
-    r"(整本书|整本|全书|全部章节|所有章节|逐章|每一章|所有卷|这几个文件夹|整个文件夹|多个文件夹|"
-    r"批量校对|校对小说|校对这本|全面校对|全面检查|通读校对|全本|扫描全书|扫描这|"
-    r"whole\s+book|throughout\s+the\s+book|all\s+chapters|all\s+volumes|every\s+chapter|proofread\s+(the\s+)?(?:book|novel)|scan\s+(the\s+)?folder)",
-    re.IGNORECASE,
-)
-_QUICK_QA_RE = re.compile(
-    r"(出现过?几次|有多少次|第\s*\d+\s*章第\s*\d+\s*段|这一段|这句话|什么意思|为什么|帮我查一下.{1,15}$)",
-    re.IGNORECASE,
-)
 _AUTH_ERROR_RE = re.compile(r"(auth|unauthorized|forbidden|invalid[_ ]?api[_ ]?key|401|403|credential)", re.IGNORECASE)
 _TRANSIENT_ERROR_RE = re.compile(r"(rate[_ ]?limit|429|timeout|timed out|502|503|504|500|overload|connection|temporar)", re.IGNORECASE)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
-_CHAPTER_NUM = r"(?:[0-9]{1,6}|[零〇一二两三四五六七八九十百千]{1,12})"
-_CHAPTER_SCOPE = re.compile(
-    rf"(?:只(?:处理|查|看|审|读)?|校对|核查|扫描|精校|范围[：:为]?)\s*第\s*({_CHAPTER_NUM})"
-    rf"(?:\s*章?\s*[-–—~～到至]\s*第?\s*({_CHAPTER_NUM}))?\s*章"
-)
-_CHAPTER_TITLE = re.compile(rf"^(?:#{{1,6}}\s*)?第\s*({_CHAPTER_NUM})\s*章(?:$|[\s：:·、.．-])")
-
-
-def _chapter_number(value: str) -> int:
-    if value.isdecimal():
-        return int(value)
-    digits = "零一二三四五六七八九"
-    value = value.replace("两", "二").replace("〇", "零")
-    if all(char in digits for char in value):
-        return int("".join(str(digits.index(char)) for char in value))
-    total = current = 0
-    for char in value:
-        if char in digits:
-            current = digits.index(char)
-        elif char in "十百千":
-            total += (current or 1) * {"十": 10, "百": 100, "千": 1000}[char]
-            current = 0
-        else:
-            raise ValueError(f"无法识别章节号 {value}")
-    return total + current
-
-
-def should_create_job(text: str, workspace: Workspace, *, explicit_mode: str = "", has_book_sources: bool = False) -> bool:
-    """Distinguishes quick Q&A from whole-book/multi-folder persistent jobs."""
-
-    if explicit_mode == "chat":
-        return False
-    if not workspace.books and not has_book_sources:
-        return False
-    if explicit_mode == "job":
-        return True
-    cleaned = text.strip()
-    if not cleaned:
-        return False
-    if _QUICK_QA_RE.search(cleaned) and not _JOB_INTENT_RE.search(cleaned):
-        return False
-    return bool(_JOB_INTENT_RE.search(cleaned) or _CHAPTER_SCOPE.search(cleaned))
-
-
-def extract_focus(text: str) -> str:
-    """Extracts a concise focus label from the user's request when specified."""
-
-    patterns = (
-        (r"人名|姓名|译名", "人名与译名"),
-        (r"称呼|敬语|平语", "称呼与敬语"),
-        (r"性别|代词|他她", "代词与性别"),
-        (r"数字|时间|事实", "数字与事实"),
-        (r"术语", "术语核对"),
-        (r"残留|外文|韩文|日文", "原文残留"),
-        (r"epub|排版|目录|格式", "EPUB 整理"),
-    )
-    hits = [label for pattern, label in patterns if re.search(pattern, text, re.IGNORECASE)]
-    return "、".join(hits) if hits else "全文校对"
 
 
 @dataclass
@@ -275,6 +205,8 @@ class JobState:
     coverage: CoverageLedger = field(default_factory=CoverageLedger)
     budget_tokens: int = 0
     tokens_used: int = 0
+    ranges: list[dict[str, str]] = field(default_factory=list)
+    issues: list[str] = field(default_factory=list)
     metrics: dict[str, int] = field(default_factory=dict)
     # Only the unfinished single-model tool exchange. Never included in poll snapshots.
     pending_turn: dict[str, object] = field(default_factory=dict)
@@ -308,7 +240,7 @@ class JobState:
         if new_hash:
             self.pinned_hashes[book_id] = new_hash
         # Chapter boundaries and segment IDs belong to a specific edition.
-        fresh = build_job(workspace, goal=self.goal, focus=self.focus)
+        fresh = build_job(workspace, goal=self.goal, focus=self.focus, ranges=self.ranges, issues=self.issues)
         replacement = [unit for unit in fresh.units if unit.book_id == book_id]
         other_units = [unit for unit in self.units if unit.book_id != book_id]
         for unit in replacement:
@@ -346,6 +278,7 @@ class JobState:
             "id": self.id,
             "goal": self.goal,
             "focus": self.focus,
+            "issues": list(self.issues),
             "status": self.status,
             "pause_reason": self.pause_reason,
             "recovery_hint": self.recovery_hint,
@@ -379,6 +312,8 @@ class JobState:
             "coverage": self.coverage.to_dict(),
             "budget_tokens": self.budget_tokens,
             "tokens_used": self.tokens_used,
+            "ranges": [dict(item) for item in self.ranges],
+            "issues": list(self.issues),
             "metrics": dict(self.metrics),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -402,6 +337,9 @@ class JobState:
             coverage=CoverageLedger.from_dict(data.get("coverage") if isinstance(data.get("coverage"), Mapping) else None),
             budget_tokens=int(data.get("budget_tokens") or 0),
             tokens_used=int(data.get("tokens_used") or 0),
+            ranges=[{"start_id": str(r.get("start_id", "")), "end_id": str(r.get("end_id", ""))}
+                    for r in data.get("ranges") or [] if isinstance(r, Mapping)],
+            issues=[str(item) for item in data.get("issues") or []],
             metrics=dict(data.get("metrics") or {}),
             pending_turn=dict(data["pending_turn"]) if isinstance(data.get("pending_turn"), Mapping) else {},
             created_at=str(data.get("created_at", "")),
@@ -418,16 +356,22 @@ def build_job(
     budget_tokens: int = 0,
     max_unit_segments: int = MAX_UNIT_SEGMENTS,
     sources: Sequence[Mapping[str, object]] = (),
+    ranges: Sequence[Mapping[str, str]] = (),
+    issues: Sequence[str] = (),
 ) -> JobState:
     """Builds an ordered work-unit queue: work -> target book -> chapter/segment range."""
 
-    check = focus or extract_focus(goal)
+    check = focus or ",".join(issues) or "proofread"
     units: list[WorkUnit] = []
     pinned: dict[str, str] = {}
     counter = 1
-    scope = _CHAPTER_SCOPE.search(goal)
-    first = _chapter_number(scope[1]) if scope else 0
-    last = _chapter_number(scope[2] or scope[1]) if scope else 0
+    wanted: set[str] | None = None
+    if ranges:
+        wanted = set()
+        for item in ranges:
+            if item["start_id"] in workspace.position and item["end_id"] in workspace.position:
+                start, end = sorted((workspace.position[item["start_id"]], workspace.position[item["end_id"]]))
+                wanted.update(seg.segment_id for seg in workspace.segments[start : end + 1])
 
     def add_gap(book_id: str, label: str, work: str, error: str) -> None:
         units.append(WorkUnit(
@@ -447,32 +391,11 @@ def build_job(
         ref = workspace.books.get(info.pair_with)
         if ref and ref.role == "bilingual_ref" and ref.content_hash:
             pinned[ref.id] = ref.content_hash
-        book_segs = workspace.book_segments(info.id)
         by_chapter: dict[str, list[str]] = {}
-        active = None
-        seen_chapters: set[int] = set()
-        previous_file = ""
-        heading_numbers: set[int] = set()
-        duplicated = False
-        for seg in book_segs:
-            chapter = seg.chapter
-            if scope:
-                if previous_file != chapter:
-                    active = None
-                previous_file = chapter
-                match = _CHAPTER_TITLE.match(seg.dst.strip()) if len(seg.dst.strip()) <= 100 else None
-                if match:
-                    active = _chapter_number(match[1])
-                    if first <= active <= last and active in heading_numbers:
-                        duplicated = True
-                    heading_numbers.add(active)
-                if active is None or not first <= active <= last:
-                    continue
-                seen_chapters.add(active)
-                chapter = str(active)
-            by_chapter.setdefault(chapter, []).append(seg.segment_id)
-        if scope and (duplicated or last < first or len(seen_chapters) != last - first + 1):
-            add_gap(info.id, info.label, info.work, f"无法从正文标题完整定位第 {first} 至 {last} 章，请核对章节范围。")
+        for seg in workspace.book_segments(info.id):
+            if wanted is None or seg.segment_id in wanted:
+                by_chapter.setdefault(seg.chapter, []).append(seg.segment_id)
+        if wanted is not None and not by_chapter:
             continue
         if not by_chapter:
             add_gap(info.id, info.label, info.work, "目标文件没有可审段落。")
@@ -506,6 +429,8 @@ def build_job(
         pinned_hashes=pinned,
         units=units,
         budget_tokens=max(0, budget_tokens),
+        ranges=[dict(item) for item in ranges],
+        issues=list(issues),
     )
 
 
@@ -616,6 +541,7 @@ def _unit_prompt(
     lines = [
         f"用户要求：{job.goal}",
         f"进度分类：{job.focus}（检查范围以用户要求为准）",
+        *([f"只保留的问题类别：{', '.join(job.issues)}（batch_review 已自动限定）"] if job.issues else []),
         f"当前修改目标：{unit.target_label}（book ID {unit.book_id}）。",
     ]
     if pair_line:
@@ -640,9 +566,10 @@ def _unit_prompt(
     if relay_note:
         lines.append(relay_note)
     lines.append(
-        "只处理上述未覆盖段落。batch_review 会直接保存通过校验的建议；自行用 read 核实并需要修改时，才用 propose_edits/replace_text 提交到目标书。"
+        "只处理上述未覆盖段落。batch_review 会直接保存通过校验的建议和存疑，审过的段落不必再逐段复读；"
+        "只在需要跨章核对人名、术语时用 search 或 term_usage，批量审校失败的段落再用 read 自行核查，需要修改时用 propose_edits/replace_text 提交到目标书。"
         "如有需要译者判断的疑点，用 record_uncertainty 指出具体字句、疑点和缺少的依据；缺少可靠原文时继续结合译文前后段核查，只报告能解释的具体矛盾。"
-        "必须通过工具实际审校完上述剩余段落，未实际检查的段落不会计为完成。"
+        "必须通过工具实际审校完上述剩余段落，未实际检查的段落不会计为完成。完成后用一句话说明结果。"
     )
     return "\n".join(lines)
 
@@ -782,7 +709,6 @@ async def run_job(
             save=save_proposals,
             should_stop=context.should_stop,
             reviewer=context.reviewer,
-            gender_only=context.gender_only,
             steering=context.steering,
             steering_seen=context.steering_seen,
             instructions=context.instructions,
@@ -792,6 +718,8 @@ async def run_job(
             on_coverage=on_coverage,
             check_name=unit.check,
             review_scope=unit_id_set,
+            issues=tuple(job.issues),
+            known_renames=context.known_renames,
             pending_review_ids=pending_ids,
             review_brief="\n".join([job.goal, *[
                 f"术语参考：{item.get('src', '')} → {item.get('dst', '')} {item.get('note', '')}"
@@ -1048,7 +976,5 @@ __all__ = [
     "MAX_UNIT_SEGMENTS",
     "WorkUnit",
     "build_job",
-    "extract_focus",
     "run_job",
-    "should_create_job",
 ]

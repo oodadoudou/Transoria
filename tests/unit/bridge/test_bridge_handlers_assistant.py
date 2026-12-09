@@ -286,7 +286,6 @@ def test_steer_twice_during_inference_preserves_order_and_task(tmp_path: Path, w
         corrections = [m["content"].split("\n", 1)[1] for m in wire if m["role"] == "user"
                        and m["content"].startswith("[用户补充 #")]
         assert corrections == ["只查性别", "不要润色"]
-        assert "此轮只查性别" in wire[0]["content"]
 
 
 def test_steer_after_final_reply_is_answered(tmp_path: Path, monkeypatch) -> None:
@@ -365,41 +364,6 @@ def test_saved_instructions_replace_the_default(tmp_path: Path) -> None:
 
     assert transport.captured[0]["payload"]["messages"][0]["content"].endswith("工作要求：\n민지 是女性")
     assert "只改确实有错的地方" in env.call("defaults")["instructions"]
-
-
-@pytest.mark.parametrize("route", ["batch_review", "propose_edits"])
-def test_gender_only_skips_unrelated_edits_on_the_same_segment(tmp_path, route):
-    edits = [
-        {"old": "他", "new": "她", "issue": "gender", "reason": "敏智是女性"},
-        {"old": "笑", "new": "哭", "issue": "mistranslation", "reason": "无关的误译"},
-    ]
-    sid = "1/0:1"
-    if route == "batch_review":
-        responses = [_tool_reply((route, {"segment_ids": [sid], "focus": "顺便检查误译"})),
-                     _text_reply("\n".join(json.dumps(dict(edit, id=sid), ensure_ascii=False) for edit in edits))]
-    else:
-        responses = [_tool_reply((route, {"edits": [dict(edit, segment_id=sid) for edit in edits]}))]
-    transport = QueuedTransport(responses=[*responses, _text_reply("已检查")])
-    env = _env(tmp_path, transport)
-    session_id = env.send("只查性别", sources=[TASK_SOURCE])
-    assert [p["suggested_dst"] for p in env.proposals(session_id)] == ["她笑了。"]
-    tool_names = {t["function"]["name"] for t in transport.captured[0]["payload"]["tools"]}
-    assert {"read", "batch_review"} <= tool_names and "epub_fix" not in tool_names
-
-
-def test_vague_request_waits_for_scope_before_any_paid_review(tmp_path):
-    transport = QueuedTransport(responses=[_text_reply("没有发现性别错误。"), _text_reply("检查完了。")])
-    env = _env(tmp_path, transport)
-    session_id = env.send("帮我看看这本书", sources=[TASK_SOURCE])
-    state = env.wait(session_id)
-    question = next(e for e in state["events"] if e["kind"] == "ask")
-    assert "只查性别" in question["options"] and state["job"] is None
-    assert not transport.captured and not env.proposals(session_id)
-    env.send("只查性别", session_id=session_id)
-    assert len(transport.captured) == 1
-    assert "此轮只查性别" in transport.captured[0]["payload"]["messages"][0]["content"]
-    env.send("继续", session_id=session_id)
-    assert "此轮只查性别" in transport.captured[1]["payload"]["messages"][0]["content"]
 
 
 def test_identity_is_kept_per_session_and_reaches_the_system_prompt(tmp_path: Path) -> None:
@@ -786,7 +750,7 @@ def test_continue_reuses_the_paid_read_and_the_same_request_prefix(tmp_path: Pat
     env.settings.save_partial("app", {"active_translation_review_model_id": ""})
     book = tmp_path / "edition.txt"
     book.write_text("他走进大厅。\n她拿起了书。", encoding="utf-8")
-    sid = env.call("send", {"message": "校对全书", "sources": [{"kind": "txt", "path": str(book)}]})["session_id"]
+    sid = env.call("send", {"message": "校对全书", "mode": "job", "sources": [{"kind": "txt", "path": str(book)}]})["session_id"]
     deadline = time.monotonic() + 5
     while len(transport.payloads) < 2 and time.monotonic() < deadline:
         time.sleep(0.01)

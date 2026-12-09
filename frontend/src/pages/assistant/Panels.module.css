@@ -592,57 +592,98 @@
 }
 
 .doubtCard {
-  --control-height-sm: 24px;
   container-type: inline-size;
-  gap: 7px;
-  padding: 9px 12px;
+  gap: 10px;
+  padding: 12px 14px;
   overflow-wrap: anywhere;
 }
 
-.doubtHeader { display: grid; gap: 2px; }
-.doubtMeta {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 11.5px;
-}
-.doubtMeta .targetMeta { flex: 1; min-width: 0; }
-.doubtMeta strong { flex: none; }
-
 .uncertaintyQuestion {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   color: var(--ink);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.5;
 }
-
-.doubtPassages { display: grid; gap: 4px; margin: 0; }
-.doubtPassages > div {
-  display: grid;
-  grid-template-columns: 6.5em minmax(0, 1fr) auto;
-  align-items: baseline;
-  column-gap: 10px;
+.doubtTag {
+  display: inline-block;
+  margin-inline-end: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: nowrap;
 }
-.doubtPassages dt, .doubtBasis strong {
+.doubtCard .cardHead { align-items: flex-start; }
+.doubtCard .cardActions { flex: none; align-items: center; gap: 6px; }
+
+.doubtText {
+  display: grid;
+  margin: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.doubtText > div {
+  display: grid;
+  grid-template-columns: 3.2em minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 10px;
+  padding: 8px 10px;
+}
+.doubtText > div + div { border-top: 1px solid var(--hairline); }
+.doubtText dt {
+  padding-top: 1px;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
 }
-.doubtPassages dd {
-  grid-column: 2 / -1;
+.doubtText dd {
   margin: 0;
   color: var(--ink);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.6;
   white-space: pre-wrap;
 }
-.doubtSuggestion:has(button) dd { grid-column: 2; }
-.doubtPassages small { margin-inline: 5px; color: var(--muted); font-size: 11px; }
-.doubtPassages del { background: color-mix(in srgb, var(--accent-danger) 12%, transparent); color: var(--accent-danger); }
-.doubtPassages ins { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); text-decoration: none; font-weight: 600; }
-.doubtCandidates { display: grid; gap: 4px; padding: 0; margin: 0; list-style: none; }
+.doubtText dd.doubtSrc { color: var(--ink-soft); font-size: 12.5px; }
+.doubtText del { border-radius: 3px; background: color-mix(in srgb, var(--accent-danger) 14%, transparent); color: var(--accent-danger); }
+.doubtText ins { border-radius: 3px; background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); text-decoration: none; font-weight: 600; }
+.doubtFix { background: color-mix(in srgb, var(--success) 5%, transparent); }
+.doubtFix dt { color: var(--success); }
+
+.doubtCandidates { display: flex; flex-wrap: wrap; gap: 4px; }
+.doubtCandidates span {
+  padding: 0 6px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.doubtReason {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.doubtReason summary {
+  display: -webkit-box;
+  overflow: hidden;
+  cursor: pointer;
+  list-style: none;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.doubtReason summary::-webkit-details-marker { display: none; }
+.doubtReason[open] summary { display: block; }
+.doubtReason p { margin: 4px 0 0; }
+.doubtReason strong { margin-inline-end: 8px; color: var(--muted); font-weight: 600; }
+.doubtReason blockquote { margin: 6px 0 0; padding-inline-start: 8px; border-inline-start: 2px solid var(--hairline); white-space: pre-wrap; }
+
 .doubtBasis {
   display: grid;
   gap: 3px;
@@ -652,17 +693,10 @@
   font-size: 12.5px;
   line-height: 1.6;
 }
-.doubtBasis:empty { display: none; }
 .doubtBasis p { margin: 0; }
-.doubtBasis strong { margin-inline-end: 8px; }
-.doubtBasis summary { width: fit-content; color: var(--ink-soft); cursor: pointer; }
-.doubtBasis blockquote { margin: 6px 0 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--hairline); white-space: pre-wrap; }
+.doubtBasis strong { margin-inline-end: 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
 
 @container (max-width: 460px) {
-  .doubtPassages > div { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
-  .doubtPassages dt { grid-column: 1 / -1; }
-  .doubtPassages dd, .doubtSuggestion:has(button) dd { grid-column: 1 / -1; }
-  .doubtSuggestion button { justify-self: start; }
   .doubtCard .termFields { grid-template-columns: 1fr; }
 }
 

@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import zipfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
+from transoria.domain import LATIN_SOURCE_LANGUAGES, Language
 from transoria.llm.tools import ToolCall, ToolSpec
 from transoria.tools.replacement import ReplacementRule, apply_rules
 from transoria.workflows.assistant import epub_ops, exports
@@ -195,7 +197,30 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "end_id": _STR,
                 "segment_ids": {"type": "array", "items": _STR},
                 "focus": _STR,
+                "issues": {"type": "array", "items": _ISSUE,
+                           "description": "Keep only findings of these kinds; omit to keep all."},
+                "context": {**_INT, "description": "Neighbouring paragraphs on each side, up to 120. "
+                            "Omit for the default; raise it when the check depends on earlier scenes."},
                 "only_flagged": {"type": "boolean"},
+            }
+        ),
+    ),
+    ToolSpec(
+        name="chapters",
+        description="Chapter files of a book in order: first line, start_id..end_id and paragraph count. "
+                    "Use it to turn the user's chapters or volumes into ranges.",
+        parameters=_object({"book": _BOOK, "offset": {**_INT, "description": "Skip this many chapters."}}),
+    ),
+    ToolSpec(
+        name="review_job",
+        description="Start a resumable background review after this reply, with progress saved per range. "
+                    "Give ranges (omit for every target book), issues to keep only some kinds of findings, "
+                    "and focus with the user's request, scope and exclusions in their words.",
+        parameters=_object(
+            {
+                "ranges": {"type": "array", "items": _object({"start_id": _STR, "end_id": _STR}, ("start_id", "end_id"))},
+                "issues": {"type": "array", "items": _ISSUE},
+                "focus": _STR,
             }
         ),
     ),
@@ -213,7 +238,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                     "type": "array",
                     "maxItems": MAX_EDITS_PER_CALL,
                     "items": _object(
-                        {"segment_id": _STR, "old": _STR, "new": _STR, "issue": _ISSUE, "reason": _STR},
+                        {"segment_id": _STR, "old": _STR, "new": _STR, "issue": _ISSUE, "reason": _STR,
+                         "term": {**_STR, "description": "For a name issue: the name as in the source, or as currently translated without one."},
+                         "term_to": {**_STR, "description": "For a name issue: the corrected name."}},
                         ["segment_id", "old", "new", "issue", "reason"],
                     ),
                 }
@@ -731,7 +758,7 @@ def _term_usage(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
 
 
 def _gated(
-    workspace: Workspace, segment: Segment, dst: str, issue: str, reason: str
+    workspace: Workspace, segment: Segment, dst: str, issue: str, reason: str, term: tuple[str, str] = ("", "")
 ) -> ReviewSuggestion | ReviewRejection | None:
     source_language, target_language = workspace.languages(segment)
     return gate_proposal(
@@ -740,6 +767,8 @@ def _gated(
             dst=dst,
             issue=issue if issue in ISSUE_TYPES else "other",
             reason=reason,
+            term=term[0].strip(),
+            term_to=term[1].strip(),
         ),
         ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst),
         glossary=workspace.matched_terms(segment.src, segment.book),
@@ -759,7 +788,7 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         raise ValueError("edits must be a non-empty list")
     if len(raw_edits) > MAX_EDITS_PER_CALL:
         raise ValueError(f"at most {MAX_EDITS_PER_CALL} edits per call")
-    drafts: dict[str, tuple[str, str, list[str]]] = {}
+    drafts: dict[str, tuple[str, str, list[str], tuple[str, str]]] = {}
     lines: list[str] = []
     for raw in raw_edits:
         if not isinstance(raw, Mapping):
@@ -774,7 +803,9 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         if ro_err:
             lines.append(f"{segment_id}: {ro_err}")
             continue
-        text, issue, reasons = drafts.get(segment_id, (segment.dst, str(raw.get("issue") or "other"), []))
+        text, issue, reasons, term = drafts.get(
+            segment_id, (segment.dst, str(raw.get("issue") or "other"), [], (str(raw.get("term") or ""), str(raw.get("term_to") or "")))
+        )
         try:
             text = apply_fragment(text, str(raw.get("old", "")), str(raw.get("new", "")))
         except ValueError as exc:
@@ -785,13 +816,13 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
             )
             lines.append(f"{segment_id}: {problem}. Current translation: {text}")
             continue
-        drafts[segment_id] = (text, issue, [*reasons, str(raw.get("reason", ""))])
+        drafts[segment_id] = (text, issue, [*reasons, str(raw.get("reason", ""))], term)
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
-    for segment_id, (text, issue, reasons) in drafts.items():
+    for segment_id, (text, issue, reasons, term) in drafts.items():
         segment = workspace.get(segment_id)
         assert segment is not None
-        outcome = _gated(workspace, segment, text, issue, "；".join(reason for reason in reasons if reason))
+        outcome = _gated(workspace, segment, text, issue, "；".join(reason for reason in reasons if reason), term)
         if outcome is None:
             lines.append(f"{segment_id}: unchanged, dropped")
         elif isinstance(outcome, ReviewRejection):
@@ -973,6 +1004,38 @@ def _name_candidates(segments: Sequence[Segment]) -> list[tuple[str, str]]:
     return hits
 
 
+_TARGET_SCRIPTS: dict[Language | None, frozenset[str]] = {
+    Language.CHINESE_SIMPLIFIED: frozenset({"HAN"}),
+    Language.CHINESE_TRADITIONAL: frozenset({"HAN"}),
+    Language.JAPANESE: frozenset({"HAN", "HIRAGANA", "KATAKANA"}),
+    Language.KOREAN: frozenset({"HANGUL", "HAN"}),
+    Language.RUSSIAN: frozenset({"CYRILLIC"}),
+    Language.ARABIC: frozenset({"ARABIC"}),
+    Language.THAI: frozenset({"THAI"}),
+    **{language: frozenset({"LATIN"}) for language in LATIN_SOURCE_LANGUAGES},
+}
+
+
+def _script(char: str) -> str:
+    name = unicodedata.name(char, "").removeprefix("FULLWIDTH ").removeprefix("HALFWIDTH ")
+    return "HAN" if name.startswith(("CJK", "IDEOGRAPHIC")) else name.split(" ", 1)[0].removesuffix("-HIRAGANA")
+
+
+def _foreign_letters(text: str, target: frozenset[str] | None) -> list[str]:
+    if not target:
+        return []
+    runs: list[tuple[str, str]] = []
+    for char in text:
+        script = _script(char) if char.isalpha() else ""
+        if script and runs and runs[-1][1] == script:
+            runs[-1] = (runs[-1][0] + char, script)
+        else:
+            runs.append((char, script))
+    # Capitalised Latin abbreviations (TV, LED) and single letters (U形) are usually intended.
+    return [run for run, script in runs if script and script not in target
+            and not (run.isascii() and (len(run) == 1 or run.isupper()))]
+
+
 def _scan_translation(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     book = str(arguments.get("book") or "")
     if book not in workspace.books:
@@ -980,6 +1043,7 @@ def _scan_translation(workspace: Workspace, arguments: Mapping[str, object]) -> 
     name = str(arguments.get("name") or "")
     seen: dict[str, str] = {}
     segments = workspace.book_segments(book)
+    info = workspace.books[book]
     hits = [] if name else _name_candidates(segments)
     open_quotes: list[tuple[str, str]] = []
     quote_pairs = {"“": "”", "‘": "’", "「": "」", "『": "』"}
@@ -1004,7 +1068,7 @@ def _scan_translation(workspace: Workspace, arguments: Mapping[str, object]) -> 
             first = seen.setdefault(text, segment.segment_id)
             if first != segment.segment_id:
                 hits.append((segment.segment_id, f"duplicate of {first}"))
-        for token in dict.fromkeys(re.findall(r"[가-힣ぁ-ヿ]+|[A-Za-z]{2,}", text)):
+        for token in dict.fromkeys(_foreign_letters(text, _TARGET_SCRIPTS.get(info.target_language))):
             hits.append((segment.segment_id, f"foreign text {token[:60]}"))
         if name:
             for variant, count in near_variants(text, name).items():
@@ -1082,6 +1146,41 @@ def _glossary_check(workspace: Workspace, arguments: Mapping[str, object]) -> To
     tail = f"terms found in the books: {len(report)}, with gaps: {len(ranked)}"
     return ToolOutcome(text=_bounded(lines, tail), summary=f"{len(ranked)}/{len(report)}", scanned_books=scanned,
                        sample_ids=tuple(gaps.missing[0] for _, gaps in ranked[:3]))
+
+
+MAX_CHAPTERS = 200
+
+
+def _chapters(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
+    books = [str(arguments["book"])] if arguments.get("book") else [i.id for i in workspace.books.values() if i.role == "target"]
+    offset = max(0, int(arguments.get("offset") or 0))
+    lines: list[str] = []
+    for book in books:
+        spans = workspace.book_chapters(book)
+        lines.append(f"book {book}: {len(spans)} chapters")
+        for index, span in enumerate(spans[offset : offset + MAX_CHAPTERS], start=offset + 1):
+            first = next((s.dst.strip() for s in workspace.book_segments(book)
+                          if s.chapter == span.chapter and s.dst.strip()), "")
+            lines.append(f"  {index}. {first[:40]} | {span.start_id}..{span.end_id} ({span.count})")
+        if len(spans) > offset + MAX_CHAPTERS:
+            lines.append(f"  more: offset {offset + MAX_CHAPTERS}")
+    return ToolOutcome(text="\n".join(lines), summary=f"{len(books)} books")
+
+
+def job_ranges(workspace: Workspace, arguments: Mapping[str, object]) -> list[dict[str, str]]:
+    ranges: list[dict[str, str]] = []
+    for item in arguments.get("ranges") or []:
+        if not isinstance(item, Mapping):
+            raise ValueError("each range needs start_id and end_id")
+        start_id = str(item.get("start_id") or "")
+        end_id = str(item.get("end_id") or start_id)
+        for segment_id in (start_id, end_id):
+            if segment_id not in workspace.position:
+                raise ValueError(_unknown_id(workspace, segment_id))
+        if workspace.get(start_id).book != workspace.get(end_id).book:
+            raise ValueError("a range must stay within one book")
+        ranges.append({"start_id": start_id, "end_id": end_id})
+    return ranges
 
 
 def batch_positions(workspace: Workspace, arguments: Mapping[str, object]) -> list[int]:
@@ -1339,6 +1438,7 @@ def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -
 _HANDLERS = {
     "scan_translation": _scan_translation,
     "overview": _overview,
+    "chapters": _chapters,
     "search": _search,
     "read": _read,
     "list_flags": _list_flags,
@@ -1384,6 +1484,7 @@ __all__ = [
     "UncertaintyProposal",
     "batch_positions",
     "describe_arguments",
+    "job_ranges",
     "near_variants",
     "run_tool",
 ]
