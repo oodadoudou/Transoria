@@ -12,6 +12,7 @@ import {
 import { ChevronDownIcon, CloseIcon, PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { useMessages } from "@/locales";
+import { ReferenceSelect, RelationsDialog } from "./RelationsDialog";
 import { TextModal } from "./TextModal";
 import { errorText } from "./useAssistantSession";
 import styles from "./AssistantPage.module.css";
@@ -76,6 +77,7 @@ function groupByWork(sources: AssistantSource[], ambiguousWorks: AmbiguousWork[]
 
 export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocate, onError }: SourcesProps) {
   const m = useMessages().assistant;
+  const [relationTarget, setRelationTarget] = useState<AssistantSource | null>(null);
   const [menu, setMenu] = useState(false);
   const [openWork, setOpenWork] = useState<string | null>(null);
   const [tasks, setTasks] = useState<TaskHeader[] | null>(null);
@@ -168,6 +170,7 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
     }
   };
 
+  const targets = sources.filter(item => item.role === "target");
   const hasGlossary = sources.some((item) => item.kind === "glossary");
   const taskIds = sources.filter((item) => item.kind === "task").map((item) => item.task_id ?? "");
 
@@ -250,6 +253,10 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
                               {item.path}
                             </span>
                           ) : null}
+                          {role === "target" && <ReferenceSelect target={item} sources={sources}
+                            path={item.reference_path ?? undefined} busy={disabled} onChange={path =>
+                              onChange(sources.map(other => other === item ? { ...other, reference_path: path ?? null } : other))
+                            } />}
                         </div>
                         <span className={styles.workFileActions}>
                           {item.path && item.id && onRelocate ? (
@@ -282,6 +289,20 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
           </div>
         );
       })}
+      {targets.map(target => (
+        <button key={target.id ?? target.path ?? target.task_id} type="button" className={styles.workTextAction}
+          disabled={disabled} title={target.label} onClick={() => setRelationTarget(target)}>
+          {m.core.relations}{targets.length > 1 ? " · " + target.label : ""}
+          {target.core_relations?.length ? " " + target.core_relations.length : ""}
+        </button>
+      ))}
+      {relationTarget && sources.includes(relationTarget) && (
+        <RelationsDialog target={relationTarget} sources={sources} onClose={() => setRelationTarget(null)}
+          onConfirm={(next) => {
+            onChange(sources.map(item => item === relationTarget ? next : item));
+            setRelationTarget(null);
+          }} />
+      )}
       <div className={styles.menuAnchor} ref={menuRef}>
         <button
           type="button"

@@ -39,6 +39,7 @@ export type {
   AssistantResolveResult,
   AssistantSessionSummary,
   AssistantSource,
+  CoreRelation,
   AssistantSourceKind,
   AssistantSourceRole,
   AssistantTermDecision,

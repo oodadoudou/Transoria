@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 
 from transoria.domain import Language
 from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig
 from transoria.llm.usage import TokenUsage
+from transoria.llm.decoders import _parse_json_line
 from transoria.workflows.translation.review import (
     GlossaryTerm,
     ReviewItem,
     ReviewRejection,
     ReviewSuggestion,
     build_review_user_prompt,
+    cited_candidate,
     gate_proposal,
     parse_review_reply,
 )
@@ -45,6 +47,7 @@ class ReviewBatchOutcome:
     questions: tuple[ContextQuestion, ...] = ()
     # Malformed or unverifiable findings about reviewed items, discarded without failing the group.
     dropped: int = 0
+    unresolved: tuple[str, ...] = ()
 
 
 def _file_of(segment_id: str) -> str:
@@ -78,6 +81,37 @@ def matched_terms(glossary: Glossary | None, items: Sequence[ReviewItem]) -> lis
         for entry in glossary.match(item.src):
             terms[(entry.src, entry.dst)] = GlossaryTerm(src=entry.src, dst=entry.dst, info=entry.info)
     return list(terms.values())
+
+
+def _expand_name_groups(lines: list[str], items: Mapping[str, ReviewItem]) -> list[str]:
+    expanded = []
+    for line in lines:
+        if '"ids"' not in line:
+            expanded.append(line)
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            expanded.append(line)
+            continue
+        if not isinstance(row, dict) or "ids" not in row:
+            expanded.append(line)
+            continue
+        ids = row.pop("ids")
+        old, new, term = (row.get(key) for key in ("old", "new", "term"))
+        if (row.get("issue") != "name" or "id" in row or not isinstance(ids, list)
+                or not ids or len(ids) > len(items) or not all(isinstance(sid, str) and sid in items for sid in ids)
+                or not all(isinstance(value, str) and value.strip() for value in (old, new, term))
+                or row.get("term_to") != new or not 2 <= len(old) <= 24 or not 2 <= len(new) <= 24
+                or old == new or not all(char.isalpha() or char in "·・" for char in old + new)):
+            raise LlmRequestError("Invalid grouped name edit", code="review.invalid_reply")
+        for sid in dict.fromkeys(ids):
+            item = items[sid]
+            if item.src and term in item.src and item.dst.count(old) == 1:
+                expanded.append(json.dumps({**row, "id": sid}, ensure_ascii=False))
+            else:
+                expanded.append(json.dumps({"id": sid}))
+    return expanded
 
 
 def _unwrap_review_reply(content: str) -> str:
@@ -139,7 +173,25 @@ async def review_positions(
                 "from a supplied paragraph). Explain how the two quotes conflict in the requested language. "
                 "Skip speculative questions."
             )
+    if strict_reply and len(items) > 1 and (not allowed_issues or "name" in allowed_issues) and any(item.src for item in items):
+        system_prompt += (
+            "\nFor identical name fixes with the same evidence, use one record with ids instead of id. "
+            "List only verified IDs, each with the term in src and the old name exactly once in dst. "
+            "Use the full old and new names, new equal to term_to. Exclude aliases and exceptions."
+        )
+    candidates = {key: text for item in items for key, text in item.candidates}
+    if candidates:
+        system_prompt += (
+            "\n[Original candidates] are approximate windows, not aligned sources. Match meaning and neighbours "
+            "before citing. For a source-based edit include ref_id from the item's window and ref_quote "
+            "copied verbatim from it. Without a match use translation context only; never infer omissions."
+        )
     user_prompt = build_review_user_prompt(items, context=context, glossary=terms)
+    if candidates:
+        windows = {item.segment_id: [key for key, _ in item.candidates] for item in items if item.candidates}
+        user_prompt += "\n\n[Original candidates]\n" + json.dumps(
+            {"windows": windows, "passages": candidates}, ensure_ascii=False, separators=(",", ":")
+        )
     if review_brief:
         user_prompt = f"[Review instructions]\n{review_brief}\n\n{user_prompt}"
     response = await client.chat(
@@ -160,18 +212,30 @@ async def review_positions(
     questions: list[ContextQuestion] = []
     widen: dict[str, int] = {}
     dropped = 0
+    unresolved: set[str] = set()
+    fragments = []
     if strict_reply and edit_reply.strip() != "OK":
         lines = [line for line in edit_reply.splitlines() if line.strip()]
         supplied = {item.segment_id: item.dst for item in [*context, *items]}
-        edits: list[str] = []
+
         if not lines:
             raise LlmRequestError("Invalid review reply: expected edit records or OK", code="review.invalid_reply")
-        for line in lines:
+        for line in _expand_name_groups(lines, by_id):
             parsed = parse_review_reply(line, items=translations)
             if parsed:
                 if allowed_issues and parsed[0].issue not in allowed_issues:
                     continue
-                edits.append(line)
+                proposal = parsed[0]
+                item = by_id[proposal.segment_id]
+                ref_id = ""
+                if item.candidates:
+                    record = _parse_json_line(line)
+                    ref_id = cited_candidate(record, proposal.issue, dict(item.candidates)) if isinstance(record, Mapping) else None
+                    if ref_id is None:
+                        unresolved.add(item.segment_id)
+                        dropped += 1
+                        continue
+                fragments.append((proposal, ref_id))
                 continue
             try:
                 record = json.loads(line)
@@ -181,11 +245,14 @@ async def review_positions(
                 raise LlmRequestError("Invalid review reply: expected edit records or OK", code="review.invalid_reply")
             wanted = record.get("more_context")
             if "more_context" in record and str(record.get("id", "")).strip() in by_id:
-                if can_widen:
+                if not can_widen:
+                    unresolved.add(str(record["id"]).strip())
+                else:
                     widen[str(record["id"]).strip()] = wanted if type(wanted) is int and wanted > 0 else MAX_CONTEXT
                 continue
             fields = ("id", "question", "reason", "evidence", "context_segment_id", "context_quote")
             if not all(isinstance(record.get(key), str) and record[key].strip() for key in fields):
+                unresolved.add(str(record["id"]).strip())
                 dropped += 1
                 continue
             if allowed_issues and record.get("issue") not in allowed_issues:
@@ -198,21 +265,28 @@ async def review_positions(
             item = by_id[finding.segment_id]
             if (item.src.strip() or finding.evidence not in item.dst
                     or finding.context_quote not in supplied.get(finding.context_segment_id, "")):
+                unresolved.add(item.segment_id)
                 dropped += 1
                 continue
             questions.append(finding)
-        edit_reply = "\n".join(edits)
-    for proposal in parse_review_reply(edit_reply, items=translations):
+    elif not strict_reply:
+        fragments = [(proposal, "") for proposal in parse_review_reply(edit_reply, items=translations)]
+    for proposal, ref_id in fragments:
+        item = by_id[proposal.segment_id]
+        if ref_id:
+            item = replace(item, src=candidates[ref_id])
         outcome = gate_proposal(
             proposal,
-            by_id[proposal.segment_id],
-            glossary=terms,
+            item,
+            glossary=matched_terms(glossary, [item]) if ref_id else terms,
             source_language=source_language,
             target_language=target_language,
         )
         if isinstance(outcome, ReviewSuggestion):
-            suggestions.append(outcome)
+            suggestions.append(replace(outcome, reference_id=ref_id))
         elif isinstance(outcome, ReviewRejection):
+            if strict_reply and proposal.unplaced:
+                unresolved.add(item.segment_id)
             rejections.append(outcome)
     if widen:
         local = {item.segment_id: position for item, position in zip(items, positions)}
@@ -227,8 +301,10 @@ async def review_positions(
         rejections.extend(wider.rejections)
         questions.extend(wider.questions)
         dropped += wider.dropped
+        unresolved.update(wider.unresolved)
     return ReviewBatchOutcome(
-        reviewed=tuple(item.segment_id for item in items),
+        reviewed=tuple(item.segment_id for item in items if item.segment_id not in unresolved),
+        unresolved=tuple(sorted(unresolved)),
         suggestions=tuple(suggestions),
         rejections=tuple(rejections),
         usage=response.usage,

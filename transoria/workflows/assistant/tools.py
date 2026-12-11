@@ -22,6 +22,7 @@ from transoria.workflows.assistant.workspace import Segment, Workspace
 from transoria.workflows.translation.review import (
     ISSUE_TYPES,
     ReviewItem,
+    cited_candidate,
     ReviewProposal,
     ReviewRejection,
     ReviewSuggestion,
@@ -240,6 +241,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                     "items": _object(
                         {"segment_id": _STR, "old": _STR, "new": _STR, "issue": _ISSUE, "reason": _STR,
                          "term": {**_STR, "description": "For a name issue: the name as in the source, or as currently translated without one."},
+                         "ref_id": {**_STR, "description": "For a source-based fix using a possible original, cite its ID."},
+                         "ref_quote": {**_STR, "description": "Exact quote from that candidate, required with ref_id."},
                          "term_to": {**_STR, "description": "For a name issue: the corrected name."}},
                         ["segment_id", "old", "new", "issue", "reason"],
                     ),
@@ -550,6 +553,8 @@ def _overview(workspace: Workspace, _arguments: Mapping[str, object]) -> ToolOut
             + pair_note
             + align_note
         )
+        if info.core_relations and info.role == "target":
+            lines.append("    confirmed core relations: " + "；".join(info.core_relations))
         chapters = workspace.book_chapters(info.id)
         if chapters:
             lines.append("    chapter starts: " + ", ".join(c.start_id for c in chapters[:12])
@@ -658,6 +663,7 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
             raise ValueError("use char_offset with a single segment_id")
         picked = [workspace.position[sid]]
     lines = []
+    printed_candidates: set[str] = set()
     remaining = MAX_RESULT_CHARS - 200 - len(skipped)
     fragment = None
     read_ids: list[str] = []
@@ -667,6 +673,12 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
         unreliable_note = " [alignment unreliable]" if not segment.alignment_reliable else ""
         header = f"[{segment.segment_id}{ref_note}{unreliable_note}]"
         body = f"src: {segment.src}\ndst: {segment.dst}" if segment.src else segment.dst
+        if segment.source_candidates:
+            body += "\nPossible originals (verify meaning): " + ", ".join(segment.source_candidates)
+            for key in segment.source_candidates:
+                if key not in printed_candidates and (ref := workspace.get(key)):
+                    body += f"\n{key} | {ref.dst[:360]}"
+                    printed_candidates.add(key)
         if char_offset > len(body):
             raise ValueError("offset exceeds segment length")
         entry = f"{header}\n{body[char_offset:]}"
@@ -788,7 +800,7 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         raise ValueError("edits must be a non-empty list")
     if len(raw_edits) > MAX_EDITS_PER_CALL:
         raise ValueError(f"at most {MAX_EDITS_PER_CALL} edits per call")
-    drafts: dict[str, tuple[str, str, list[str], tuple[str, str]]] = {}
+    drafts: list[tuple[Segment, str, str, str, tuple[str, str]]] = []
     lines: list[str] = []
     for raw in raw_edits:
         if not isinstance(raw, Mapping):
@@ -803,9 +815,17 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         if ro_err:
             lines.append(f"{segment_id}: {ro_err}")
             continue
-        text, issue, reasons, term = drafts.get(
-            segment_id, (segment.dst, str(raw.get("issue") or "other"), [], (str(raw.get("term") or ""), str(raw.get("term_to") or "")))
-        )
+        text = segment.dst
+        issue = str(raw.get("issue") or "other")
+        if segment.source_candidates:
+            windows = {key: ref.dst for key in segment.source_candidates if (ref := workspace.get(key))}
+            cited = cited_candidate(raw, issue, windows)
+            if cited is None:
+                lines.append(f"{segment_id}: cite a possible original with ref_id and a verbatim ref_quote")
+                continue
+            if cited:
+                segment = replace(segment, src=windows[cited], ref_segment_id=cited)
+        term = (str(raw.get("term") or ""), str(raw.get("term_to") or ""))
         try:
             text = apply_fragment(text, str(raw.get("old", "")), str(raw.get("new", "")))
         except ValueError as exc:
@@ -816,19 +836,20 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
             )
             lines.append(f"{segment_id}: {problem}. Current translation: {text}")
             continue
-        drafts[segment_id] = (text, issue, [*reasons, str(raw.get("reason", ""))], term)
+        drafts.append((segment, text, issue, str(raw.get("reason", "")), term))
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
-    for segment_id, (text, issue, reasons, term) in drafts.items():
-        segment = workspace.get(segment_id)
-        assert segment is not None
-        outcome = _gated(workspace, segment, text, issue, "；".join(reason for reason in reasons if reason), term)
+    for segment, text, issue, reason, term in drafts:
+        segment_id = segment.segment_id
+        outcome = _gated(workspace, segment, text, issue, reason, term)
         if outcome is None:
             lines.append(f"{segment_id}: unchanged, dropped")
         elif isinstance(outcome, ReviewRejection):
             rejections.append(outcome)
             lines.append(f"{segment_id}: {_rejection_text(outcome)}")
         else:
+            if segment.source_candidates and segment.ref_segment_id:
+                outcome = replace(outcome, reference_id=segment.ref_segment_id)
             suggestions.append(outcome)
             lines.append(f"{segment_id}: proposed")
     return ToolOutcome(

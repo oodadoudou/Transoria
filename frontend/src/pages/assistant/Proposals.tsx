@@ -5,6 +5,7 @@ import { Button } from "@/components/Button";
 import { CheckIcon, CloseIcon, EditIcon } from "@/components/Icon";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useMessages } from "@/locales";
+import { nameReplacement } from "./nameReplacement";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { splitDiff } from "../translation/AiReviewPanel";
 import { Action, BatchCard, ProposalCard, type Resolve } from "./ProposalCard";
@@ -66,6 +67,16 @@ export function buildSections(
   const multiBook = new Set(proposals.filter((item) => item.kind === "text").map((item) => item.source)).size > 1;
   const sections = new Map<string, Section>();
   const batches = new Map<string, AssistantProposal[]>();
+  const names = new Map<string, { key: string; label: string }>();
+  const totals = new Map<string, number>();
+  for (const item of proposals) {
+    if (item.kind !== "text" || item.group) continue;
+    const label = nameReplacement(item);
+    if (!label) continue;
+    const key = JSON.stringify([item.source, item.term, label, item.status, item.reference_kind]);
+    names.set(item.id, { key, label });
+    totals.set(key, (totals.get(key) ?? 0) + 1);
+  }
   for (const item of proposals) {
     const key = sectionKey(item, multiBook);
     let section = sections.get(key);
@@ -74,12 +85,14 @@ export function buildSections(
       sections.set(key, section);
     }
     section.items.push(item);
-    const group = item.kind === "op" ? "" : item.group ?? "";
+    const match = names.get(item.id);
+    const inferred = match && (totals.get(match.key) ?? 0) > 1 ? match : null;
+    const group = item.kind === "op" ? "" : item.group || inferred?.label;
     if (!group) {
       section.entries.push({ kind: "single", item });
       continue;
     }
-    const batchId = `${key}|${group}`;
+    const batchId = inferred?.key ?? `${key}|${group}`;
     const members = batches.get(batchId);
     if (members) {
       members.push(item);
@@ -127,9 +140,9 @@ export function Proposals({
   const listRef = useRef<HTMLDivElement>(null);
   const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
   const conflicts = useMemo(() => proposals.filter((item): item is TextProposal =>
-    item.kind === "text" && item.status === "pending" && (item.conflict_dst !== undefined || !!item.stale)), [proposals]);
+    item.kind === "text" && item.status === "pending" && (item.conflict_dst !== undefined || !!item.core_conflict || !!item.stale)), [proposals]);
   const visible = useMemo(() => filter === "rejected" ? rejected : proposals.filter(item => item.status === filter &&
-    !(item.kind === "text" && filter === "pending" && (item.conflict_dst !== undefined || item.stale))),
+    !(item.kind === "text" && filter === "pending" && (item.conflict_dst !== undefined || item.core_conflict || item.stale))),
     [filter, proposals, rejected]);
   const briefNotice = notice && !notice.includes("\n") && notice.length <= 64;
   const positionKey = tab === "uncertainties" ? tab : filter;

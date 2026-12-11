@@ -8,9 +8,8 @@ import re
 import shutil
 import uuid
 import zipfile
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,7 +19,8 @@ from transoria.domain import Language
 from transoria.workflows.translation.review import duplicates_translated_sentence
 from transoria.workflows.translation.rules import rule_flag
 from transoria.workflows.assistant import epub_ops, exports
-from transoria.workflows.assistant.align import align_books, file_sha256, normalize_work_name
+from transoria.workflows.assistant.align import align_books, file_sha256, normalize_work_name, original_windows
+from transoria.workflows.assistant.relations import relation_lines, relation_rows
 from transoria.workflows.assistant.books import backup_copy, load_book, write_book_edits
 from transoria.workflows.assistant.tables import (
     RowChange,
@@ -140,28 +140,41 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
         except (OSError, ValueError, KeyError, BridgeError, zipfile.BadZipFile) as exc:
             errors.append(f"{label}: {exc}")
 
-    # Align paired bilingual reference books onto their target books so target segments carry reliable src + ref ids.
+    records_by_id = {str(record["id"]): record for record in sources}
+    for index, (info, items) in enumerate(books):
+        rows = relation_rows(records_by_id[info.id].get("core_relations"))
+        names = tuple((row["name"], row["translation"]) for row in rows if row["translation"])
+        books[index] = (replace(info, core_relations=relation_lines(rows), core_names=names), items)
     by_id = {info.id: (idx, info, items) for idx, (info, items) in enumerate(books)}
     for idx, (info, items) in enumerate(list(books)):
         if info.role != "target" or info.bilingual:
             continue
         ref_tuple = by_id.get(info.pair_with) if info.pair_with else None
-        if ref_tuple is None:
-            ref_tuple = next(
-                (
-                    (r_idx, r_info, r_items)
-                    for r_idx, (r_info, r_items) in enumerate(books)
-                    if r_info.id != info.id
-                    and r_info.role == "bilingual_ref"
-                    and (r_info.pair_with == info.id or (r_info.work and r_info.work.casefold() == info.work.casefold() and r_info.volume == info.volume))
-                ),
-                None,
-            )
+        if ref_tuple and ref_tuple[1].role not in {"bilingual_ref", "source_ref"}:
+            ref_tuple = None
+        if not info.pair_with and records_by_id[info.id].get("reference_path") is None:
+            candidates = [entry for entry in by_id.values()
+                          if entry[1].role in {"bilingual_ref", "source_ref"}
+                          and entry[1].pair_with in {"", info.id}
+                          and entry[1].work.casefold() == info.work.casefold() and entry[1].volume == info.volume]
+            bilinguals = [entry for entry in candidates if entry[1].role == "bilingual_ref"]
+            preferred = bilinguals or candidates
+            if len(preferred) == 1:
+                ref_tuple = preferred[0]
         if ref_tuple is None:
             if info.pair_with:
                 books[idx] = (info, [{**item, "alignment_reliable": False} for item in items])
             continue
         _r_idx, ref_info, ref_items = ref_tuple
+        if ref_info.role == "source_ref" and not ref_info.bilingual:
+            windows = original_windows(items, ref_items, ref_info.id)
+            lang = str(records_by_id[ref_info.id].get("language", ""))
+            source_language = {"ko": Language.KOREAN, "ja": Language.JAPANESE}.get(lang, info.source_language)
+            books[idx] = (replace(info, pair_with=ref_info.id, source_language=source_language), [
+                {**item, "alignment_reliable": False,
+                 "source_candidates": windows.get(str(item["segment_id"]), ())} for item in items
+            ])
+            continue
         alignment = align_books(items, ref_items)
         aligned_items: list[dict[str, object]] = []
         for item in items:
@@ -179,19 +192,9 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
             else:
                 aligned_items.append({**item, "ref_segment_id": "", "alignment_reliable": False})
         books[idx] = (
-            BookInfo(
-                id=info.id,
-                label=info.label,
-                kind=info.kind,
-                source_language=info.source_language,
-                target_language=info.target_language,
-                path=info.path,
-                role=info.role,
-                work=info.work,
-                volume=info.volume,
+            replace(
+                info,
                 pair_with=ref_info.id,
-                content_hash=info.content_hash,
-                bilingual=info.bilingual,
                 aligned_matched=alignment.matched,
                 aligned_unreliable=alignment.unreliable,
             ),
@@ -245,6 +248,35 @@ def _merge_sentence(before: str, after: str, current: str) -> str | None:
         return None
     live[i] = suggested[i]
     return "".join(live)
+
+
+def _combine_fragments(entries: Sequence[dict[str, object]], current: str) -> list[tuple[dict, str, str]]:
+    """Apply non-overlapping spans right to left so original offsets stay valid."""
+    spans = []
+    for entry in entries:
+        before, after = str(entry["original_dst"]), str(entry["suggested_dst"])
+        if before != current or "conflict_dst" in entry:
+            return []
+        start = 0
+        while start < min(len(before), len(after)) and before[start] == after[start]:
+            start += 1
+        end, new_end = len(before), len(after)
+        while end > start and new_end > start and before[end - 1] == after[new_end - 1]:
+            end -= 1
+            new_end -= 1
+        spans.append((start, end, after[start:new_end], entry))
+    steps = []
+    boundary = len(current) + 1
+    for start, end, replacement, entry in sorted(spans, key=lambda span: span[0], reverse=True):
+        if end > boundary or start == boundary:
+            return []
+        updated = current[:start] + replacement + current[end:]
+        if updated == current or duplicates_translated_sentence(current, updated, str(entry.get("src") or "")):
+            return []
+        steps.append((entry, current, updated))
+        boundary = start
+        current = updated
+    return steps
 
 
 class Applier:
@@ -342,6 +374,9 @@ class Applier:
         result = ApplyResult()
         by_source: dict[tuple[str, str], list[dict[str, object]]] = {}
         for entry in entries:
+            if allow_merge and entry.get("core_conflict"):
+                result.skipped.append(str(entry["id"]))
+                continue
             if entry.get("stale"):
                 result.skipped.append(str(entry["id"]))
                 entry.setdefault("conflict_dst", None)
@@ -386,36 +421,63 @@ class Applier:
             else:
                 book = load_book(Path(str(source["path"])))
                 current = {segment.local_id: segment.dst for segment in book.segments}
-            locations = Counter(_local(str(entry["segment_id"])) for entry in group)
+            by_location: dict[str, list[dict[str, object]]] = {}
+            for entry in group:
+                by_location.setdefault(_local(str(entry["segment_id"])), []).append(entry)
+            approved = set()
+            if allow_merge and any(current.get(key) != row["original_dst"]
+                                   for key, entries in by_location.items() for row in entries):
+                approved = {
+                    (item["local_id"], item["before"], item["after"])
+                    for change in self.store.read_changes(self.session)
+                    if change.get("kind") == "text" and change.get("source") == source.get("id")
+                    for item in change["items"] if not item.get("undone")
+                }
             edits = {}
             planned = {}
-            for entry in group:
-                local = _local(str(entry["segment_id"]))
-                before, after = str(entry["original_dst"]), str(entry["suggested_dst"])
+            for local, entries in by_location.items():
                 live = current.get(local)
-                merged = after if live == before or live == after else None
-                if allow_merge and merged is None and live is not None and "conflict_dst" not in entry:
-                    merged = _merge_sentence(before, after, live)
-                    if merged and duplicates_translated_sentence(live, merged, str(entry.get("src") or "")):
-                        merged = None
-                if live is None or locations[local] > 1 or merged is None or "conflict_dst" in entry:
-                    entry["conflict_dst"] = live
-                    result.skipped.append(str(entry["id"]))
-                elif live == merged:
-                    entry["already_current"] = True
-                else:
-                    edits[local] = (live, merged)
-                    planned[local] = entry
+                steps = []
+                if len(entries) > 1 and live is not None and allow_merge:
+                    steps = _combine_fragments(entries, live)
+                elif len(entries) == 1 and live is not None:
+                    entry = entries[0]
+                    before, after = str(entry["original_dst"]), str(entry["suggested_dst"])
+                    if "conflict_dst" not in entry:
+                        if live == after:
+                            entry["already_current"] = True
+                            continue
+                        merged = after if live == before else None
+                        if merged is None and allow_merge:
+                            merged = _merge_sentence(before, after, live)
+                            if merged is None and (local, before, live) in approved:
+                                prior = {"original_dst": before, "suggested_dst": live}
+                                combined = _combine_fragments([prior, entry], before)
+                                if combined:
+                                    merged = combined[-1][2]
+                        if merged == live:
+                            entry["already_current"] = True
+                            continue
+                        if merged is not None and not duplicates_translated_sentence(live, merged, str(entry.get("src") or "")):
+                            steps = [(entry, live, merged)]
+                if not steps:
+                    for entry in entries:
+                        entry["conflict_dst"] = live
+                        result.skipped.append(str(entry["id"]))
+                    continue
+                edits[local] = (live, steps[-1][2])
+                planned[local] = steps
             stale = self._write_texts(source, edits, result) if edits else set()
             applied = []
-            for local, entry in planned.items():
-                if local in stale:
-                    entry["conflict_dst"] = current[local]
-                    result.skipped.append(str(entry["id"]))
-                    continue
-                before, after = edits[local]
-                entry.update(original_dst=before, suggested_dst=after)
-                applied.append({"proposal": entry["id"], "local_id": local, "before": before, "after": after})
+            for local, steps in planned.items():
+                for entry, before, after in steps:
+                    if local in stale:
+                        entry["conflict_dst"] = current[local]
+                        result.skipped.append(str(entry["id"]))
+                        continue
+                    if len(steps) == 1:
+                        entry.update(original_dst=before, suggested_dst=after)
+                    applied.append({"proposal": entry["id"], "local_id": local, "before": before, "after": after})
             return applied
         if kind == "row":
             if source.get("role") in {"reference", "bilingual_ref", "source_ref"}:
@@ -487,9 +549,17 @@ class Applier:
             return [], []
         kind = change.get("kind")
         if kind == "text":
-            stale = self._write_texts(
-                source, {str(item["local_id"]): (str(item["after"]), str(item["before"])) for item in items}, result
-            )
+            inverse: dict[str, tuple[str, str]] = {}
+            blocked = set()
+            for item in reversed(items):
+                local = str(item["local_id"])
+                after, before = str(item["after"]), str(item["before"])
+                if local in inverse and inverse[local][1] != after:
+                    blocked.add(local)
+                inverse[local] = (inverse.get(local, (after, before))[0], before)
+            for local in blocked:
+                inverse.pop(local)
+            stale = blocked | (self._write_texts(source, inverse, result) if inverse else set())
             conflicts = {str(item["proposal"]) for item in items if item["local_id"] in stale}
         elif kind == "row":
             reverse = [RowChange(before=_row(item.get("after")), after=_row(item.get("before")),

@@ -22,6 +22,7 @@ class Segment:
     tags: tuple[str, ...] = ()
     ref_segment_id: str = ""
     alignment_reliable: bool = True
+    source_candidates: tuple[str, ...] = ()
 
     @property
     def book(self) -> str:
@@ -49,6 +50,8 @@ class BookInfo:
     bilingual: bool = False
     aligned_matched: int = 0
     aligned_unreliable: int = 0
+    core_relations: tuple[str, ...] = ()
+    core_names: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,6 +104,7 @@ class Workspace:
                 dst=str(item.get("dst", "")),
                 tags=tuple(str(tag) for tag in item.get("tags") or ()),
                 ref_segment_id=str(item.get("ref_segment_id", "")),
+                source_candidates=tuple(item.get("source_candidates") or ()),
                 alignment_reliable=bool(item.get("alignment_reliable", True)),
             )
             for info, items in books

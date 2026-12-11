@@ -1,0 +1,174 @@
+import { useState } from "react";
+import { Plus, X } from "lucide-react";
+import { assistantBridge, type AssistantSource, type CoreRelation } from "@/bridge";
+import { Button } from "@/components/Button";
+import { ModalOverlay } from "@/components/ModalOverlay";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { useMessages } from "@/locales";
+import { errorText } from "./useAssistantSession";
+import styles from "./Panels.module.css";
+
+const emptyRow: CoreRelation = { kind: "person", name: "", translation: "", related: "", relation: "", quote: "" };
+const fields = ["name", "translation", "relation", "related"] as const;
+
+function matchingReference(target: AssistantSource, sources: AssistantSource[], path?: string) {
+  const references = sources.filter(item => item.role === "source_ref" || item.role === "bilingual_ref");
+  const matches = references.filter(item => item.work?.toLowerCase() === target.work?.toLowerCase() && item.volume === target.volume);
+  const bilingual = matches.filter(item => item.role === "bilingual_ref");
+  const preferred = bilingual.length ? bilingual : matches;
+  const automatic = references.find(item => item.path && item.path === target.auto_reference_path) ||
+    (target.reference_path == null && references.find(item => item.id && item.id === target.pair_with)) ||
+    (preferred.length === 1 ? preferred[0] : undefined);
+  const embedded = target.bilingual || target.kind === "task";
+  const original = embedded ? target : path === undefined ? automatic : references.find(item => item.path === path);
+  return { references, automatic, embedded, original };
+}
+
+export function ReferenceSelect({ target, sources, path, busy, onChange }: {
+  target: AssistantSource;
+  sources: AssistantSource[];
+  path?: string;
+  busy: boolean;
+  onChange: (path?: string) => void;
+}) {
+  const c = useMessages().assistant.core;
+  const { references, automatic, embedded } = matchingReference(target, sources, path);
+  if (embedded || !references.length) return null;
+  return (
+    <label className={styles.corePair}>{c.reference}
+      <select className={styles.termInput} value={path ?? "auto"} disabled={busy}
+        aria-label={c.reference} onChange={event => onChange(event.target.value === "auto" ? undefined : event.target.value)}>
+        <option value="auto">{automatic ? c.automatic + " · " + automatic.label : c.select}</option>
+        <option value="">{c.none}</option>
+        {path && !references.some(ref => ref.path === path) && <option value={path} disabled>{c.select}</option>}
+        {references.map(ref => <option value={ref.path} key={ref.path}>{ref.label}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function RelationGraph({ rows }: { rows: CoreRelation[] }) {
+  const links = new Map<string, CoreRelation[]>();
+  const labels = new Map<string, string>();
+  const endpoints = new Set<string>();
+  for (const row of rows) {
+    if (!row.name) continue;
+    if (row.translation) labels.set(row.name, row.translation);
+    const group = links.get(row.name) ?? [];
+    if (row.related || row.relation) group.push(row);
+    if (row.related) endpoints.add(row.related);
+    links.set(row.name, group);
+  }
+  const node = (name: string) => (
+    <strong>{labels.get(name) || name}{labels.has(name) && <small>{name}</small>}</strong>
+  );
+  return <div className={styles.coreGraph}>
+    {[...links].map(([name, edges]) => {
+      if (!edges.length && endpoints.has(name)) return null;
+      return <div className={styles.coreBranch} key={name}>
+        {node(name)}
+        <div>{edges.map((row, i) => <div key={i} className={styles.coreEdge}>
+          <span>{row.relation}</span>{node(row.related)}
+        </div>)}</div>
+      </div>;
+    })}
+  </div>;
+}
+
+export function RelationsDialog({ target, sources, onClose, onConfirm }: {
+  target: AssistantSource;
+  sources: AssistantSource[];
+  onClose: () => void;
+  onConfirm: (source: AssistantSource) => void;
+}) {
+  const m = useMessages().assistant;
+  const c = m.core;
+  const [rows, setRows] = useState(target.core_relations ?? []);
+  const [path, setPath] = useState(target.reference_path ?? undefined);
+  const [busy, setBusy] = useState(false);
+  const [graph, setGraph] = useState(false);
+  const [error, setError] = useState("");
+  const [usage, setUsage] = useState(0);
+  useEscapeKey(onClose);
+
+  const { original } = matchingReference(target, sources, path);
+  const update = (index: number, patch: Partial<CoreRelation>) =>
+    setRows(current => current.map((row, i) => i === index ? { ...row, ...patch } : row));
+
+  const generate = async () => {
+    if (!original || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await assistantBridge.draftRelations(original);
+      setUsage(result.usage.input_tokens + result.usage.output_tokens);
+      if (!result.rows.length) setError(c.noEvidence);
+      setRows(current => {
+        const keys = new Set(current.map(row => JSON.stringify([row.name, row.relation, row.related])));
+        const fresh = result.rows.filter(row => {
+          const key = JSON.stringify([row.name, row.relation, row.related]);
+          if (keys.has(key)) return false;
+          keys.add(key);
+          return true;
+        });
+        return [...current, ...fresh].slice(0, 24);
+      });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-label={c.relations} onClick={onClose}>
+      <div className={styles.dialog + " " + styles.dialogResizable} onClick={event => event.stopPropagation()}>
+        <div className={styles.dialogHead}>
+          <span className={styles.coreTitle} title={target.label}>{c.relations} · {target.label}</span>
+          <button type="button" className={styles.dialogClose} onClick={onClose} aria-label={m.cancel}><X size={16} /></button>
+        </div>
+        <div className={styles.dialogBody}>
+          <ReferenceSelect target={target} sources={sources} path={path} busy={busy} onChange={setPath} />
+          <div className={styles.coreBar}>
+            {original && <Button variant="ghost" disabled={busy || rows.length >= 24} onClick={() => void generate()}>
+              {busy ? c.generating : c.generate}
+            </Button>}
+            {usage > 0 && <span>{c.draft} · {c.usage} {usage.toLocaleString()} tokens</span>}
+            <span className={styles.spacer} />
+            <Button variant="ghost" disabled={!rows.length} onClick={() => setGraph(!graph)}>{graph ? c.table : c.graph}</Button>
+          </div>
+          {error && <div role="alert">{error}</div>}
+          {graph ? <RelationGraph rows={rows} /> : <>
+            {rows.length === 0 && !busy && <span className={styles.targetMeta}>{c.noRows}</span>}
+            {rows.length > 0 && <div className={styles.coreGrid}>
+              <span>{c.kind}</span>{fields.map(field => <span key={field}>{c[field]}</span>)}
+            </div>}
+            {rows.map((row, index) => (
+              <div key={index}>
+                <div className={styles.coreGrid}>
+                  <select aria-label={c.kind} className={styles.termInput} value={row.kind}
+                    onChange={event => update(index, { kind: event.target.value as CoreRelation["kind"] })}>
+                    {(["person", "organization", "term"] as const).map(kind => <option key={kind} value={kind}>{c[kind]}</option>)}
+                  </select>
+                  {fields.map(field => <input key={field} aria-label={c[field]} className={styles.termInput} value={row[field]}
+                    maxLength={160} onChange={event => update(index, { [field]: event.target.value })} />)}
+                  <button type="button" className={styles.dialogClose} aria-label={c.remove}
+                    onClick={() => setRows(current => current.filter((_, i) => i !== index))}><X size={14} /></button>
+                </div>
+                {row.quote && <details className={styles.coreQuote}><summary>{c.original}</summary>{row.quote}</details>}
+              </div>
+            ))}
+            {rows.length < 24 && <div><Button variant="ghost" onClick={() => setRows([...rows, emptyRow])}>
+              <Plus size={14} />{c.add}</Button></div>}
+          </>}
+        </div>
+        <div className={styles.dialogFoot}>
+          <Button variant="ghost" onClick={onClose}>{m.cancel}</Button>
+          <Button disabled={busy || rows.some(row => !row.name.trim())} onClick={() => onConfirm({
+            ...target, reference_path: path ?? null, core_relations: rows,
+          })}>{c.confirm}</Button>
+        </div>
+      </div>
+    </ModalOverlay>
+  );
+}

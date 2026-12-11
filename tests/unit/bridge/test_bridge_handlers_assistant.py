@@ -414,9 +414,9 @@ def test_rejections_are_remembered_and_reported_once(tmp_path: Path) -> None:
     env = _env(tmp_path, transport)
     session_id = env.send("检查", sources=[TASK_SOURCE])
     pending = env.proposals(session_id)
-    assert [(item["segment_id"], item.get("group", "")) for item in pending] == [("1/0:1", "笑 → 哭")]
+    assert [(item["segment_id"], item.get("group", "")) for item in pending] == [("1/0:1", ""), ("1/0:1", "笑 → 哭")]
 
-    env.call("resolve", {"session_id": session_id, "action": "reject", "ids": [pending[0]["id"]]})
+    env.call("resolve", {"session_id": session_id, "action": "reject", "ids": [pending[1]["id"]]})
     env.send("再看看", session_id=session_id)
 
     told = transport.captured[2]["payload"]["messages"][-1]["content"]

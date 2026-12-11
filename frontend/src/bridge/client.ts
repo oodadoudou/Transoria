@@ -688,6 +688,15 @@ export type AssistantEvent = { seq: number; at: string } & (
 
 export type AssistantSourceKind = "task" | "epub" | "txt" | "xlsx" | "glossary";
 
+export interface CoreRelation {
+  kind: "person" | "organization" | "term";
+  name: string;
+  translation: string;
+  relation: string;
+  related: string;
+  quote: string;
+}
+
 export interface AssistantSource {
   id?: string;
   kind: AssistantSourceKind;
@@ -700,6 +709,9 @@ export interface AssistantSource {
   role?: AssistantSourceRole;
   role_confirmed?: boolean;
   pair_with?: string;
+  reference_path?: string | null;
+  auto_reference_path?: string;
+  core_relations?: CoreRelation[];
   content_hash?: string;
   bilingual?: boolean;
   language?: string;
@@ -758,6 +770,10 @@ interface ProposalBase {
 }
 
 export interface TextProposal extends ProposalBase {
+  term?: string;
+  term_to?: string;
+  reference_kind?: "candidate";
+  core_conflict?: string;
   conflict_dst?: string | null;
   already_current?: boolean;
   stale?: boolean;
@@ -825,6 +841,9 @@ export interface AssistantContext {
 }
 
 export const assistantBridge = {
+  draftRelations(source: AssistantSource): Promise<{ rows: CoreRelation[]; usage: AssistantUsage }> {
+    return call("assistant.draft_relations", { source });
+  },
   listTools(): Promise<{ tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }> }> {
     return call("assistant.list_tools", {});
   },

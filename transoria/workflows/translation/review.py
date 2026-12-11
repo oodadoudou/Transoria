@@ -74,6 +74,7 @@ class ReviewItem:
     segment_id: str
     src: str
     dst: str
+    candidates: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,8 @@ class ReviewSuggestion:
     # For a name fix: the name as written in the source (or the old translation) and its corrected form.
     term: str = ""
     term_to: str = ""
+
+    reference_id: str = ""
 
     def to_dict(self) -> dict[str, str]:
         data = {
@@ -152,6 +155,17 @@ def build_review_system_prompt(
     return f"{body}\n\n{output_format}"
 
 
+def cited_candidate(record: Mapping[str, object], issue: str, candidates: Mapping[str, str]) -> str | None:
+    """An empty ID means context-only. None means a required citation did not validate."""
+    ref_id = str(record.get("ref_id") or "").strip()
+    quote = str(record.get("ref_quote") or "").strip()
+    if not ref_id and not quote and issue not in {"omission", "mistranslation"}:
+        return ""
+    if ref_id in candidates and len(quote) >= 2 and quote in candidates[ref_id]:
+        return ref_id
+    return None
+
+
 def build_review_user_prompt(
     items: Sequence[ReviewItem],
     *,
@@ -165,7 +179,7 @@ def build_review_user_prompt(
     if context:
         sections.append("[Context] read-only\n" + "\n".join(_item_line(item) for item in context))
     sections.append("[Review]\n" + "\n".join(_item_line(item) for item in items))
-    if any(not item.src for item in items):
+    if any(not item.src and not item.candidates for item in items):
         sections.append(_NO_SOURCE_NOTE)
     return "\n\n".join(sections)
 

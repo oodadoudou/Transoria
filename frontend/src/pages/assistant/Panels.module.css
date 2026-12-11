@@ -761,3 +761,72 @@
 .dialog > .reviewNotice {
   padding: 5px 12px;
 }
+
+.coreTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.corePair, .coreBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.coreBar { flex-wrap: wrap; }
+.coreGraph { font-size: 13px; overflow-wrap: anywhere; }
+.coreBranch, .coreEdge {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+.coreBranch { padding: 8px 0; }
+.coreBranch + .coreBranch { border-top: 1px solid var(--hairline); }
+.coreBranch > strong { text-align: right; }
+.coreBranch small { display: block; color: var(--muted); font-weight: 400; }
+.coreEdge { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 6px 0; }
+.coreEdge span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+}
+.coreEdge span::before, .coreEdge span::after {
+  content: "";
+  flex: 1;
+  min-width: 6px;
+  border-top: 1px solid var(--hairline-strong);
+}
+.coreEdge strong { position: relative; }
+.coreEdge strong::before {
+  content: "";
+  position: absolute;
+  right: calc(100% + 12px);
+  top: 50%;
+  border: solid var(--ink-soft);
+  border-width: 1px 1px 0 0;
+  width: 5px;
+  height: 5px;
+  transform: translateY(-50%) rotate(45deg);
+}
+.corePair select { flex: 1; min-width: 0; }
+
+.coreGrid {
+  display: grid;
+  grid-template-columns: minmax(72px, 0.8fr) repeat(4, minmax(0, 1fr)) 28px;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.coreGrid input, .coreGrid select { min-width: 0; width: 100%; }
+.coreQuote { color: var(--muted); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.coreQuote summary { cursor: pointer; }
+
+@media (max-width: 600px) {
+  .coreGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

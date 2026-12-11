@@ -389,7 +389,7 @@ def build_job(
         if info.content_hash:
             pinned[info.id] = info.content_hash
         ref = workspace.books.get(info.pair_with)
-        if ref and ref.role == "bilingual_ref" and ref.content_hash:
+        if ref and ref.role in {"bilingual_ref", "source_ref"} and ref.content_hash:
             pinned[ref.id] = ref.content_hash
         by_chapter: dict[str, list[str]] = {}
         for seg in workspace.book_segments(info.id):
@@ -546,6 +546,8 @@ def _unit_prompt(
     ]
     if pair_line:
         lines.append(pair_line)
+    if info and info.core_relations:
+        lines.append("本书用户确认的核心关系：" + "；".join(info.core_relations))
     scoped_decisions = _applicable_term_decisions(term_decisions, unit.work)
     if scoped_decisions:
         terms = "；".join(
@@ -599,7 +601,15 @@ async def run_job(
 
     # Verify pinned target file versions before resuming/starting.
     changed_books: list[str] = []
+    target_ids = {unit.book_id for unit in job.units}
+    current_refs = {book.pair_with for book in context.workspace.target_books() if book.id in target_ids and book.pair_with}
+    for ref_id in current_refs:
+        ref = context.workspace.books.get(ref_id)
+        if ref and ref.content_hash:
+            job.pinned_hashes.setdefault(ref_id, ref.content_hash)
     for book_id, pinned_hash in job.pinned_hashes.items():
+        if book_id not in target_ids and book_id not in current_refs:
+            continue
         info = context.workspace.books.get(book_id)
         if info and info.content_hash and pinned_hash and info.content_hash != pinned_hash:
             changed_books.append(book_id)
@@ -733,6 +743,10 @@ async def run_job(
         delivered: set[str] = set()
         fragments: dict[str, int] = {}
         profile = [context.model.id, context.model.model_id, context.model.provider_format.value]
+
+        target = context.workspace.books[unit.book_id]
+        if target.core_relations or target.pair_with:
+            profile.extend([target.pair_with, *target.core_relations])
 
         def checkpoint_tools(messages: Sequence[ChatMessage]) -> None:
             if not pending_ids:

@@ -20,6 +20,7 @@ from transoria.workflows.translation.review import duplicates_translated_sentenc
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.books import matches_previous_edition
 from transoria.workflows.assistant.job import JobState
+from transoria.workflows.assistant.relations import relation_rows
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
 from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
@@ -243,9 +244,12 @@ class Session:
                 continue
             patch = incoming_by_id[sid]
             updated = dict(existing)
-            for field_name in ("work", "volume", "pair_with", "label", "path", "content_hash", "folder"):
+            for field_name in ("work", "volume", "pair_with", "label", "path", "content_hash", "folder", "reference_path", "core_relations"):
                 if field_name in patch and patch[field_name] is not None:
                     updated[field_name] = patch[field_name]
+            if patch.get("reference_path", False) is None:
+                updated.pop("reference_path", None)
+                updated.pop("pair_with", None)
             if "role" in patch and str(patch["role"]) in VALID_ROLES:
                 if patch["role"] != existing.get("role"):
                     updated["role"] = str(patch["role"])
@@ -334,6 +338,19 @@ class SessionStore:
             and duplicates_translated_sentence(str(item.get("original_dst") or ""),
                                                str(item.get("suggested_dst") or ""), str(item.get("src") or ""))
         )]
+        # A newly confirmed name must also protect against older pending edits in "accept all".
+        confirmed: dict[tuple[str, str], set[str]] = {}
+        for source in session.sources:
+            for row in relation_rows(source.get("core_relations")):
+                if row["translation"]:
+                    confirmed.setdefault((str(source["id"]), row["name"]), set()).add(row["translation"])
+        for item in items:
+            item.pop("core_conflict", None)
+            if item.get("status") != "pending" or not item.get("term_to"):
+                continue
+            forms = confirmed.get((str(item.get("source")), str(item.get("term"))))
+            if forms and item["term_to"] not in forms:
+                item["core_conflict"] = " / ".join(sorted(forms))
         return items, rejected
 
     def write_proposals(

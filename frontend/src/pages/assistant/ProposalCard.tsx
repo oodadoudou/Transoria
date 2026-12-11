@@ -157,8 +157,8 @@ export function ProposalCard({
   const m = useMessages().assistant;
   const [draft, setDraft] = useState<string | null>(null);
   const accepted = item.status === "accepted";
-  const conflict = item.kind === "text" && item.status === "pending" && (item.conflict_dst !== undefined || item.stale);
-  const current = item.kind === "text" ? item.conflict_dst : null;
+  const conflict = item.kind === "text" && item.status === "pending" && (item.conflict_dst !== undefined || item.core_conflict || item.stale);
+  const current = item.kind === "text" ? (item.conflict_dst === undefined && item.core_conflict ? item.original_dst : item.conflict_dst) : null;
   const ids = [item.id];
 
   return (
@@ -214,6 +214,7 @@ export function ProposalCard({
         </span>
       </div>
       {conflict && item.kind === "text" && <div className={styles.doubtBasis}>
+        {item.core_conflict && <p><strong>{m.core.relations}</strong>{item.term} → {item.core_conflict}</p>}
         <p><strong>{m.currentTranslation}</strong>{current ?? m.changedPassage}</p>
         <p><strong>{m.originalSuggestion}</strong></p>
         <InlineDiff before={item.original_dst} after={item.suggested_dst} />
@@ -221,7 +222,7 @@ export function ProposalCard({
       {(!conflict || draft !== null) && <Body item={item} draft={draft} onDraft={setDraft} />}
       {item.kind === "text" && item.src ? (
         <p className={styles.source} title={item.src}>
-          {item.src}
+          {item.reference_kind === "candidate" && <strong>{m.core.candidate} · </strong>}{item.src}
         </p>
       ) : null}
       {item.reason ? <p className={styles.reason}>{item.reason}</p> : null}

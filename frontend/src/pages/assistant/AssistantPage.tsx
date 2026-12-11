@@ -151,7 +151,7 @@ export function AssistantPage() {
     setRejected(result.rejected);
     setVersion((value) => value + 1);
     const skipped = new Set(result.skipped);
-    const conflicts = result.proposals.filter(item => skipped.has(item.id) && item.kind === "text" && item.conflict_dst !== undefined).length;
+    const conflicts = result.proposals.filter(item => skipped.has(item.id) && item.kind === "text" && (item.conflict_dst !== undefined || item.core_conflict)).length;
     const lines = [...result.warnings];
     if (conflicts) lines.push(format(m.reviewConflicts, { n: conflicts }));
     if (skipped.size > conflicts) lines.push(format(m.stale, { n: skipped.size - conflicts }));
@@ -447,7 +447,7 @@ export function AssistantPage() {
           ambiguousWorks={session.ambiguousWorks}
           disabled={session.running}
           onChange={(next, ambiguous) => {
-            void session.changeSources(next);
+            void session.changeSources(next).then(loadProposals);
             if (!session.sessionId && ambiguous) session.setAmbiguousWorks(ambiguous);
           }}
           onRelocate={(sourceId, path, confirmVersionChange) =>

@@ -150,7 +150,7 @@ def inspect_file_source(path: Path, folder: str = "") -> dict[str, object]:
         record["chapter_count"] = len(chapters)
         if bilingual:
             record["role"] = "bilingual_ref"
-        elif dominant in {"ko", "ja"} or (_SRC_HINT_RE.search(stem) and not _ZH_HINT_RE.search(stem)):
+        elif dominant in {"ko", "ja"} or (dominant != "zh" and _SRC_HINT_RE.search(stem) and not _ZH_HINT_RE.search(stem)):
             record["role"] = "source_ref"
         else:
             record["role"] = "target"
@@ -165,6 +165,20 @@ def _group_key(source: Mapping[str, object]) -> tuple[str, str]:
     work = str(source.get("work") or normalize_work_name(str(source.get("label") or "")))
     volume = str(source.get("volume") or "")
     return (work.casefold(), volume.casefold())
+
+
+def _title_keys(item: Mapping[str, object]) -> set[str]:
+    """An exported translation often keeps the original title after a dash."""
+    keys = {_group_key(item)[0]}
+    for field in ("label", "title"):
+        raw = str(item.get(field) or "")
+        if not raw:
+            continue
+        keys.add(normalize_work_name(raw).casefold())
+        parts = re.split(r"\s*[-–—|]\s*", raw, maxsplit=1)
+        if len(parts) == 2 and _CJK_RE.search(parts[0]) and (_HANGUL_RE.search(parts[1]) or _KANA_RE.search(parts[1])):
+            keys.add(normalize_work_name(parts[1]).casefold())
+    return {key for key in keys if len(key) >= 2}
 
 
 def suggest_workspace_roles(sources: Sequence[Mapping[str, object]]) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
@@ -191,6 +205,10 @@ def suggest_workspace_roles(sources: Sequence[Mapping[str, object]]) -> tuple[li
             else:
                 item["role"] = "target"
 
+    for item in items:
+        item.pop("auto_reference_path", None)
+        if not item.get("role_confirmed"):
+            item.pop("pair_with", None)
     by_work_vol: dict[tuple[str, str], list[dict[str, object]]] = {}
     for item in items:
         if item.get("kind") in {"epub", "txt", "task"}:
@@ -225,10 +243,7 @@ def suggest_workspace_roles(sources: Sequence[Mapping[str, object]]) -> tuple[li
                 for ref in (*bilinguals, *sources_ref):
                     if not ref.get("role_confirmed") or not ref.get("pair_with"):
                         ref["pair_with"] = target_id
-                if bilinguals and bilinguals[0].get("id") and (not targets[0].get("role_confirmed") or not targets[0].get("pair_with")):
-                    targets[0]["pair_with"] = str(bilinguals[0]["id"])
-                elif sources_ref and sources_ref[0].get("id") and (not targets[0].get("role_confirmed") or not targets[0].get("pair_with")):
-                    targets[0]["pair_with"] = str(sources_ref[0]["id"])
+                # Select the target's reference below, after all roles are final.
         elif len(targets) >= 2:
             unconfirmed = [item for item in targets if not item.get("role_confirmed")]
             if unconfirmed:
@@ -244,6 +259,25 @@ def suggest_workspace_roles(sources: Sequence[Mapping[str, object]]) -> tuple[li
                     }
                 )
 
+    for target in items:
+        if target.get("role") != "target" or target.get("bilingual"):
+            continue
+        refs = [ref for ref in items if ref.get("role") in {"source_ref", "bilingual_ref"}
+                and _group_key(ref)[1] == _group_key(target)[1]]
+        matches = [ref for ref in refs if _group_key(ref) == _group_key(target)]
+        if not matches:
+            aliases = _title_keys(target)
+            matches = [ref for ref in refs if aliases & _title_keys(ref)]
+        preferred = [ref for ref in matches if ref["role"] == "bilingual_ref"] or matches
+        if len(preferred) == 1:
+            if preferred[0].get("path"):
+                target["auto_reference_path"] = preferred[0]["path"]
+            if preferred[0].get("id") and not target.get("pair_with"):
+                target["pair_with"] = str(preferred[0]["id"])
+        if target.get("reference_path") is not None:
+            selected = next((ref for ref in items if ref.get("role") in {"source_ref", "bilingual_ref"}
+                             and ref.get("path") == target["reference_path"]), None)
+            target["pair_with"] = str(selected.get("id") or "") if selected else ""
     return items, ambiguous
 
 
@@ -284,6 +318,31 @@ class AlignmentResult:
     matched: int
     unreliable: int
     total: int
+
+
+def original_windows(
+    targets: Sequence[Mapping[str, object]], refs: Sequence[Mapping[str, object]], ref_id: str,
+) -> dict[str, tuple[str, ...]]:
+    """Position is a retrieval hint only. The reviewer must cite a passage from this window."""
+    def chapters(rows):
+        groups: dict[str, list[str]] = {}
+        for row in rows:
+            key = str(row["segment_id"])
+            groups.setdefault(key.split(":", 1)[0], []).append(key)
+        return list(groups.values())
+
+    if not refs:
+        return {}
+    left, right = chapters(targets), chapters(refs)
+    if len(left) != len(right):
+        left = [[key for chapter in left for key in chapter]]
+        right = [[key for chapter in right for key in chapter]]
+    result = {}
+    for translated, original in zip(left, right):
+        for index, key in enumerate(translated):
+            center = int((index + 0.5) * len(original) / len(translated))
+            result[key] = tuple(f"{ref_id}/{sid}" for sid in original[max(0, center - 3):center + 4])
+    return result
 
 
 def align_books(

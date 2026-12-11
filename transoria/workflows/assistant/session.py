@@ -112,7 +112,7 @@ class TurnContext:
     check_name: str = "proofread"
     review_brief: str = ""
     issues: tuple[str, ...] = ()
-    known_renames: Callable[[], Sequence[str]] = lambda: ()
+    known_renames: Callable[[str], Sequence[str]] = lambda book_id: ()
     start_job: Callable[[Mapping[str, object]], str] | None = None
     review_scope: set[str] | None = None
     pending_review_ids: set[str] | None = None
@@ -689,10 +689,11 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
     repeated: list[Proposal] = []
+    unresolved: list[str] = []
     emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": 0, "total": len(positions)})
 
     def record_usage(usage: TokenUsage) -> None:
-        emit("usage", TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict())
+        emit("usage", {**TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict(), "phase": "review"})
 
     async def attempt(group: Sequence[int], brief: str) -> None:
         nonlocal done, reviewed, doubts, dropped
@@ -726,6 +727,7 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
                 ))
             reviewed += len(result.reviewed)
             dropped += result.dropped
+            unresolved.extend(result.unresolved)
             skipped = context.save(result.suggestions) if result.suggestions else ()
             repeated.extend(skipped)
             suggestions.extend(item for item in result.suggestions if item not in skipped)
@@ -741,8 +743,13 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
             if context.should_stop() or context.budget_exhausted() or context.newer_instructions():
                 return
             # Read at launch so groups queued behind the gate follow names already suggested.
-            renames = "；".join(context.known_renames())
-            await attempt(group, "\n".join(filter(None, [base_brief, renames and f"已建议的译名改法：{renames}", defaults])))
+            book = workspace.books[workspace.segments[group[0]].book]
+            renames = "；".join(context.known_renames(book.id))
+            relations = "；".join(book.core_relations)
+            await attempt(group, "\n".join(filter(None, [
+                base_brief, relations and f"本书用户确认的核心关系：{relations}",
+                renames and f"已建议的译名改法：{renames}", defaults,
+            ])))
 
     requested = _issues(call.arguments.get("issues"))
     issues = tuple(i for i in requested if i in context.issues) or context.issues if context.issues else requested
@@ -766,15 +773,26 @@ async def _batch_review(context: TurnContext, call: ToolCall) -> ToolOutcome:
         + (f" ({', '.join(f'{issue} {count}' for issue, count in by_issue.most_common())})" if by_issue else ""),
         f"rejected by checks: {len(rejections)}",
         *([f"malformed findings dropped: {dropped}"] if dropped else []),
+        *([f"Recheck only these unresolved IDs: {unresolved[:20]}"] if unresolved else []),
         *([f"context questions saved: {doubts}"] if doubts else []),
         *([f"not shown as edits (rejected before, or a name change that conflicts and was saved as a question): {len(repeated)}"] if repeated else []),
     ]
     if failures:
         lines.append(f"failed requests: {len(failures)}; first: {failures[0]}")
-    lines.extend(
-        f"{suggestion.segment_id} [{suggestion.issue}] {suggestion.reason[:120]}"
-        for suggestion in sorted(suggestions, key=lambda item: workspace.position.get(item.segment_id, 0))[:50]
+    name_counts = Counter(
+        (item.segment_id.split("/", 1)[0], item.term, item.term_to) for item in suggestions
+        if item.issue == "name" and item.term and item.term_to
     )
+    for suggestion in sorted(suggestions, key=lambda item: workspace.position.get(item.segment_id, 0))[:50]:
+        key = (suggestion.segment_id.split("/", 1)[0], suggestion.term, suggestion.term_to)
+        count = name_counts.get(key, 1) if suggestion.issue == "name" else 1
+        if count == 0:
+            continue
+        if count > 1:
+            lines.append(f"{suggestion.segment_id} [name] {suggestion.term} → {suggestion.term_to} ×{count}")
+            name_counts[key] = 0
+        else:
+            lines.append(f"{suggestion.segment_id} [{suggestion.issue}] {suggestion.reason[:120]}")
     return ToolOutcome(
         text="\n".join(lines)[:8000],
         summary=f"{len(suggestions)}/{reviewed}",

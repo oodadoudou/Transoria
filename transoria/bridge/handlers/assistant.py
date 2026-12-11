@@ -42,6 +42,7 @@ from transoria.workflows.assistant.job import (
     run_job,
 )
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
+from transoria.workflows.assistant.relations import draft_relations
 from transoria.workflows.assistant.renames import describe_renames, name_conflict, name_renames
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
@@ -139,7 +140,9 @@ def _proposal_entry(proposal: Proposal, workspace: Workspace) -> dict[str, objec
         segment = workspace.get(proposal.segment_id)
         book = proposal.segment_id.split("/", 1)[0]
         info = workspace.books.get(book)
-        ref_book_id = segment.ref_segment_id.split("/", 1)[0] if segment and "/" in segment.ref_segment_id else ""
+        reference = workspace.get(proposal.reference_id) if segment and proposal.reference_id in segment.source_candidates else None
+        ref_id = reference.segment_id if reference else (segment.ref_segment_id if segment else "")
+        ref_book_id = ref_id.split("/", 1)[0]
         ref_info = workspace.books.get(ref_book_id) if ref_book_id else None
         return {
             **base,
@@ -149,9 +152,10 @@ def _proposal_entry(proposal: Proposal, workspace: Workspace) -> dict[str, objec
             "work": info.work if info else "",
             "target_hash": info.content_hash if info else "",
             "target_segment_id": proposal.segment_id,
-            "ref_segment_id": segment.ref_segment_id if segment else "",
+            "ref_segment_id": ref_id,
             "ref_source_label": ref_info.label if ref_info else "",
-            "src": segment.src if segment else "",
+            "src": reference.dst if reference else (segment.src if segment else ""),
+            **({"reference_kind": "candidate"} if reference else {}),
             **proposal.to_dict(),
         }
     if isinstance(proposal, RowProposal):
@@ -195,7 +199,7 @@ def _same_change(entry: Mapping[str, object], other: Mapping[str, object]) -> bo
         return (
             entry.get("segment_id") == other.get("segment_id")
             and entry.get("original_dst") == other.get("original_dst")
-            and (entry.get("suggested_dst") == other.get("suggested_dst") or entry.get("issue") == other.get("issue"))
+            and entry.get("suggested_dst") == other.get("suggested_dst")
         )
     if entry.get("kind") == "row":
         return entry.get("before") == other.get("before") and entry.get("after") == other.get("after")
@@ -208,7 +212,7 @@ def _replaces(entry: Mapping[str, object], pending: Mapping[str, object]) -> boo
     if entry.get("kind") != pending.get("kind") or entry.get("source") != pending.get("source"):
         return False
     if entry.get("kind") == "text":
-        return entry.get("segment_id") == pending.get("segment_id")
+        return _same_change(entry, pending)
     if entry.get("kind") == "row":
         return entry.get("before") is not None and entry.get("before") == pending.get("before")
     return _same_change(entry, pending)
@@ -312,7 +316,18 @@ def build_assistant_handlers(
                 if any(_same_change(entry, old) for old in rejected):
                     skipped.append(proposal)
                     continue
-                conflict = _name_conflict(proposal, entry, known)
+                if entry["kind"] == "text":
+                    duplicate = next((old for old in items if old.get("status") == "pending" and _same_change(entry, old)), None)
+                    if duplicate:
+                        continue
+                book = workspace.books.get(str(entry.get("source")))
+                scoped = known
+                if book and isinstance(proposal, ReviewSuggestion) and proposal.term:
+                    forms = {dst for src, dst in book.core_names if src == proposal.term}
+                    if forms:
+                        # Two confirmed variants may be intentional. Never choose by insertion order.
+                        scoped = {(book.work, proposal.term): next(iter(forms))} if len(forms) == 1 else {}
+                conflict = _name_conflict(proposal, entry, scoped)
                 if conflict:
                     skipped.append(proposal)
                     conflicts.append(conflict)
@@ -325,10 +340,14 @@ def build_assistant_handlers(
         emit(session, "proposals", {"count": len(proposals) - len(skipped)})
         return skipped
 
-    def known_renames(session: Session) -> list[str]:
+    def known_renames(session: Session, workspace: Workspace, book_id: str) -> list[str]:
         with session.store_lock:
             items, _rejected = store.read_proposals(session)
-        return describe_renames(name_renames(items))
+        book = workspace.books[book_id]
+        known = name_renames(items)
+        for term, _ in book.core_names:
+            known.pop((book.work, term), None)
+        return describe_renames(known, book.work)
 
     def save_uncertainties(
         session: Session, workspace: Workspace, uncertainties: Sequence[UncertaintyProposal]
@@ -387,7 +406,8 @@ def build_assistant_handlers(
         for position, segment in enumerate(workspace.segments):
             book_items = by_book.setdefault(segment.book, [])
             local_positions[position] = len(book_items)
-            book_items.append(ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst))
+            candidates = tuple((key, ref.dst[:500]) for key in segment.source_candidates if (ref := workspace.get(key)))
+            book_items.append(ReviewItem(segment.segment_id, segment.src, segment.dst, candidates))
         prompts: dict[tuple[object, object], str] = {}
 
         async def review_group(
@@ -588,6 +608,10 @@ def build_assistant_handlers(
                 job.tokens_used += int(data.get("input_tokens") or 0) + int(data.get("output_tokens") or 0)
                 for key in ("input_tokens", "output_tokens", "cached_input_tokens"):
                     job.metrics[key] = job.metrics.get(key, 0) + int(data.get(key) or 0)
+                phase = str(data.get("phase", "agent"))
+                for key in ("input_tokens", "output_tokens", "cached_input_tokens"):
+                    metric = f"{phase}_{key}"
+                    job.metrics[metric] = job.metrics.get(metric, 0) + int(data.get(key) or 0)
                 job.metrics["model_responses"] = job.metrics.get("model_responses", 0) + 1
                 persist_job(job)
 
@@ -604,7 +628,7 @@ def build_assistant_handlers(
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
                         reviewer=reviewer(workspace, model, client),
-                        known_renames=lambda: known_renames(session),
+                        known_renames=lambda book_id: known_renames(session, workspace, book_id),
                         steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                         instructions=settings.assistant.instructions,
                         identity=identity,
@@ -774,7 +798,7 @@ def build_assistant_handlers(
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
                 reviewer=reviewer(workspace, model, client),
                 review_brief=brief,
-                start_job=request_job, known_renames=lambda: known_renames(session),
+                start_job=request_job, known_renames=lambda book_id: known_renames(session, workspace, book_id),
                 steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                 instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
                 budget_exhausted=lambda: bool(budget_tokens and session.usage.input_tokens - before.input_tokens
@@ -1077,6 +1101,10 @@ def build_assistant_handlers(
             loaded, errors = load_workspace(service, [candidate], tasks)
             if source_id not in loaded.books and source_id not in loaded.tables:
                 raise BridgeError.invalid_argument("；".join(errors) or "文件无法读取", field="path")
+            for target in session.sources:
+                for key in ("reference_path", "auto_reference_path"):
+                    if target.get(key) and target[key] == src.get("path"):
+                        target[key] = str(new_path)
             src["path"] = str(new_path)
             src["label"] = new_path.name
             src["content_hash"] = new_hash
@@ -1409,6 +1437,10 @@ def build_assistant_handlers(
                     if proposal.get("already_current") or proposal["id"] in change_of:
                         item.update(proposal, status="accepted")
                         item.pop("conflict_dst", None)
+                        item.pop("core_conflict", None)
+                        if edited is not None and item.get("term_to") and item["term_to"] not in edited:
+                            item.pop("term_to", None)
+                            item.pop("term", None)
                         if proposal["id"] in change_of:
                             item["change"] = change_of[proposal["id"]]
                     elif "conflict_dst" in proposal:
@@ -1419,7 +1451,7 @@ def build_assistant_handlers(
                 for item in items:
                     if item.get("id") in wanted and item.get("status") == "accepted" and item.get("change"):
                         targets.setdefault(str(item["change"]), set()).add(str(item["id"]))
-                for change in ledger:
+                for change in reversed(ledger):
                     if str(change.get("id")) in targets:
                         reverted, conflicts = applier.undo(change, targets[str(change["id"])], result)
                         result.skipped.extend(conflicts)
@@ -1573,10 +1605,35 @@ def build_assistant_handlers(
         emit(session, "tool", data)
         return {**data, "text": outcome.text, "uncertainties": doubts, "warnings": warnings}
 
+    def generate_relations(payload: Mapping[str, object]) -> dict[str, object]:
+        source = payload.get("source")
+        if not isinstance(source, Mapping) or source.get("kind") not in {"epub", "txt", "task"}:
+            raise BridgeError.invalid_argument("请选择原文或双语文件。", field="source")
+        workspace, errors = load_workspace(service, [{**source, "id": "1"}], tasks)
+        if errors:
+            raise BridgeError.invalid_argument(errors[0], field="source")
+        original = workspace.books["1"].role == "source_ref"
+        texts = [seg.src or (seg.dst if original else "") for seg in workspace.segments]
+        model = assistant_model()
+
+        async def generate():
+            client = service.llm_client_factory()
+            try:
+                return await draft_relations(client, model, texts)
+            finally:
+                await client.aclose()
+
+        try:
+            rows, usage = asyncio.run(generate())
+        except (ValueError, LlmRequestError) as exc:
+            raise BridgeError.invalid_argument(str(exc)[:400], field="source") from exc
+        return {"rows": rows, "usage": usage.to_dict()}
+
     def defaults(_payload: Mapping[str, object]) -> dict[str, object]:
         return {"instructions": DEFAULT_INSTRUCTIONS}
 
     return {
+        "assistant.draft_relations": generate_relations,
         "assistant.create_workspace": create_workspace,
         "assistant.list_tools": list_tools,
         "assistant.call_tool": call_tool,

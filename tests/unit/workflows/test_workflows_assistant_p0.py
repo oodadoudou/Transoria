@@ -614,6 +614,7 @@ def test_accept_during_partial_chapter_resumes_remaining_passage(tmp_path: Path)
         _text_reply("已审第二段。\nREVIEWED"),
     ])
     env = _env(tmp_path, transport)
+    records[0]["core_relations"] = [dict(kind="person", name="유경", translation="有京")]
     session_id = env.send_with("校对整本书", mode="job", sources=records, max_steps_per_round=1, budget_tokens=164)
     before = env.wait(session_id)["job"]
     assert before["pause_reason"] == "budget_exceeded"
@@ -622,12 +623,18 @@ def test_accept_during_partial_chapter_resumes_remaining_passage(tmp_path: Path)
     proposal = env.proposals(session_id)[0]
     applied = env.call("resolve", {"session_id": session_id, "action": "accept", "ids": [proposal["id"]]})
     assert not applied["skipped"] and path.read_text().startswith("李治雄")
+    assert "유경 → 有京" in str(transport.captured[:2])
+    sources = env.wait(session_id)["sources"]
+    sources[0]["core_relations"][0]["translation"] = "宥京"
+    env.call("set_sources", {"session_id": session_id, "sources": sources})
     env.call("job_action", {"session_id": session_id, "action": "resume", "budget_tokens": 0})
     after = env.wait(session_id)["job"]
     assert after["status"] == "completed" and after["coverage"]["reviewed_total"] == 2
     assert after["units"][0]["id"] == before["units"][0]["id"]
     assert len(transport.captured) == 4
     assert "李治雄走进会议室" not in str(transport.captured[2:])
+    assert "유경 → 宥京" in str(transport.captured[2:])
+    assert "유경 → 有京" not in str(transport.captured[2:])
 
 
 def test_paged_read_never_credits_text_that_did_not_fit():
