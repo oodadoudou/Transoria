@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 from transoria.llm.client import ChatRequest, ChatResponse, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig, ThinkingLevel
@@ -91,6 +92,7 @@ class Reviewer:
     # review(positions, brief, on_usage, issues=(), context=0)
     review: Callable[..., Awaitable[ReviewBatchOutcome]]
     concurrency: int = 4
+    save_cast: Callable[[Sequence[tuple[str, ...]]], None] | None = None
 
 
 Steering = tuple[tuple[int, str], ...]
@@ -598,7 +600,7 @@ async def _run_calls(
                 "rejected": [rejection.to_dict() for rejection in outcome.rejections[:MAX_SHOWN_REJECTIONS]],
             },
         )
-        if batch_errors and context.review_scope is not None:
+        if batch_errors and (context.review_scope is not None or quota_hint(batch_errors[0])):
             # Keep the partial tool event visible before the job handles retries.
             raise batch_errors[0]
         response_text = outcome.text
@@ -711,6 +713,23 @@ def review_key(issues: Sequence[str], focus: str, brief: str, steering: Steering
     return tuple(sorted(set(issues))), "" if focus == brief.strip() else focus, steering
 
 
+def quota_hint(error: LlmRequestError) -> str:
+    """Distinguish a hard plan limit from a transient 429."""
+    text = str(error)
+    if error.code == "llm.quota_exhausted":
+        return text
+    if not re.search(r"AccountQuotaExceeded|insufficient_quota|exceeded the (?:daily|weekly|monthly) usage quota", text, re.I):
+        return ""
+    match = re.search(r"reset at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4})", text, re.I)
+    if match:
+        try:
+            reset = datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S %z").astimezone()
+            return f"模型额度已用尽，预计 {reset:%Y-%m-%d %H:%M %Z} 恢复。"
+        except ValueError:
+            pass
+    return "模型额度已用尽，请在额度恢复或切换模型后继续。"
+
+
 async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRequestError]) -> ToolOutcome:
     reviewer, workspace, emit = context.reviewer, context.workspace, context.emit
     if reviewer is None:
@@ -785,6 +804,10 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
             usage = getattr(exc, "usage", None)
             if usage is not None:
                 record_usage(usage)
+            hint = quota_hint(exc)
+            if hint:
+                limit_hit = True
+                exc = LlmRequestError(hint, code="llm.quota_exhausted")
             if exc.code == "llm.length_truncated":
                 if not interrupted() and len(group) > 1 and (depth == 0 or (depth == 1 and len(group) > 8)):
                     half = len(group) // 2
@@ -805,6 +828,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         else:
             if context.newer_instructions():
                 return
+            if result.cast and reviewer.save_cast:
+                reviewer.save_cast(result.cast)
             if result.questions and context.save_uncertainties:
                 doubts += context.save_uncertainties(tuple(
                     UncertaintyProposal(segment_id=q.segment_id, question=q.question, reason=q.reason,
@@ -851,7 +876,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     ) if value)
     await asyncio.gather(*(run(group) for group in groups))
     # A limit that survives subdivision must stop the job even if a sibling failed first.
-    errors.sort(key=lambda error: error.code != "llm.length_truncated")
+    errors.sort(key=lambda error: (not quota_hint(error), error.code != "llm.length_truncated"))
     by_issue = Counter(suggestion.issue for suggestion in suggestions)
     lines = [
         f"reviewed {reviewed}/{len(positions)} segments "

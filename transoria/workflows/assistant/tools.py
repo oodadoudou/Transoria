@@ -143,7 +143,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         parameters=_object(
             {
                 "segment_id": _STR,
-                "book": _BOOK, "chapter": _STR, "char_offset": _INT,
+                "book": _BOOK, "chapter": {**_STR, "description": "Copy the chapter key between / and : in a returned ID, not the title or list number."}, "char_offset": _INT,
                 "before": {**_INT, "description": f"Neighbours before, at most {MAX_READ_AROUND}. Default 3."},
                 "after": {**_INT, "description": f"Neighbours after, at most {MAX_READ_AROUND}. Default 3."},
                 "segment_ids": {"type": "array", "items": _STR},
@@ -757,9 +757,14 @@ def _term_usage(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
     variants = [str(item) for item in raw_variants if str(item)] if isinstance(raw_variants, list) else []
     if not variants:
         variants = [str(record.get("dst", "")) for record in entries if record.get("dst")]
-    hits = [segment for segment in workspace.book_segments(book) if (
-        any(t.src == term for t in workspace.matched_terms(segment.src, segment.book)) if entries else term in segment.src
-    )]
+    hits = workspace.term_cache.get((book, term))
+    if hits is None:
+        hits = [segment for segment in workspace.book_segments(book) if (
+            any(t.src == term for t in workspace.matched_terms(segment.src, segment.book)) if entries else term in segment.src
+        )]
+        if len(workspace.term_cache) >= 32:
+            workspace.term_cache.pop(next(iter(workspace.term_cache)))
+        workspace.term_cache[book, term] = hits
     lines = [f"segments whose original contains {term!r}: {len(hits)}"]
     lines.extend(f"glossary note: {record['info']}" for record in entries if record.get("info"))
     for variant in variants:
@@ -1073,6 +1078,21 @@ def _scan_translation(workspace: Workspace, arguments: Mapping[str, object]) -> 
     if book not in workspace.books:
         raise ValueError("choose a book from overview")
     name = str(arguments.get("name") or "")
+    hits = workspace.scan_cache.get((book, name))
+    if hits is None:
+        hits = _translation_hits(workspace, book, name)
+        if len(workspace.scan_cache) >= 4:
+            workspace.scan_cache.pop(next(iter(workspace.scan_cache)))
+        workspace.scan_cache[book, name] = hits
+    offset = _int(arguments, "offset", 0, low=0, high=len(hits))
+    page = hits[offset:offset + MAX_LIST]
+    return ToolOutcome(
+        text=_bounded([f"[{sid}] {reason}" for sid, reason in page], f"total {len(hits)}, offset {offset}"),
+        summary=str(len(hits)), scanned_books=(book,), sample_ids=tuple(dict.fromkeys(sid for sid, _ in page))[:3],
+    )
+
+
+def _translation_hits(workspace: Workspace, book: str, name: str) -> list[tuple[str, str]]:
     seen: dict[str, str] = {}
     segments = workspace.book_segments(book)
     info = workspace.books[book]
@@ -1106,12 +1126,7 @@ def _scan_translation(workspace: Workspace, arguments: Mapping[str, object]) -> 
             for variant, count in near_variants(text, name).items():
                 hits.append((segment.segment_id, f"{variant} ×{count} (compare {name})"))
     hits.extend((sid, "unclosed quotation " + quote) for quote, sid in open_quotes)
-    offset = _int(arguments, "offset", 0, low=0, high=len(hits))
-    page = hits[offset:offset + MAX_LIST]
-    return ToolOutcome(
-        text=_bounded([f"[{sid}] {reason}" for sid, reason in page], f"total {len(hits)}, offset {offset}"),
-        summary=str(len(hits)), scanned_books=(book,), sample_ids=tuple(dict.fromkeys(sid for sid, _ in page))[:3],
-    )
+    return hits
 
 
 def _term_gaps(segments: Sequence[Segment], src: str, dst: str) -> _TermGaps:
@@ -1191,8 +1206,10 @@ def _chapters(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutc
         spans = workspace.book_chapters(book)
         lines.append(f"book {book}: {len(spans)} chapters")
         for index, span in enumerate(spans[offset : offset + MAX_CHAPTERS], start=offset + 1):
-            first = next((s.dst.strip() for s in workspace.book_segments(book)
-                          if s.chapter == span.chapter and s.dst.strip()), "")
+            lo = workspace.position[span.start_id]
+            hi = workspace.position[span.end_id]
+            first = next((workspace.segments[i].dst.strip() for i in range(lo, hi + 1)
+                          if workspace.segments[i].dst.strip()), "")
             lines.append(f"  {index}. {first[:40]} | {span.start_id}..{span.end_id} ({span.count})")
         if len(spans) > offset + MAX_CHAPTERS:
             lines.append(f"  more: offset {offset + MAX_CHAPTERS}")

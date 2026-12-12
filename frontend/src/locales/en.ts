@@ -1641,6 +1641,8 @@ export const en: Messages = {
     },
     core: {
       relations: "Core relations",
+      selected: "Selected",
+      noDraft: "No relationship evidence yet",
       generate: "Generate from source",
       generating: "Analyzing source…",
       person: "Person",
@@ -1887,7 +1889,7 @@ export const en: Messages = {
     resolvedTerm: "Term set",
     refSegment: "Ref",
     templates: [
-      { label: "Proofread", text: "Proofread the novel in the workspace: get an overview and make a plan, then check names and terms, character gender, pronouns and reference, omissions and mistranslations, and source-language residue. Propose edits only where something is wrong." },
+      { proofread: true, label: "Proofread", text: "Proofread the novel in the workspace: get an overview and make a plan, then check names and terms, character gender, pronouns and reference, omissions and mistranslations, and source-language residue. Propose edits only where something is wrong." },
       { label: "Glossary fixes", text: "Below are suggested glossary changes from elsewhere. Check each against the glossary in the workspace, propose the reasonable ones and explain why you skip the rest:\n\n" },
       { label: "Names", text: "Check that the glossary's names and terms are translated the same way throughout the book, and change inconsistent places to the glossary translation." },
       { label: "Gender", text: "Check the main characters' gender throughout the book and whether he/she and forms of address match the source." },

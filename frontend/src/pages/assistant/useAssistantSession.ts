@@ -193,19 +193,21 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     }
   }, [sessionId, pollSession]);
 
-  const outbox = useRef({ version: -1, tail: Promise.resolve() });
+  const outbox = useRef({ version: -1, tail: Promise.resolve(), pending: new Set<string>() });
   const send = useCallback(
-    (text: string, budget: number, wholeBook: boolean): Promise<boolean> => {
+    (text: string, budget: number, wholeBook: boolean, proofread: boolean): Promise<boolean> => {
       if (outbox.current.version !== generation.current) {
-        outbox.current = { version: generation.current, tail: Promise.resolve() };
+        outbox.current = { version: generation.current, tail: Promise.resolve(), pending: new Set<string>() };
       }
       const queue = outbox.current;
+      if (queue.pending.has(text)) return Promise.resolve(true);
+      queue.pending.add(text);
       const request = queue.tail.then(async () => {
         if (queue.version !== generation.current) return false;
         const id = activeSession.current;
         setError(null);
         try {
-          const started = await assistantBridge.send(text, id, sources, undefined, budget, wholeBook);
+          const started = await assistantBridge.send(text, id, sources, undefined, budget, wholeBook, proofread);
           if (queue.version !== generation.current) { void refreshSessions(); return true; }
           if (started.session_id !== id) {
             setSessionId(started.session_id);
@@ -221,7 +223,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
           return false;
         }
       });
-      queue.tail = request.then(() => undefined);
+      queue.tail = request.then(() => { queue.pending.delete(text); });
       return request;
     },
     [sources, catchUp, refreshSessions, setSessionId],

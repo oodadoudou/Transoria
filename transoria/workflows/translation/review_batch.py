@@ -48,6 +48,7 @@ class ReviewBatchOutcome:
     # Malformed or unverifiable findings about reviewed items, discarded without failing the group.
     dropped: int = 0
     unresolved: tuple[str, ...] = ()
+    cast: tuple[tuple[str, ...], ...] = ()
 
 
 def _file_of(segment_id: str) -> str:
@@ -149,6 +150,7 @@ async def review_positions(
     on_usage: Callable[[TokenUsage], None] | None = None,
     context_size: int = 0,
     can_widen: bool = True,
+    collect_cast: bool = False,
 ) -> ReviewBatchOutcome:
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
@@ -156,7 +158,11 @@ async def review_positions(
     terms = matched_terms(glossary, [*items, *context])
     base_prompt = system_prompt
     if strict_reply:
-        system_prompt += "\nIf there are no findings, reply exactly OK."
+        if collect_cast:
+            system_prompt = system_prompt.removesuffix(" Output nothing else.")
+            system_prompt += "\nIf no edits or questions, start with OK."
+        else:
+            system_prompt += "\nIf there are no findings, reply exactly OK."
         if can_widen:
             system_prompt += (
                 "\nIf an item cannot be judged from the supplied paragraphs, output "
@@ -178,6 +184,16 @@ async def review_positions(
             "\nFor identical name fixes with the same evidence, use one record with ids instead of id. "
             "List only verified IDs, each with the term in src and the old name exactly once in dst. "
             "Use the full old and new names, new equal to term_to. Exclude aliases and exceptions."
+        )
+    if strict_reply and collect_cast:
+        system_prompt += (
+            "\nPreserve intentional misnamings, dialect, nicknames and temporary identities. Check the speaker and scene. "
+            "Never normalize these to the legal name. Only for explicit new core identities or relationships, "
+            'append at most two JSON lines {"cast":["id","name","translation","relation","related"]} AFTER edits or OK. '
+            "Copy names verbatim from the same target paragraph's src (dst if no src), translation from dst. "
+            "Relation describes name relative to related in a few words (alias first for a nickname or pseudonym). "
+            "Leave unknown fields empty. "
+            "No inference from co-occurrence. Skip routine mentions."
         )
     candidates = {key: text for item in items for key, text in item.candidates}
     if candidates:
@@ -210,6 +226,23 @@ async def review_positions(
     rejections: list[ReviewRejection] = []
     translations = {key: item.dst for key, item in by_id.items()}
     edit_reply = _unwrap_review_reply(response.content) if strict_reply else response.content
+    cast: list[tuple[str, ...]] = []
+    if strict_reply and collect_cast and '"cast"' in edit_reply:
+        # Metadata alone cannot satisfy the review contract. Keep mixed/malformed edit records for validation.
+        findings = []
+        for line in edit_reply.splitlines():
+            try:
+                record = json.loads(line) if '"cast"' in line else None
+            except ValueError:
+                record = None
+            if not isinstance(record, dict) or set(record) != {"cast"}:
+                findings.append(line)
+                continue
+            fields = record["cast"]
+            if (len(cast) < 2 and isinstance(fields, list) and len(fields) == 5
+                    and all(isinstance(v, str) and len(v) <= 64 for v in fields) and fields[0] in by_id):
+                cast.append(tuple(v.strip() for v in fields))
+        edit_reply = "\n".join(findings).strip()
     questions: list[ContextQuestion] = []
     widen: dict[str, int] = {}
     dropped = 0
@@ -297,7 +330,9 @@ async def review_positions(
             source_language=source_language, target_language=target_language, log_label=log_label,
             review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
             on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
+            collect_cast=collect_cast,
         )
+        cast.extend(wider.cast)
         suggestions.extend(wider.suggestions)
         rejections.extend(wider.rejections)
         questions.extend(wider.questions)
@@ -306,6 +341,7 @@ async def review_positions(
     return ReviewBatchOutcome(
         reviewed=tuple(item.segment_id for item in items if item.segment_id not in unresolved),
         unresolved=tuple(sorted(unresolved)),
+        cast=tuple(row for row in cast if row[0] not in unresolved),
         suggestions=tuple(suggestions),
         rejections=tuple(rejections),
         usage=response.usage,

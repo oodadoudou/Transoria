@@ -20,7 +20,7 @@ from transoria.workflows.translation.review import duplicates_translated_sentenc
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.books import matches_previous_edition
 from transoria.workflows.assistant.job import JobState
-from transoria.workflows.assistant.relations import relation_rows
+from transoria.workflows.assistant.relations import pending_cast, relation_rows
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
 from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
@@ -208,6 +208,9 @@ class Session:
             backup=backup if isinstance(backup, bool) else None,
             backed_up=[str(item) for item in data.get("backed_up") or []],
         )
+        for source in session.sources:
+            if "relation_drafts" in source:
+                source["relation_drafts"] = pending_cast(source)
         session.retain_chat_steering([(int(e["seq"]), str(e["text"])) for e in session.events
                                       if isinstance(e.get("steer_for"), int) and e["seq"] > session.steering_seen])
         return session
@@ -231,7 +234,9 @@ class Session:
             known.add(key)
             if digest and record.get("kind") in {"epub", "txt", "xlsx"}:
                 known_hashes.add(digest)
-            self.sources.append({**record, "id": str(self.next_source)})
+            source = {**record, "id": str(self.next_source)}
+            source.pop("relation_drafts", None)
+            self.sources.append(source)
             self.next_source += 1
         self.sources, _ambiguous = suggest_workspace_roles(self.sources)
         return skipped_dups
@@ -260,9 +265,16 @@ class Session:
             if "role_confirmed" in patch and isinstance(patch["role_confirmed"], bool):
                 updated["role_confirmed"] = patch["role_confirmed"]
             kept.append(updated)
+        before = {item["id"]: (item.get("pair_with"), item.get("path"), item.get("role")) for item in self.sources}
         self.sources = kept
         fresh = [dict(item) for item in raw_sources if not item.get("id")]
-        return self.add_sources(fresh)
+        skipped = self.add_sources(fresh)
+        for item in self.sources:
+            if before.get(item["id"]) != (item.get("pair_with"), item.get("path"), item.get("role")):
+                item.pop("relation_drafts", None)
+            elif item.get("relation_drafts"):
+                item["relation_drafts"] = pending_cast(item)
+        return skipped
 
     def source(self, source_id: str) -> dict[str, object]:
         for item in self.sources:
@@ -343,16 +355,27 @@ class SessionStore:
         )]
         # A newly confirmed name must also protect against older pending edits in "accept all".
         confirmed: dict[tuple[str, str], set[str]] = {}
+        protected: dict[str, set[str]] = {}
         for source in session.sources:
+            for row in [*relation_rows(source.get("core_relations")), *relation_rows(source.get("relation_drafts"))]:
+                if row["related"] and re.search(r"别名|昵称|化名|误称|错称|外号|假名|临时身份|alias|nickname|pseudonym", row["relation"], re.I):
+                    protected.setdefault(str(source["id"]), set()).update(filter(None, (row["name"], row["translation"])))
             for row in relation_rows(source.get("core_relations")):
                 if row["translation"]:
                     confirmed.setdefault((str(source["id"]), row["name"]), set()).add(row["translation"])
         for item in items:
             item.pop("core_conflict", None)
-            if item.get("status") != "pending" or not item.get("term_to"):
+            if item.get("status") != "pending" or (item.get("issue") != "name" and not item.get("term_to")):
+                continue
+            # A proposed normalization can remove an intentional identity even when term is missing.
+            before, after = str(item.get("original_dst", "")), str(item.get("suggested_dst", ""))
+            removed = {name for name in protected.get(str(item.get("source")), ()) if before.count(name) > after.count(name)}
+            if removed:
+                item["core_conflict"] = " / ".join(sorted(removed))
+            if not item.get("term_to"):
                 continue
             forms = confirmed.get((str(item.get("source")), str(item.get("term"))))
-            if forms and item["term_to"] not in forms:
+            if forms and (item["term_to"] not in forms or any(before.count(form) > after.count(form) for form in forms)):
                 item["core_conflict"] = " / ".join(sorted(forms))
         return items, rejected
 

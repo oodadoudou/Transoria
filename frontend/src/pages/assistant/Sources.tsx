@@ -77,7 +77,7 @@ function groupByWork(sources: AssistantSource[], ambiguousWorks: AmbiguousWork[]
 
 export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocate, onError }: SourcesProps) {
   const m = useMessages().assistant;
-  const [relationTarget, setRelationTarget] = useState<AssistantSource | null>(null);
+  const [relationKey, setRelationKey] = useState<string>();
   const [menu, setMenu] = useState(false);
   const [openWork, setOpenWork] = useState<string | null>(null);
   const [tasks, setTasks] = useState<TaskHeader[] | null>(null);
@@ -171,6 +171,8 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
   };
 
   const targets = sources.filter(item => item.role === "target");
+  const sourceKey = (item: AssistantSource) => item.path ?? item.task_id ?? item.id;
+  const relationTarget = targets.find(item => relationKey && sourceKey(item) === relationKey);
   const hasGlossary = sources.some((item) => item.kind === "glossary");
   const taskIds = sources.filter((item) => item.kind === "task").map((item) => item.task_id ?? "");
 
@@ -291,16 +293,17 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
       })}
       {targets.map(target => (
         <button key={target.id ?? target.path ?? target.task_id} type="button" className={styles.workTextAction}
-          disabled={disabled} title={target.label} onClick={() => setRelationTarget(target)}>
+          title={target.label} onClick={() => setRelationKey(sourceKey(target))}>
           {m.core.relations}{targets.length > 1 ? " · " + target.label : ""}
           {target.core_relations?.length ? " " + target.core_relations.length : ""}
+          {target.relation_drafts?.length ? " · " + m.core.draft + " " + target.relation_drafts.length : ""}
         </button>
       ))}
-      {relationTarget && sources.includes(relationTarget) && (
-        <RelationsDialog target={relationTarget} sources={sources} onClose={() => setRelationTarget(null)}
+      {relationTarget && (
+        <RelationsDialog key={relationKey} running={disabled} target={relationTarget} sources={sources} onClose={() => setRelationKey(undefined)}
           onConfirm={(next) => {
             onChange(sources.map(item => item === relationTarget ? next : item));
-            setRelationTarget(null);
+            setRelationKey(undefined);
           }} />
       )}
       <div className={styles.menuAnchor} ref={menuRef}>

@@ -698,6 +698,7 @@ export interface CoreRelation {
   relation: string;
   related: string;
   quote: string;
+  basis?: "src" | "dst";
 }
 
 export interface AssistantSource {
@@ -715,6 +716,7 @@ export interface AssistantSource {
   reference_path?: string | null;
   auto_reference_path?: string;
   core_relations?: CoreRelation[];
+  relation_drafts?: (CoreRelation & { basis: "src" | "dst" })[];
   content_hash?: string;
   bilingual?: boolean;
   language?: string;
@@ -857,8 +859,9 @@ export const assistantBridge = {
   callTool(sessionId: string, name: string, args: Record<string, unknown>): Promise<{ ok: boolean; text: string; proposed: number; uncertainties: number; warnings: string[] }> {
     return call("assistant.call_tool", { session_id: sessionId, name, arguments: args });
   },
-  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity?: string, budget = 0, wholeBook = false): Promise<AssistantSessionSummary> {
-    return call("assistant.send", { message, budget_tokens: budget, ...(wholeBook ? { mode: "job" } : {}), ...(sessionId ? { session_id: sessionId } : { sources, identity }) });
+  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity?: string, budget = 0, wholeBook = false, proofread = false): Promise<AssistantSessionSummary> {
+    const request_id = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
+    return call("assistant.send", { message, request_id, budget_tokens: budget, ...(proofread ? { mode: "proofread" } : wholeBook ? { mode: "job" } : {}), ...(sessionId ? { session_id: sessionId } : { sources, identity }) });
   },
   poll(sessionId: string, cursor: number): Promise<AssistantPoll> {
     return call("assistant.poll", { session_id: sessionId, cursor });

@@ -245,3 +245,20 @@ def test_read_checkpoint_ids_take_precedence_over_a_display_unit_label() -> None
     bad = run_tool(index, _call("read", book="1", chapter="2#1", segment_id="1/2:1"))
     assert not bad.ok and "1/2:8" in bad.text and not bad.read_ids
     assert not run_tool(index, _call("read", book="2", segment_id="1/2:8")).ok
+
+
+def test_scan_pages_and_term_variants_reuse_only_the_current_revision():
+    workspace = _index()
+    scan = _call("scan_translation", book="1")
+    run_tool(workspace, scan)
+    hits = workspace.scan_cache["1", ""]
+    run_tool(workspace, _call("scan_translation", book="1", offset=1))
+    assert workspace.scan_cache["1", ""] is hits
+    term = _call("term_usage", book="1", src="민지")
+    assert "'敏智': 2" in run_tool(workspace, term).text
+    matches = workspace.term_cache["1", "민지"]
+    assert "'民智': 1" in run_tool(workspace, _call("term_usage", book="1", src="민지", variants=["民智"])).text
+    assert workspace.term_cache["1", "민지"] is matches
+    workspace.apply_revision("1", "", "after", {"0:1": "敏智笑了。"})
+    assert not workspace.scan_cache and not workspace.term_cache
+    assert "'敏智': 3" in run_tool(workspace, term).text

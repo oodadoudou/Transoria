@@ -17,6 +17,7 @@ from transoria.workflows.assistant.session import (
     TurnContext,
     message_from_dict,
     message_to_dict,
+    quota_hint,
     run_batch_unit,
     run_turn,
 )
@@ -869,7 +870,7 @@ async def run_job(
                         max_steps=job.max_steps_per_round,
                     )
             except LlmRequestError as exc:
-                if exc.code == "llm.length_truncated":
+                if exc.code == "llm.length_truncated" or quota_hint(exc):
                     unit.status = "pending"
                     unit.uncovered_ranges = _contiguous_ranges(_uncovered_ids(job, unit, unit_ids), context.workspace)
                     job.status = "paused"
@@ -879,6 +880,9 @@ async def run_job(
                     elif _check_budget(job, get_tokens_used):
                         job.pause_reason = "budget_exceeded"
                         job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可从未完成区间继续。"
+                    elif quota_hint(exc):
+                        job.pause_reason = "quota_exhausted"
+                        job.recovery_hint = quota_hint(exc) + "已保留进度，可从未完成区间继续。"
                     else:
                         job.pause_reason = "output_limit"
                         job.recovery_hint = "模型输出被截断，已保留进度。请检查输出上限或推理强度后续查。"

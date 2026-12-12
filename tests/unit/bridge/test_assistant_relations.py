@@ -219,3 +219,125 @@ def test_epub_pair_windows_do_not_cross_chapters_or_duplicate_source(tmp_path):
                                   "arguments": {"book": "1", "chapter": "1"}})
     assert "첫 장" not in read["text"]
     assert read["text"].count("그녀가 돌아왔다.") == read["text"].count("문이 다시 닫혔다.") == 1
+
+
+def test_proofread_shortcut_runs_one_review_and_persists_only_grounded_cast(tmp_path):
+    target = tmp_path / "星光_中文.txt"
+    target.write_text("小梅是小林的姐姐。\n两人回来了。\n")
+    facts = [
+        {"cast": ["1/0:0", "小梅", "小梅", "姐姐", "小林"]},
+        {"cast": ["1/0:1", "小松", "小松", "同桌", "小林"]},
+    ]
+    reply = "OK\n" + "\n".join(json.dumps(f) for f in facts)
+    transport = QueuedTransport(responses=[_text_reply(reply)])
+    env = _env(tmp_path, transport)
+    sources = env.call("resolve_sources", {"paths": [str(target)]})["sources"]
+    request = dict(message="检查全书", sources=sources, mode="proofread", request_id="first")
+    from unittest.mock import patch
+    from transoria.bridge.handlers.assistant import load_workspace
+
+    with patch("transoria.bridge.handlers.assistant.load_workspace", wraps=load_workspace) as load:
+        sid = env.call("send", request)["session_id"]
+        assert env.call("send", request)["session_id"] == sid
+        state = env.wait(sid)
+        assert load.call_count == 1
+    assert state["job"]["status"] == "completed" and state["job"]["coverage"]["reviewed_total"] == 2
+    assert len(transport.captured) == 1
+    assert [e["tool"] for e in state["events"] if e["kind"] == "tool"] == ["overview", "batch_review"]
+    assert all("rejected" in e for e in state["events"] if e["kind"] == "tool")
+    assert len([e for e in state["events"] if e["kind"] == "user"]) == 1
+    [source] = state["sources"]
+    [draft] = source["relation_drafts"]
+    assert draft["related"] == "小林" and draft["quote"] == "小梅是小林的姐姐。" and draft["basis"] == "dst"
+    assert not source.get("core_relations")
+    assert not env.proposals(sid)
+    data = json.loads((tmp_path / "cache" / "assistant" / sid / "session.json").read_text())
+    assert data["sources"][0]["relation_drafts"] == [draft]
+    transport.responses.append(_text_reply("OK\n" + json.dumps(facts[0])))
+    env.send_with("检查全书", session_id=sid, mode="proofread", request_id="second")
+    assert len(transport.captured) == 2
+    assert "未确认关系线索" in str(transport.captured[-1]["payload"]["messages"])
+    assert env.wait(sid)["sources"][0]["relation_drafts"] == [draft]
+
+
+def test_cast_alone_cannot_mark_reviewed_and_gender_does_not_collect_cast(tmp_path):
+    from tests.unit.bridge.test_bridge_handlers_assistant import TASK_SOURCE
+
+    bad = json.dumps({"cast": ["1/0:0", "민지", "敏智", "", ""]})
+    transport = QueuedTransport(responses=[_text_reply(bad), _text_reply("OK"),
+                                           _tool_reply(("review_job", {"issues": ["gender"]})), _text_reply("OK")])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("全书", sources=[TASK_SOURCE], mode="proofread")
+    state = env.wait(sid)
+    assert len(transport.captured) == 2 and "格式无效" in str(transport.captured[1]["payload"]["messages"])
+    assert not state["sources"][0].get("relation_drafts")
+    env.send("只查性别", session_id=sid)
+    assert '"cast"' not in str(transport.captured[-1]["payload"]["messages"])
+    assert len(transport.captured) == 4
+
+
+def test_quota_pauses_at_verified_gap_and_resumes_without_replay(tmp_path):
+    from transoria.llm.client import TransportResult
+    from tests.unit.workflows.test_workflows_assistant_p0 import _make_epub
+
+    target = _make_epub(tmp_path / "星光_中文.epub", [
+        ("start.xhtml", ["<p>第一章开场。</p>"]), ("end.xhtml", ["<p>第二章结束。</p>"]),
+    ])
+    quota = TransportResult(429, {"error": {"code": "AccountQuotaExceeded",
+                                            "message": "It will reset at 2027-01-03 00:00:00 +0800 CST."}})
+    transport = QueuedTransport(responses=[_text_reply("OK"), quota, _text_reply("OK")])
+    env = _env(tmp_path, transport)
+    sources = env.call("resolve_sources", {"paths": [str(target)]})["sources"]
+    sid = env.send_with("检查全书", sources=sources, mode="proofread", backoff_base=0)
+    state = env.wait(sid)
+    job = state["job"]
+    assert job["status"] == "paused" and job["pause_reason"] == "quota_exhausted"
+    assert "2027-" in job["recovery_hint"] and "AccountQuotaExceeded" not in job["recovery_hint"]
+    assert job["coverage"]["reviewed_total"] == 1 and len(transport.captured) == 2
+    env.call("job_action", {"session_id": sid, "action": "resume"})
+    finished = env.wait(sid)["job"]
+    assert finished["status"] == "completed" and finished["coverage"]["reviewed_total"] == 2
+    assert len(transport.captured) == 3
+    assert "第一章开场" not in transport.captured[-1]["payload"]["messages"][-1]["content"].split("[Review]\n")[-1]
+
+
+def test_nickname_evidence_blocks_bulk_normalization_without_confirming_draft(tmp_path):
+    target = tmp_path / "星光_中文.txt"
+    target.write_text("小林的外号是木头。\n大家叫他木头。\n")
+    fact = {"cast": ["1/0:0", "木头", "木头", "外号", "小林"]}
+    transport = QueuedTransport(responses=[_text_reply("OK\n" + json.dumps(fact))])
+    env = _env(tmp_path, transport)
+    sources = env.call("resolve_sources", {"paths": [str(target)]})["sources"]
+    sid = env.send_with("检查全书", sources=sources, mode="proofread")
+    edit = dict(segment_id="1/0:1", old="木头", new="小林", issue="name", reason="统一",
+                term="木头", term_to="小林")
+    env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": [edit]}})
+    [proposal] = env.proposals(sid)
+    assert proposal["core_conflict"] == "木头"
+    result = env.call("resolve", {"session_id": sid, "ids": [proposal["id"]], "action": "accept"})
+    assert result["skipped"] == [proposal["id"]]
+    assert "大家叫他木头。" in target.read_text()
+    [source] = env.wait(sid)["sources"]
+    assert not source.get("core_relations")
+    source["core_relations"] = source["relation_drafts"]
+    confirmed = env.call("set_sources", {"session_id": sid, "sources": [source]})
+    assert not confirmed["sources"][0]["relation_drafts"]
+    assert env.proposals(sid)[0]["core_conflict"] == "木头"
+
+
+def test_cast_uses_actual_source_and_rejects_damaged_cached_rows(tmp_path):
+    from tests.unit.bridge.test_bridge_handlers_assistant import TASK_SOURCE
+    from transoria.bridge.handlers.assistant_store import Session
+
+    fact = {"cast": ["1/0:0", "민지", "敏智", "同学", "不在原文"]}
+    transport = QueuedTransport(responses=[_text_reply("OK\n" + json.dumps(fact))])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("检查全书", sources=[TASK_SOURCE], mode="proofread")
+    [source] = env.wait(sid)["sources"]
+    [draft] = source["relation_drafts"]
+    assert draft["basis"] == "src" and draft["quote"] == "민지가 들어왔다."
+    assert draft["translation"] == "敏智" and not draft["relation"] and not draft["related"]
+    directory = tmp_path / "cache" / "assistant" / sid
+    data = json.loads((directory / "session.json").read_text())
+    data["sources"][0]["relation_drafts"].extend([None, {}, {**draft, "name": "不存在"}])
+    assert Session.from_dict(directory, data).sources[0]["relation_drafts"] == [draft]

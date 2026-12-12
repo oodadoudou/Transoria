@@ -217,7 +217,7 @@ export function ProposalCard({
         </span>
       </div>
       {conflict && item.kind === "text" && <div className={styles.doubtBasis}>
-        {item.core_conflict && <p><strong>{m.core.relations}</strong>{item.term} → {item.core_conflict}</p>}
+        {item.core_conflict && <p><strong>{m.core.relations}</strong> {item.term && item.term !== item.core_conflict && item.term + " → "}{item.core_conflict}</p>}
         <p><strong>{m.currentTranslation}</strong>{current ?? m.changedPassage}</p>
         <p><strong>{m.originalSuggestion}</strong></p>
         <InlineDiff before={item.original_dst} after={item.suggested_dst} />

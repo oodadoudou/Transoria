@@ -84,6 +84,8 @@ class Workspace:
     position: Mapping[str, int] = field(default_factory=dict, compare=False)
     glossary: Glossary | None = field(default=None, compare=False)
 
+    scan_cache: dict[tuple[str, str], list[tuple[str, str]]] = field(default_factory=dict, compare=False)
+    term_cache: dict[tuple[str, str], list[Segment]] = field(default_factory=dict, compare=False)
     book_glossaries: dict[str, Glossary] = field(default_factory=dict, compare=False)
     book_records: dict[str, tuple[Mapping[str, object], ...]] = field(default_factory=dict, compare=False)
 
@@ -146,6 +148,8 @@ class Workspace:
             if pos is None:
                 return
             segments[pos] = replace(segments[pos], dst=value)
+        self.scan_cache.clear()
+        self.term_cache.clear()
         self.segments = tuple(segments)
         self.books = {**self.books, book: replace(info, content_hash=after)}
 

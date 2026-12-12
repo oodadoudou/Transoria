@@ -46,7 +46,7 @@ from transoria.workflows.assistant.job import (
     run_job,
 )
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
-from transoria.workflows.assistant.relations import draft_relations
+from transoria.workflows.assistant.relations import draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines
 from transoria.workflows.assistant.renames import describe_renames, name_conflict, name_renames
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
@@ -55,6 +55,7 @@ from transoria.workflows.assistant.session import (
     TurnContext,
     TurnUsage,
     compact_messages,
+    quota_hint,
     review_key,
     run_turn,
     summary_history,
@@ -431,7 +432,7 @@ def build_assistant_handlers(
             emit(session, "uncertainties", {"count": added})
         return added
 
-    def reviewer(workspace: Workspace, model: ModelConfig, client) -> Reviewer:
+    def reviewer(session: Session, workspace: Workspace, model: ModelConfig, client) -> Reviewer:
         settings = service.settings_store.load_all()
         preset = service._resolve_prompt_preset(
             settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
@@ -447,6 +448,43 @@ def build_assistant_handlers(
         indexed = workspace.segments
         snapshots = {book: tuple(rows) for book, rows in by_book.items()}
         prompts: dict[tuple[object, object], str] = {}
+
+        # Revalidate cached quotes on reopen. A target may have changed since the previous turn.
+        cast: dict[str, list[dict[str, str]]] = {}
+        with session.lock:
+            for source in session.sources:
+                book_id = str(source["id"])
+                rows = []
+                for row in pending_cast(source):
+                    segment = workspace.get(row["evidence_id"])
+                    if (segment and segment.book == book_id and row["quote"] in (segment.src if row["basis"] == "src" else segment.dst)
+                            and row["translation"] in segment.dst):
+                        rows.append(row)
+                cast[book_id] = rows
+                if source.get("relation_drafts"):
+                    source["relation_drafts"] = rows
+
+        def save_cast(records: Sequence[tuple[str, ...]]) -> None:
+            changed = set()
+            for fields in records:
+                segment = workspace.get(fields[0])
+                if not segment or workspace.books[segment.book].role != "target":
+                    continue
+                row = grounded_cast(fields, segment.src if segment.alignment_reliable else "", segment.dst)
+                if row:
+                    old = cast[segment.book]
+                    merged = merge_cast(old, row)
+                    if merged != old:
+                        cast[segment.book] = merged
+                        changed.add(segment.book)
+            if changed:
+                with session.lock:
+                    for source in session.sources:
+                        key = str(source["id"])
+                        if key in changed and (source.get("pair_with") or "") == workspace.books[key].pair_with:
+                            source["relation_drafts"] = pending_cast({**source, "relation_drafts": cast[key]})
+                            cast[key] = source["relation_drafts"]
+                store.persist(session)
 
         async def review_group(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0
@@ -473,6 +511,14 @@ def build_assistant_handlers(
                 prompts[key] = build_agent_review_prompt(
                     preset, source_language=source_language, target_language=target_language
                 )
+            collect = "name" in issues and not session.steering
+            if collect:
+                confirmed = {name for name, _ in workspace.books[first.book].core_names}
+                text = "\n".join(workspace.segments[pos].src or workspace.segments[pos].dst for pos in positions)
+                relevant = [row for row in cast[first.book] if row["name"] not in confirmed and row["relation"]
+                            and (row["name"] in text or row["related"] in text)]
+                if relevant:
+                    brief += "\n未确认关系线索，仅供核对，勿据此改名或判断性别：" + "；".join(relation_lines(relevant[:4]))
             return await review_positions(
                 client=client,
                 model=model,
@@ -481,6 +527,7 @@ def build_assistant_handlers(
                 allowed_issues=tuple(issues),
                 context_size=context,
                 strict_reply=True,
+                collect_cast=collect,
                 on_usage=on_usage,
                 book=snapshots[first.book],
                 positions=[local_positions[position] for position in positions],
@@ -490,7 +537,7 @@ def build_assistant_handlers(
                 log_label="assistant review",
             )
 
-        return Reviewer(review=review_group, concurrency=effective_concurrency_limit(model))
+        return Reviewer(review=review_group, concurrency=effective_concurrency_limit(model), save_cast=save_cast)
 
     def feedback(session: Session) -> str:
         """What the user rejected or undid since the model's last turn, told once."""
@@ -563,7 +610,9 @@ def build_assistant_handlers(
                 except asyncio.CancelledError:
                     emit(session, "stopped", {})
                 except LlmRequestError as exc:
-                    emit(session, "error", {"code": exc.code or "llm.error", "message": str(exc)[:1000]})
+                    hint = quota_hint(exc)
+                    emit(session, "error", {"code": "llm.quota_exhausted" if hint else exc.code or "llm.error",
+                                            "message": hint or str(exc)[:1000]})
                 except BridgeError as exc:
                     emit(session, "error", {"code": exc.code, "message": str(exc)[:1000]})
                 except Exception as exc:  # noqa: BLE001
@@ -626,7 +675,9 @@ def build_assistant_handlers(
             sum(1 for item in visible_uncertainties(unc_items) if item.get("status") == "open"),
         )
 
-    def _run_job_worker(session: Session, job: JobState, *, backoff_base: float = 1.5) -> None:
+    def _run_job_worker(
+        session: Session, job: JobState, *, backoff_base: float = 1.5, prepared: Workspace | None = None,
+    ) -> None:
         model = assistant_model()
         settings = service.settings_store.load_all()
         window = context_window(model)
@@ -635,10 +686,15 @@ def build_assistant_handlers(
             identity = _effective_identity(settings.assistant, session)
             session.context_window = window
             before = session.usage
-        emit(session, "doing", {"what": "loading"})
+        if prepared is None:
+            emit(session, "doing", {"what": "loading"})
         with session.store_lock:
-            workspace, errors = load_workspace(service, sources, tasks)
-            session.text_updates.clear()
+            if prepared is None:
+                workspace, errors = load_workspace(service, sources, tasks)
+                session.text_updates.clear()
+            else:
+                workspace, errors = prepared, []
+                sync_edits(session, workspace)
             store.reconcile_text_revisions(session, job, workspace)
             _unc, decisions = store.read_uncertainties(session)
         if errors:
@@ -678,7 +734,7 @@ def build_assistant_handlers(
                         save=lambda proposals: save(session, workspace, proposals),
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
-                        reviewer=reviewer(workspace, model, client),
+                        reviewer=reviewer(session, workspace, model, client),
                         refresh=lambda: refresh(session, workspace),
                         known_renames=lambda book_id: known_renames(session, workspace, book_id),
                         steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
@@ -802,6 +858,19 @@ def build_assistant_handlers(
                 emit(session, "job_confirm", {"job_id": job.id, "ambiguous_works": ambiguous})
             return job
 
+        # The unchanged built-in shortcut has a known scope. Free text still goes to the planner.
+        if explicit_mode == "proofread" and any(book.role == "target" for book in workspace.books.values()):
+            overview = run_tool(workspace, ToolCall(id="overview", name="overview", arguments={}))
+            emit(session, "tool", {"tool": "overview", "call_id": "overview", "arguments": "", "proposed": 0, "rejected": [],
+                                   "ok": overview.ok, "summary": overview.summary, "evidence": overview.text[:1600]})
+            job = prepare_job(text, issues=("name", "gender", "pronoun", "omission", "mistranslation", "residue"),
+                              delegated_request=text)
+            if job.status == "running":
+                with session.lock:
+                    prepared = workspace if sources == session.sources else None
+                _run_job_worker(session, job, backoff_base=backoff_base, prepared=prepared)
+            return
+
         if explicit_mode == "job" and (workspace.books or any(src.get("kind") in {"epub", "txt", "task"} for src in sources)):
             job = prepare_job(text)
             if job.status == "running":
@@ -858,7 +927,7 @@ def build_assistant_handlers(
             context = TurnContext(
                 client=client, model=model, workspace=workspace, emit=turn_event, save=save_changes,
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
-                reviewer=reviewer(workspace, model, client),
+                reviewer=reviewer(session, workspace, model, client),
                 review_brief=brief, receipts=receipts, refresh=lambda: refresh(session, workspace),
                 start_job=request_job, known_renames=lambda book_id: known_renames(session, workspace, book_id),
                 steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
@@ -917,7 +986,33 @@ def build_assistant_handlers(
         if requested is not None and requested.status == "running":
             _run_job_worker(session, requested, backoff_base=backoff_base)
 
+    # A transport replay can arrive before the first response has assigned a session ID.
+    sent_requests: dict[str, tuple[str, str, str]] = {}
+    send_lock = threading.Lock()
+
     def send(payload: Mapping[str, object]) -> dict[str, object]:
+        key = payload.get("request_id")
+        if not key:
+            return submit(payload)
+        if not isinstance(key, str) or len(key) > 100:
+            raise BridgeError.invalid_argument("Invalid request ID", field="request_id")
+        owner = str(payload.get("session_id") or "")
+        message = expect_string(payload, "message")
+        with send_lock:
+            if key in sent_requests:
+                original, previous, sid = sent_requests[key]
+                if owner != original or message != previous:
+                    raise BridgeError.invalid_argument("Request ID already used", field="request_id")
+                session = store.load(sid)
+                with session.lock:
+                    return session.summary()
+            result = submit(payload)
+            sent_requests[key] = (owner, message, str(result["session_id"]))
+            if len(sent_requests) > 256:
+                del sent_requests[next(iter(sent_requests))]
+            return result
+
+    def submit(payload: Mapping[str, object]) -> dict[str, object]:
         text = expect_string(payload, "message").strip()
         if not text or len(text) > MAX_MESSAGE_CHARS:
             raise BridgeError.invalid_argument(f"message must be 1 to {MAX_MESSAGE_CHARS} characters.", field="message")

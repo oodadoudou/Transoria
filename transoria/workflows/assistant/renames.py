@@ -12,7 +12,7 @@ def name_renames(entries: Iterable[Mapping[str, object]]) -> dict[tuple[str, str
 
     known: dict[tuple[str, str], str] = {}
     for entry in sorted(entries, key=lambda row: row.get("status") != "accepted"):
-        if entry.get("kind") != "text" or entry.get("status") not in {"pending", "accepted"}:
+        if entry.get("kind") != "text" or entry.get("status") not in {"pending", "accepted"} or entry.get("core_conflict"):
             continue
         term, term_to = str(entry.get("term") or ""), str(entry.get("term_to") or "")
         if term and term_to:

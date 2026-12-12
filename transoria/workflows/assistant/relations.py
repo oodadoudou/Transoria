@@ -79,3 +79,52 @@ async def draft_relations(
             row["relation"] = row["related"] = ""
         valid.append(row)
     return valid, response.usage
+
+
+def pending_cast(source: Mapping[str, object]) -> list[dict[str, str]]:
+    confirmed = {tuple(row[field] for field in FIELDS[:-1]) for row in relation_rows(source.get("core_relations"))}
+    rows = source.get("relation_drafts")
+    if not isinstance(rows, list):
+        return []
+    return [
+        row for row in rows[:MAX_ROWS]
+        if isinstance(row, dict) and row.get("kind") == "person" and row.get("basis") in ("src", "dst")
+        and all(isinstance(row.get(field), str) and len(row[field]) <= 160 for field in (*FIELDS, "evidence_id"))
+        and row["name"] and row["name"] in row["quote"] and row["related"] in row["quote"]
+        and tuple(row[field] for field in FIELDS[:-1]) not in confirmed
+    ]
+
+
+def grounded_cast(fields: tuple[str, ...], src: str, dst: str) -> dict[str, str] | None:
+    """Keep the original wording locally. A model cannot supply its own evidence."""
+    sid, name, translation, relation, related = fields
+    text = src or dst
+    if not name or name not in text or any(not v.isprintable() for v in fields):
+        return None
+    if translation not in dst:
+        translation = ""
+    if not relation or not related or related == name or related not in text:
+        relation = related = ""
+    start = text.index(name)
+    end = start + len(name)
+    if related:
+        start = min(start, text.index(related))
+        end = max(end, text.index(related) + len(related))
+        if end - start > 160:
+            return None
+    left = max(0, start - min(45, 160 - (end - start)))
+    return dict(kind="person", name=name, translation=translation, relation=relation, related=related,
+                quote=text[left:left + 160], evidence_id=sid, basis="src" if src else "dst")
+
+
+def merge_cast(rows: Sequence[dict[str, str]], new: dict[str, str]) -> list[dict[str, str]]:
+    """Prefer actual edges over isolated mentions, independent of parallel completion order."""
+    unique = {}
+    for row in sorted([*rows, new], key=lambda item: (
+        not item["related"], item["basis"] != "src", item["name"], item["related"],
+        item["relation"], item["translation"], item["evidence_id"],
+    )):
+        key = (row["name"], row["translation"], row["relation"], row["related"])
+        unique.setdefault(key, row)
+    linked = {(r["name"], r["translation"]) for r in unique.values() if r["related"]}
+    return [r for r in unique.values() if r["related"] or (r["name"], r["translation"]) not in linked][:MAX_ROWS]

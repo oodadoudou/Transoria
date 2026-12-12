@@ -248,7 +248,7 @@ export function AssistantPage() {
     if (!text.trim() || session.stopping || session.activity?.kind === "compact" || !model) return false;
     const limit = Number(taskBudget);
     if (!Number.isSafeInteger(limit) || limit < 0) return false;
-    const sent = await session.send(text.trim(), limit, wholeBook);
+    const sent = await session.send(text.trim(), limit, wholeBook, m.templates.some(t => t.proofread && text.trim() === t.text));
     if (sent) setWholeBook(false);
     return sent;
   };

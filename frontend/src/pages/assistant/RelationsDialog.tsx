@@ -53,7 +53,7 @@ function RelationGraph({ rows }: { rows: CoreRelation[] }) {
   const endpoints = new Set<string>();
   for (const row of rows) {
     if (!row.name) continue;
-    if (row.translation) labels.set(row.name, row.translation);
+    if (row.translation && row.translation !== row.name) labels.set(row.name, row.translation);
     const group = links.get(row.name) ?? [];
     if (row.related || row.relation) group.push(row);
     if (row.related) endpoints.add(row.related);
@@ -75,7 +75,12 @@ function RelationGraph({ rows }: { rows: CoreRelation[] }) {
   </div>;
 }
 
-export function RelationsDialog({ target, sources, onClose, onConfirm }: {
+function sameRelation(a: CoreRelation, b: CoreRelation) {
+  return a.name === b.name && a.relation === b.relation && a.related === b.related && a.translation === b.translation;
+}
+
+export function RelationsDialog({ target, sources, running, onClose, onConfirm }: {
+  running: boolean;
   target: AssistantSource;
   sources: AssistantSource[];
   onClose: () => void;
@@ -86,12 +91,15 @@ export function RelationsDialog({ target, sources, onClose, onConfirm }: {
   const [rows, setRows] = useState(target.core_relations ?? []);
   const [path, setPath] = useState(target.reference_path ?? undefined);
   const [busy, setBusy] = useState(false);
-  const [graph, setGraph] = useState(false);
+  const [graph, setGraph] = useState(running);
   const [error, setError] = useState("");
   const [usage, setUsage] = useState(0);
   useEscapeKey(onClose);
 
   const { original } = matchingReference(target, sources, path);
+  const drafts = path === (target.reference_path ?? undefined)
+    ? (target.relation_drafts ?? []).filter(item => !rows.some(row => sameRelation(item, row)))
+    : [];
   const update = (index: number, patch: Partial<CoreRelation>) =>
     setRows(current => current.map((row, i) => i === index ? { ...row, ...patch } : row));
 
@@ -128,46 +136,64 @@ export function RelationsDialog({ target, sources, onClose, onConfirm }: {
           <button type="button" className={styles.dialogClose} onClick={onClose} aria-label={m.cancel}><X size={16} /></button>
         </div>
         <div className={styles.dialogBody}>
-          <ReferenceSelect target={target} sources={sources} path={path} busy={busy} onChange={setPath} />
+          <ReferenceSelect target={target} sources={sources} path={path} busy={busy || running} onChange={setPath} />
           <div className={styles.coreBar}>
-            {original && <Button variant="ghost" disabled={busy || rows.length >= 24} onClick={() => void generate()}>
+            {original && !running && <Button variant="ghost" disabled={busy || rows.length >= 24} onClick={() => void generate()}>
               {busy ? c.generating : c.generate}
             </Button>}
             {usage > 0 && <span>{c.draft} · {c.usage} {usage.toLocaleString()} tokens</span>}
             <span className={styles.spacer} />
-            <Button variant="ghost" disabled={!rows.length} onClick={() => setGraph(!graph)}>{graph ? c.table : c.graph}</Button>
+            <Button variant="ghost" disabled={!rows.length && !drafts.length} onClick={() => setGraph(!graph)}>{graph ? c.table : c.graph}</Button>
           </div>
           {error && <div role="alert">{error}</div>}
+          {drafts.length > 0 && <section>
+            <strong>{c.draft} · {drafts.length}</strong>
+            {graph ? <RelationGraph rows={drafts} /> : drafts.map((row, i) => (
+              <div className={styles.coreBar} key={i}>
+                <details className={styles.coreQuote}>
+                  <summary>{[row.name, row.translation && row.translation !== row.name && row.translation,
+                    row.relation && row.relation + " → " + row.related].filter(Boolean).join(" · ")}</summary>
+                  {row.basis === "src" ? c.original : c.translation} · {row.quote}
+                </details>
+                {!running && <button type="button" className={styles.dialogClose} disabled={rows.length >= 24 || busy}
+                  title={c.add} aria-label={c.add + " " + row.name} onClick={() => setRows([...rows, row])}>
+                  <Plus size={14} />
+                </button>}
+              </div>
+            ))}
+          </section>}
+          {graph && running && !rows.length && !drafts.length && <span className={styles.targetMeta}>{c.noDraft}</span>}
+          {rows.length > 0 && <strong>{c.selected} · {rows.length}</strong>}
           {graph ? <RelationGraph rows={rows} /> : <>
-            {rows.length === 0 && !busy && <span className={styles.targetMeta}>{c.noRows}</span>}
+            {rows.length === 0 && !drafts.length && !busy && <span className={styles.targetMeta}>{running ? c.noDraft : c.noRows}</span>}
             {rows.length > 0 && <div className={styles.coreGrid}>
               <span>{c.kind}</span>{fields.map(field => <span key={field}>{c[field]}</span>)}
             </div>}
             {rows.map((row, index) => (
               <div key={index}>
                 <div className={styles.coreGrid}>
-                  <select aria-label={c.kind} className={styles.termInput} value={row.kind}
+                  <select disabled={running} aria-label={c.kind} className={styles.termInput} value={row.kind}
                     onChange={event => update(index, { kind: event.target.value as CoreRelation["kind"] })}>
                     {(["person", "organization", "term"] as const).map(kind => <option key={kind} value={kind}>{c[kind]}</option>)}
                   </select>
-                  {fields.map(field => <input key={field} aria-label={c[field]} className={styles.termInput} value={row[field]}
+                  {fields.map(field => <input disabled={running} key={field} aria-label={c[field]} className={styles.termInput} value={row[field]}
                     maxLength={160} onChange={event => update(index, { [field]: event.target.value })} />)}
-                  <button type="button" className={styles.dialogClose} aria-label={c.remove}
+                  <button type="button" disabled={running} className={styles.dialogClose} aria-label={c.remove}
                     onClick={() => setRows(current => current.filter((_, i) => i !== index))}><X size={14} /></button>
                 </div>
-                {row.quote && <details className={styles.coreQuote}><summary>{c.original}</summary>{row.quote}</details>}
+                {row.quote && <details className={styles.coreQuote}><summary>{row.basis === "dst" ? c.translation : c.original}</summary>{row.quote}</details>}
               </div>
             ))}
-            {rows.length < 24 && <div><Button variant="ghost" onClick={() => setRows([...rows, emptyRow])}>
+            {!running && rows.length < 24 && <div><Button variant="ghost" onClick={() => setRows([...rows, emptyRow])}>
               <Plus size={14} />{c.add}</Button></div>}
           </>}
         </div>
-        <div className={styles.dialogFoot}>
+        {!running && <div className={styles.dialogFoot}>
           <Button variant="ghost" onClick={onClose}>{m.cancel}</Button>
           <Button disabled={busy || rows.some(row => !row.name.trim())} onClick={() => onConfirm({
             ...target, reference_path: path ?? null, core_relations: rows,
           })}>{c.confirm}</Button>
-        </div>
+        </div>}
       </div>
     </ModalOverlay>
   );
