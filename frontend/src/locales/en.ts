@@ -1805,6 +1805,7 @@ export const en: Messages = {
     compact: "Compact context",
     instructions: "Instructions",
     identity: "Prompt",
+    saveIdentity: "Save for this and new chats",
     resetDefault: "Reset to default",
     backupTitle: "Back up files before changing them?",
     backupYes: "Back up",

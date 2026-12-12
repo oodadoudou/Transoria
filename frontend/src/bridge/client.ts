@@ -847,13 +847,13 @@ export const assistantBridge = {
   listTools(): Promise<{ tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }> }> {
     return call("assistant.list_tools", {});
   },
-  createWorkspace(payload: { title?: string; paths?: string[]; glossary?: boolean; tasks?: Array<{ task_id: string; label?: string }> }): Promise<{ session_id: string; sources: AssistantSource[]; warnings: string[] }> {
+  createWorkspace(payload: { title?: string; identity?: string; paths?: string[]; glossary?: boolean; tasks?: Array<{ task_id: string; label?: string }> }): Promise<{ session_id: string; sources: AssistantSource[]; warnings: string[] }> {
     return call("assistant.create_workspace", payload);
   },
   callTool(sessionId: string, name: string, args: Record<string, unknown>): Promise<{ ok: boolean; text: string; proposed: number; uncertainties: number; warnings: string[] }> {
     return call("assistant.call_tool", { session_id: sessionId, name, arguments: args });
   },
-  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity = "", budget = 0, wholeBook = false): Promise<AssistantSessionSummary> {
+  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity?: string, budget = 0, wholeBook = false): Promise<AssistantSessionSummary> {
     return call("assistant.send", { message, budget_tokens: budget, ...(wholeBook ? { mode: "job" } : {}), ...(sessionId ? { session_id: sessionId } : { sources, identity }) });
   },
   poll(sessionId: string, cursor: number): Promise<AssistantPoll> {
@@ -909,8 +909,8 @@ export const assistantBridge = {
   setBackup(sessionId: string, backup: boolean): Promise<{ backup: boolean }> {
     return call("assistant.set_backup", { session_id: sessionId, backup });
   },
-  setIdentity(sessionId: string, identity: string): Promise<{ identity: string }> {
-    return call("assistant.set_identity", { session_id: sessionId, identity });
+  setIdentity(sessionId: string | null, identity: string): Promise<{ identity: string }> {
+    return call("assistant.set_identity", { ...(sessionId ? { session_id: sessionId } : {}), identity, save_as_default: true });
   },
   proposals(sessionId: string): Promise<{ proposals: AssistantProposal[]; rejected: AssistantProposal[] }> {
     return call("assistant.proposals", { session_id: sessionId });
@@ -964,7 +964,7 @@ export const assistantBridge = {
   context(sessionId: string): Promise<AssistantContext> {
     return call("assistant.context", { session_id: sessionId });
   },
-  defaults(): Promise<{ instructions: string }> {
+  defaults(): Promise<{ instructions: string; identity: string }> {
     return call("assistant.defaults", {});
   },
 };

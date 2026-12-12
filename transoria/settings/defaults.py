@@ -145,6 +145,7 @@ class AssistantSettings:
     # Saved prompt templates ``{text}``; empty instructions mean the built-in default.
     quick_prompts: tuple[dict[str, object], ...] = ()
     instructions: str = ""
+    default_identity: str = ""
 
 
 @dataclass(frozen=True)

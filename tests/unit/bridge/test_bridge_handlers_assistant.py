@@ -385,6 +385,51 @@ def test_identity_is_kept_per_session_and_reaches_the_system_prompt(tmp_path: Pa
         env.call("set_identity", {"session_id": first, "identity": "x" * 4001})
 
 
+def test_saved_identity_is_inherited_once_and_can_be_cleared(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("好。") for _ in range(5)])
+    env = _env(tmp_path, transport)
+    # Legacy settings and chats have no saved default.
+    data = json.loads(env.settings.path.read_text(encoding="utf-8"))
+    data["assistant"].pop("default_identity")
+    env.settings.path.write_text(json.dumps(data), encoding="utf-8")
+    assert env.call("defaults")["identity"] == ""
+    old = env.send("旧对话")
+
+    env.call("set_identity", {"identity": "  保留人物口吻  ", "save_as_default": True})
+    assert SettingsStore(path=env.settings.path).load_all().assistant.default_identity == "保留人物口吻"
+    first = env.send("检查")
+    assert "身份：\n保留人物口吻" in transport.captured[1]["payload"]["messages"][0]["content"]
+    assert env.call("poll", {"session_id": old})["identity"] == ""
+    workspace = env.call("create_workspace", {"glossary": True})["session_id"]
+    assert env.call("poll", {"session_id": workspace})["identity"] == "保留人物口吻"
+
+    env.call("set_identity", {"session_id": first, "identity": "核实指代", "save_as_default": True})
+    assert env.call("poll", {"session_id": first})["identity"] == "核实指代"
+    assert env.call("defaults")["identity"] == "核实指代"
+    other = env.send_with("单次不用", identity="")
+    assert env.call("poll", {"session_id": other})["identity"] == ""
+    inherited = env.send("新对话")
+    assert env.call("poll", {"session_id": inherited})["identity"] == "核实指代"
+
+    env.call("set_identity", {"session_id": first, "identity": "  ", "save_as_default": True})
+    assert env.call("defaults")["identity"] == ""
+    assert env.call("poll", {"session_id": first})["identity"] == ""
+    assert env.call("poll", {"session_id": inherited})["identity"] == "核实指代"
+    env.send("新对话")
+    assert "身份：" not in transport.captured[-1]["payload"]["messages"][0]["content"]
+
+
+def test_invalid_or_session_only_identity_does_not_change_default(tmp_path: Path) -> None:
+    env = _env(tmp_path, QueuedTransport(responses=[]))
+    env.call("set_identity", {"identity": "保留文风", "save_as_default": True})
+    sid = env.call("create_workspace", {"glossary": True})["session_id"]
+    env.call("set_identity", {"session_id": sid, "identity": "本书限定"})
+    for patch in ({}, {"identity": "x" * 4001}, {"identity": "新", "session_id": "missing"}):
+        with pytest.raises(BridgeError):
+            env.call("set_identity", {"save_as_default": True, **patch})
+    assert env.call("defaults")["identity"] == "保留文风"
+
+
 def test_each_turn_reports_its_tokens_and_the_session_keeps_the_total(tmp_path: Path) -> None:
     transport = QueuedTransport(responses=[_text_reply("好。", prompt_tokens=50), _text_reply("嗯。", prompt_tokens=70)])
     env = _env(tmp_path, transport)

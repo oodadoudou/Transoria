@@ -49,7 +49,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   const [context, setContext] = useState({ tokens: 0, window: 0 });
   const [sources, setSources] = useState<AssistantSource[]>([]);
   const [backup, setBackup] = useState<boolean | null>(null);
-  const [identity, setIdentity] = useState("");
+  const [identity, setIdentity] = useState<string | null>(null);
   const [job, setJob] = useState<AssistantJobSnapshot | null>(null);
   const [ambiguousWorks, setAmbiguousWorks] = useState<AmbiguousWork[]>([]);
   const [termDecisions, setTermDecisions] = useState<AssistantTermDecision[]>([]);
@@ -139,7 +139,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     cursorRef.current = 0;
     doneRef.current = 0;
     setSources([]);
-    setIdentity("");
+    setIdentity(null);
     setEvents([]);
     setRunning(false);
     setActivity(null);
@@ -208,7 +208,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
         const id = activeSession.current;
         setError(null);
         try {
-          const started = await assistantBridge.send(text, id, sources, identity, budget, wholeBook);
+          const started = await assistantBridge.send(text, id, sources, undefined, budget, wholeBook);
           if (queue.version !== generation.current) { void refreshSessions(); return true; }
           if (started.session_id !== id) {
             setSessionId(started.session_id);
@@ -227,7 +227,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
       queue.tail = request.then(() => undefined);
       return request;
     },
-    [sources, identity, catchUp, refreshSessions, setSessionId],
+    [sources, catchUp, refreshSessions, setSessionId],
   );
 
   const run = useCallback(async <T,>(work: () => Promise<T>): Promise<T | null> => {
@@ -295,12 +295,9 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
 
   const changeIdentity = useCallback(
     async (next: string) => {
-      if (!sessionId) {
-        setIdentity(next);
-        return;
-      }
       const result = await run(() => assistantBridge.setIdentity(sessionId, next));
-      if (result) setIdentity(result.identity);
+      if (result && sessionId) setIdentity(result.identity);
+      return result;
     },
     [sessionId, run],
   );

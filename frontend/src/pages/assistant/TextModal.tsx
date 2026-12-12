@@ -9,17 +9,20 @@ interface TextModalProps {
   title: string;
   initial: string;
   fallback?: string;
-  onSave: (text: string) => void;
+  saveLabel?: string;
+  error?: string | null;
+  onSave: (text: string) => void | Promise<void>;
   onCancel: () => void;
 }
 
-export function TextModal({ title, initial, fallback = "", onSave, onCancel }: TextModalProps) {
+export function TextModal({ title, initial, fallback = "", saveLabel, error, onSave, onCancel }: TextModalProps) {
   const m = useMessages().assistant;
   const [text, setText] = useState(initial || fallback);
-  useEscapeKey(onCancel);
+  const [saving, setSaving] = useState(false);
+  useEscapeKey(onCancel, !saving);
 
   return (
-    <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-labelledby="assistant-text-modal" onClick={onCancel}>
+    <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-labelledby="assistant-text-modal" onClick={saving ? undefined : onCancel}>
       <div className={`${styles.dialog} ${styles.dialogResizable}`} onClick={(event) => event.stopPropagation()}>
         <div className={styles.dialogHead}>
           <span id="assistant-text-modal">{title}</span>
@@ -28,6 +31,7 @@ export function TextModal({ title, initial, fallback = "", onSave, onCancel }: T
           <textarea
             className={styles.textInput}
             value={text}
+            readOnly={saving}
             aria-labelledby="assistant-text-modal"
             autoFocus
             onChange={(event) => setText(event.target.value)}
@@ -39,11 +43,19 @@ export function TextModal({ title, initial, fallback = "", onSave, onCancel }: T
               {m.resetDefault}
             </Button>
           ) : null}
+          {error ? <span role="alert" className={styles.error}>{error}</span> : null}
           <span className={styles.spacer} />
-          <Button variant="ghost" onClick={onCancel}>
+          <Button variant="ghost" disabled={saving} onClick={onCancel}>
             {m.cancel}
           </Button>
-          <Button onClick={() => onSave(fallback && text.trim() === fallback.trim() ? "" : text.trim())}>{m.save}</Button>
+          <Button disabled={saving} onClick={async () => {
+            setSaving(true);
+            try {
+              await onSave(fallback && text.trim() === fallback.trim() ? "" : text.trim());
+            } finally {
+              setSaving(false);
+            }
+          }}>{saveLabel ?? m.save}</Button>
         </div>
       </div>
     </ModalOverlay>

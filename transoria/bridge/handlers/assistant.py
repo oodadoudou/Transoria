@@ -239,7 +239,7 @@ def _name_conflict(
 
 
 def _identity(payload: Mapping[str, object]) -> str:
-    raw = payload.get("identity", "")
+    raw = payload.get("identity")
     if not isinstance(raw, str) or len(raw) > MAX_IDENTITY_CHARS:
         raise BridgeError.invalid_argument(f"identity must be text of at most {MAX_IDENTITY_CHARS} characters.", field="identity")
     return raw.strip()
@@ -856,12 +856,15 @@ def build_assistant_handlers(
             goal, focus = str(requested["goal"]), str(requested["focus"])
             begin_job(goal if not focus or focus in goal else f"{goal}\n{focus}", requested["ranges"], requested["issues"])
 
+    def default_identity() -> str:
+        value = service.settings_store.load_all().assistant.default_identity
+        return value.strip() if isinstance(value, str) and len(value) <= MAX_IDENTITY_CHARS else ""
+
     def send(payload: Mapping[str, object]) -> dict[str, object]:
         text = expect_string(payload, "message").strip()
         if not text or len(text) > MAX_MESSAGE_CHARS:
             raise BridgeError.invalid_argument(f"message must be 1 to {MAX_MESSAGE_CHARS} characters.", field="message")
         assistant_model()
-        identity = _identity(payload)
         explicit_mode = str(payload.get("mode") or "")
         raw_steps = payload.get("max_steps_per_round")
         max_steps_per_round = int(raw_steps) if isinstance(raw_steps, int) and raw_steps > 0 else MAX_STEPS_PER_TURN
@@ -873,6 +876,7 @@ def build_assistant_handlers(
         if isinstance(raw_session, str) and raw_session:
             session = store.load(raw_session)
         else:
+            identity = _identity(payload) if "identity" in payload else default_identity()
             session = store.create(uuid.uuid4().hex[:12], text[:TITLE_CHARS].replace("\n", " "))
             raw_sources = payload.get("sources")
             session.add_sources([dict(item) for item in raw_sources if isinstance(item, Mapping)] if isinstance(raw_sources, list) else [])
@@ -1358,11 +1362,17 @@ def build_assistant_handlers(
         return {"backup": value}
 
     def set_identity(payload: Mapping[str, object]) -> dict[str, object]:
-        session = session_of(payload)
         identity = _identity(payload)
-        with session.lock:
-            session.identity = identity
-        store.persist(session)
+        save_default = payload.get("save_as_default", False)
+        if not isinstance(save_default, bool):
+            raise BridgeError.invalid_argument("save_as_default must be true or false.", field="save_as_default")
+        session = session_of(payload) if "session_id" in payload or not save_default else None
+        if save_default:
+            service.settings_store.save_partial("assistant", {"default_identity": identity})
+        if session is not None:
+            with session.lock:
+                session.identity = identity
+            store.persist(session)
         return {"identity": identity}
 
     def proposals(payload: Mapping[str, object]) -> dict[str, object]:
@@ -1580,7 +1590,9 @@ def build_assistant_handlers(
     def create_workspace(payload: Mapping[str, object]) -> dict[str, object]:
         # Source IDs are always assigned by the session, just as in the chat UI.
         resolved = resolve_sources({key: payload[key] for key in ("paths", "tasks", "glossary", "glossary_label") if key in payload})
+        identity = _identity(payload) if "identity" in payload else default_identity()
         session = store.create(uuid.uuid4().hex[:12], str(payload.get("title") or "Workspace")[:TITLE_CHARS])
+        session.identity = identity
         session.add_sources(resolved["sources"])
         store.persist(session)
         return {**session.summary(), "sources": session.sources, "warnings": resolved["errors"]}
@@ -1630,7 +1642,7 @@ def build_assistant_handlers(
         return {"rows": rows, "usage": usage.to_dict()}
 
     def defaults(_payload: Mapping[str, object]) -> dict[str, object]:
-        return {"instructions": DEFAULT_INSTRUCTIONS}
+        return {"instructions": DEFAULT_INSTRUCTIONS, "identity": default_identity()}
 
     return {
         "assistant.draft_relations": generate_relations,

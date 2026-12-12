@@ -1761,6 +1761,7 @@ export const zh: Messages = {
     compact: "压缩上下文",
     instructions: "工作要求",
     identity: "Prompt",
+    saveIdentity: "保存到当前和新对话",
     resetDefault: "恢复默认",
     backupTitle: "修改前备份原文件？",
     backupYes: "备份",

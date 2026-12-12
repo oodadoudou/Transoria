@@ -1209,6 +1209,7 @@ export interface Messages {
     compact: string;
     instructions: string;
     identity: string;
+    saveIdentity: string;
     resetDefault: string;
     backupTitle: string;
     backupYes: string;

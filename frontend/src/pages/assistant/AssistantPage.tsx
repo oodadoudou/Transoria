@@ -118,11 +118,16 @@ export function AssistantPage() {
 
   const session = useAssistantSession(loadProposals, loadUncertainties);
   sessionRef.current = session.sessionId;
+  const [defaultIdentity, setDefaultIdentity] = useState<string | null>(null);
+  const identity = session.sessionId ? session.identity : defaultIdentity;
 
   useEffect(() => {
     assistantBridge
       .defaults()
-      .then((result) => setFallback(result.instructions))
+      .then((result) => {
+        setFallback(result.instructions);
+        setDefaultIdentity((current) => current ?? result.identity);
+      })
       .catch((err) => setNotice(errorText(err)));
   }, []);
 
@@ -414,10 +419,10 @@ export function AssistantPage() {
             <span className={styles.headerDivider} aria-hidden="true" />
             <button
               type="button"
-              className={`${styles.headerButton} ${session.identity ? styles.headerButtonActive : ""}`.trim()}
+              className={`${styles.headerButton} ${identity ? styles.headerButtonActive : ""}`.trim()}
               aria-label={m.identity}
               title={m.identity}
-              disabled={session.running}
+              disabled={session.running || identity === null}
               onClick={() => setDialog("identity")}
             >
               <EditIcon size={15} />
@@ -622,12 +627,17 @@ export function AssistantPage() {
       {dialog === "identity" ? (
         <TextModal
           title={m.identity}
-          initial={session.identity}
+          initial={identity ?? ""}
+          saveLabel={m.saveIdentity}
           onCancel={() => setDialog(null)}
-          onSave={(value) => {
-            void session.changeIdentity(value);
-            setDialog(null);
+          onSave={async (value) => {
+            const saved = await session.changeIdentity(value);
+            if (saved) {
+              setDefaultIdentity(saved.identity);
+              setDialog(null);
+            }
           }}
+          error={session.error}
         />
       ) : null}
       {pending ? <BackupDialog onChoose={(value) => void chooseBackup(value)} onClose={() => setPending(null)} /> : null}
