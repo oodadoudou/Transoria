@@ -22,8 +22,11 @@ export function ProgressPlan(props: Props) {
     for (const [index, unit] of props.job.units.entries()) {
       const part = unit.chapter_title && unit.chapter.split("#")[1];
       const title = unit.chapter_title || format(m.jobSection, { n: index + 1 });
+      const missing = unit.uncovered_ranges?.reduce((sum, range) => sum + range.count, 0) ?? 0;
+      const progress = missing && unit.segment_count >= missing && (unit.status === "failed" || unit.status === "pending")
+        ? format(m.coverageReviewed, { n: `${unit.segment_count - missing}/${unit.segment_count}` }) : "";
       steps.push({
-        text: [multiBook && (unit.work || unit.target_label), title, part].filter(Boolean).join(" · "),
+        text: [multiBook && (unit.work || unit.target_label), title, part, progress].filter(Boolean).join(" · "),
         error: unit.status === "failed" ? reviewFailureReason(unit.error, m) || status.failed : undefined,
         status: unit.status === "running" ? "doing" : unit.status,
       });
@@ -65,7 +68,9 @@ export function ProgressPlan(props: Props) {
       <button type="button" className={styles.planToggle} aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronDownIcon size={13} />
         <strong>{"job" in props ? m.plan : m.turnPlan}</strong>
-        <span>{done}/{steps.length}</span>
+        {"job" in props
+          ? current >= 0 && <span>{format(m.jobCurrentRange, { n: current + 1, total: steps.length })}</span>
+          : <span>{done}/{steps.length}</span>}
         <span className={styles.planNow}>{activity || steps[current]?.text}</span>
       </button>
       {open && <ol ref={list} className={styles.livePlanList}>

@@ -7,10 +7,11 @@ import json
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 
-from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
-from transoria.llm.config import ModelConfig
+from transoria.llm.client import ChatRequest, ChatResponse, LlmClient, LlmRequestError
+from transoria.llm.config import ModelConfig, ThinkingLevel
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage, ToolCall
@@ -128,6 +129,16 @@ class TurnContext:
     max_no_progress_steps: int = 12
 
 
+async def _chat(context: TurnContext, request: ChatRequest) -> ChatResponse:
+    try:
+        return await context.client.chat(request)
+    except LlmRequestError as exc:
+        usage = getattr(exc, "usage", None)
+        if usage is not None:
+            context.emit("usage", TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict())
+        raise
+
+
 async def run_turn(
     context: TurnContext,
     *,
@@ -223,8 +234,8 @@ async def run_turn(
         if context.newer_instructions():
             continue
         context.emit("doing", {"what": "thinking"})
-        response = await context.client.chat(
-            ChatRequest(
+        response = await _chat(
+            context, ChatRequest(
                 model=context.model,
                 system_prompt=system_prompt,
                 user_prompt="",
@@ -300,7 +311,7 @@ async def summarize_partial_turn(
     """One tool-free reply, bounded to evidence from this turn."""
     recent = history[_turn_start(history):]
     samples = [f"[{msg.tool_name}] {msg.content[:900]}" for msg in recent if msg.role == "tool"][-6:]
-    response = await context.client.chat(ChatRequest(
+    response = await _chat(context, ChatRequest(
         model=context.model,
         system_prompt=build_system_prompt(
             books=len(context.workspace.books), tables=len(context.workspace.tables),
@@ -574,7 +585,7 @@ async def _run_calls(
                 "tool": call.name,
                 "arguments": describe_arguments(call),
                 "call_id": call.id,
-                "evidence": outcome.text[:1600],
+                **({"batch": outcome.batch} if outcome.batch else {"evidence": outcome.text[:1600]}),
                 "samples": [
                     {"id": sid, "src": segment.src[:450], "dst": segment.dst[:450]}
                     for sid in (outcome.sample_ids or outcome.read_ids)[:3]
@@ -732,13 +743,19 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                                    summary="already reviewed")
     except ValueError as exc:
         return ToolOutcome(text=f"Error: {exc}", summary=str(exc), ok=False)
+    size = REVIEW_GROUP
+    if context.model.thinking_level != ThinkingLevel.OFF and context.model.max_output_tokens > 0:
+        # Reasoning shares the provider's output allowance with the edit records.
+        size = min(size, max(1, context.model.max_output_tokens // 1024))
     groups = [
-        group[start : start + REVIEW_GROUP]
+        group[start : start + size]
         for group in _by_book(workspace, positions)
-        for start in range(0, len(group), REVIEW_GROUP)
+        for start in range(0, len(group), size)
     ]
     gate = asyncio.Semaphore(max(1, reviewer.concurrency))
-    done = reviewed = doubts = dropped = 0
+    retry_gate = asyncio.Semaphore(2)
+    limit_hit = False
+    reviewed = doubts = dropped = 0
     failures: list[str] = []
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
@@ -749,25 +766,39 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     def record_usage(usage: TokenUsage) -> None:
         emit("usage", {**TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict(), "phase": "review"})
 
-    async def attempt(group: Sequence[int], brief: str) -> None:
-        nonlocal done, reviewed, doubts, dropped
-        if context.should_stop() or context.newer_instructions() or context.budget_exhausted():
+    def interrupted() -> bool:
+        return limit_hit or context.should_stop() or context.newer_instructions() or context.budget_exhausted()
+
+    async def attempt(group: Sequence[int], brief: str, depth: int = 0) -> None:
+        nonlocal reviewed, doubts, dropped, limit_hit
+        if interrupted():
             return
         try:
             try:
                 result = await reviewer.review(group, brief, record_usage, issues=issues, context=width)
             except LlmRequestError as exc:
-                if (exc.code != "review.invalid_reply" or context.review_scope is None
-                        or context.should_stop() or context.newer_instructions() or context.budget_exhausted()):
+                if exc.code != "review.invalid_reply" or context.review_scope is None or interrupted():
                     raise
                 correction = "上一条审校回复格式无效。请按规定逐行返回 JSON 记录，仅引用待审段落 ID；无发现时只返回 OK。"
                 result = await reviewer.review(group, f"{brief}\n{correction}", record_usage, issues=issues, context=width)
         except LlmRequestError as exc:
-            if exc.code == "llm.content_filter" and len(group) > 1 and not (context.should_stop() or context.newer_instructions()):
+            usage = getattr(exc, "usage", None)
+            if usage is not None:
+                record_usage(usage)
+            if exc.code == "llm.length_truncated":
+                if not interrupted() and len(group) > 1 and (depth == 0 or (depth == 1 and len(group) > 8)):
+                    half = len(group) // 2
+                    # Restrict recovery traffic even on profiles with high concurrency.
+                    async with retry_gate if depth == 0 else nullcontext():
+                        for part in (group[:half], group[half:]):
+                            await attempt(part, brief, depth + 1)
+                    return
+                limit_hit = True
+            if exc.code == "llm.content_filter" and len(group) > 1 and not interrupted():
                 # Narrow a provider block down to the paragraphs that trigger it.
                 half = len(group) // 2
                 for part in (group[:half], group[half:]):
-                    await attempt(part, brief)
+                    await attempt(part, brief, depth)
                 return
             errors.append(exc)
             failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
@@ -793,12 +824,11 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 receipts.update(result.reviewed)
             if result.reviewed and context.on_coverage is not None:
                 context.on_coverage("review", result.reviewed, context.check_name)
-        done += len(group)
-        emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": done, "total": len(positions)})
+        emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": reviewed, "total": len(positions)})
 
     async def run(group: Sequence[int]) -> None:
         async with gate:
-            if context.should_stop() or context.budget_exhausted() or context.newer_instructions():
+            if interrupted():
                 return
             context.refresh()
             # Read at launch so groups queued behind the gate follow names already suggested.
@@ -820,6 +850,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         ("默认工作要求", context.instructions), ("默认审阅视角", context.identity),
     ) if value)
     await asyncio.gather(*(run(group) for group in groups))
+    # A limit that survives subdivision must stop the job even if a sibling failed first.
+    errors.sort(key=lambda error: error.code != "llm.length_truncated")
     by_issue = Counter(suggestion.issue for suggestion in suggestions)
     lines = [
         f"reviewed {reviewed}/{len(positions)} segments "
@@ -854,6 +886,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         summary=(f"{len(suggestions)}/{reviewed}" if reviewed == len(positions) else f"{reviewed}/{len(positions)}"),
         ok=reviewed == len(positions) and not failures,
         partial=0 < reviewed < len(positions),
+        batch={"reviewed": reviewed, "total": len(positions), "failed": len(failures),
+               "error": str(errors[0])[:300] if errors else ""},
         proposals=tuple(suggestions),
         rejections=tuple(rejections),
     )

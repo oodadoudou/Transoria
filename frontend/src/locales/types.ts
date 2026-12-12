@@ -1252,6 +1252,11 @@ export interface Messages {
     jobResume: string;
     jobRetryFailed: string;
     jobUnits: string;
+    jobCurrentRange: string;
+    jobIncompleteRanges: string;
+    jobOutputLimit: string;
+    jobOutputPaused: string;
+    jobFailedRequests: string;
     jobRounds: string;
     jobPartialTitle: string;
     jobRemainingSegments: string;

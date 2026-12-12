@@ -472,9 +472,10 @@ export function AssistantPage() {
               <span className={styles.jobStatus}>{m.wholeBookJob} · {jobStatusLabel}</span>
               <span className={styles.jobProgress}>
                 {format(m.jobUnits, { done: job.counts.done, total: job.counts.total })}
+                {job.counts.failed > 0 && " · " + format(m.jobIncompleteRanges, { n: job.counts.failed })}
               </span>
               {job.status === "paused" && job.pause_reason !== "user_paused" && job.recovery_hint && (
-                <span className={styles.jobCurrent}>{job.recovery_hint}</span>
+                <span className={styles.jobCurrent}>{job.pause_reason === "output_limit" ? m.jobOutputPaused : job.recovery_hint}</span>
               )}
               <span className={styles.jobCoverage}>
                 {[
@@ -514,7 +515,7 @@ export function AssistantPage() {
                   {m.jobResume}
                 </button>
               ) : null}
-              {!session.running && job.counts.failed > 0 ? (
+              {!session.running && job.counts.failed > 0 && (job.status === "partial" || (job.status === "paused" && !job.counts.pending && job.pause_reason === "user_paused")) ? (
                 <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("retry_failed")}>
                   {m.jobRetryFailed}
                 </button>

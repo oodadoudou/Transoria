@@ -646,6 +646,7 @@ export type AssistantEvent = { seq: number; at: string } & (
       kind: "tool";
       call_id?: string;
       evidence?: string;
+      batch?: { reviewed: number; total: number; failed: number; error: string };
       samples?: { id: string; src: string; dst: string }[];
       tool: AssistantTool;
       arguments: string;

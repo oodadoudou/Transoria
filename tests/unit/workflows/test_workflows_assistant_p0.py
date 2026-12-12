@@ -23,6 +23,7 @@ from transoria.bridge.handlers.assistant_store import SessionStore
 from transoria.bridge.task_registry import TaskRegistry
 from transoria.bridge.task_service import TaskService
 from transoria.llm.client import LlmClient
+from transoria.llm.config import ThinkingLevel
 from transoria.llm.tools import ToolCall
 from transoria.model_profiles import ModelProfileStore
 from transoria.runtime.cache import TaskCache
@@ -1111,3 +1112,66 @@ def test_disjoint_job_ranges_and_read_neighbors_stay_in_scope():
     assert [(u.start_id, u.end_id) for u in job.units] == [("1/0:0", "1/0:0"), ("1/0:3", "1/0:3")]
     out = run_tool(workspace, ToolCall("r", "read", {"segment_ids": ["1/0:2", "1/0:3"], "before": 1, "after": 1}))
     assert out.read_ids == ("1/0:1", "1/0:2", "1/0:3")
+
+
+def _truncated_reply():
+    return TransportResult(200, {
+        "choices": [{"message": {"content": "OK"}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 40, "completion_tokens": 8192, "prompt_tokens_details": {"cached_tokens": 32}},
+    })
+
+
+def _review_ids(request):
+    rows = request["payload"]["messages"][-1]["content"].split("[Review]\n", 1)[1].split("\n\n", 1)[0]
+    return [json.loads(row)["id"] for row in rows.splitlines()]
+
+
+@pytest.mark.parametrize("repeat", [True, False])
+def test_reasoning_review_splits_only_truncated_group_and_preserves_receipts(tmp_path, repeat):
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>这是第{i}段。</p>" for i in range(24)])])
+    sources, _ = resolve_paths([str(path)])
+    ids = [f"1/0:{i}" for i in range(24)]
+    transport = QueuedTransport([
+        _tool_reply(("review_job", {"issues": ["gender"]})),
+        _text_reply("OK"), _truncated_reply(), _text_reply("OK"),
+        *([_truncated_reply()] if repeat else [_text_reply("OK"), _text_reply("OK")]),
+    ])
+    env = _env(tmp_path, transport)
+    ModelProfileStore.from_cache_root(env.root / "cache").update(
+        "agent", {"concurrency_limit": 1, "thinking_level": ThinkingLevel.MEDIUM, "max_output_tokens": 8192})
+    sid = env.send("只查性别", sources=sources)
+    state = env.wait(sid)
+    job = state["job"]
+    assert [_review_ids(r) for r in transport.captured[1:5]] == [ids[:8], ids[8:16], ids[8:12], ids[12:16]]
+    assert all(r["payload"]["max_tokens"] == 8192 for r in transport.captured)
+    assert job["metrics"]["review_output_tokens"] == (2 * 8192 + 10 if repeat else 8192 + 20)
+    assert job["metrics"]["review_cached_input_tokens"] == (64 if repeat else 32)
+    assert job["tokens_used"] == state["usage"]["input_tokens"] + state["usage"]["output_tokens"]
+    [step] = [e for e in state["events"] if e["kind"] == "tool" and e["tool"] == "batch_review"]
+    assert "evidence" not in step and step["batch"]["total"] == 24
+    if repeat:
+        assert step["batch"]["reviewed"] == 12 and step["partial"]
+        assert job["status"] == "paused" and job["pause_reason"] == "output_limit"
+        assert job["coverage"]["reviewed_total"] == 12
+        assert job["units"][0]["uncovered_ranges"] == [{"start_id": ids[12], "end_id": ids[-1], "count": 12}]
+        assert len(transport.captured) == 5
+        transport.responses.extend([_text_reply("OK"), _text_reply("OK")])
+        env.call("job_action", {"session_id": sid, "action": "resume"})
+        job = env.wait(sid)["job"]
+        assert [_review_ids(r) for r in transport.captured[5:]] == [ids[12:20], ids[20:]]
+    else:
+        assert step["ok"] and step["batch"]["reviewed"] == 24
+        assert _review_ids(transport.captured[5]) == ids[16:]
+    assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 24
+
+
+def test_truncated_usage_stops_retry_at_budget(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    transport = QueuedTransport([_tool_reply(("review_job", {"issues": ["name"]})), _truncated_reply()])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("检查译名", sources=sources, budget_tokens=4000)
+    job = env.wait(sid)["job"]
+    assert job["status"] == "paused" and job["pause_reason"] == "budget_exceeded"
+    assert job["tokens_used"] == 110 + 40 + 8192
+    assert job["coverage"]["reviewed_total"] == 0 and len(transport.captured) == 2

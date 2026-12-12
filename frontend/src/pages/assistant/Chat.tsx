@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { AmbiguousWork, AssistantEvent, AssistantJobSnapshot, AssistantPoll, AssistantProposal, PlanStep, TextProposal } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
-import { reviewFailureReason } from "@/components/failureType";
+import { legacyReviewBatch, reviewFailureReason } from "@/components/failureType";
 import { format, useMessages } from "@/locales";
 import { compactNumber } from "./Dialogs";
 import { CopyMessageButton } from "./CopyMessageButton";
@@ -351,7 +351,7 @@ function EventBlock({
         </div>
       );
     case "job_checkpoint":
-      return <div className={styles.note} role="status">{event.message || m.stopped} · {format(m.jobUnits, { done: event.done, total: event.total })}</div>;
+      return <div className={styles.note} role="status">{event.reason === "output_limit" ? m.jobOutputPaused : event.message || m.stopped} · {format(m.jobUnits, { done: event.done, total: event.total })}</div>;
     case "job_confirm":
       return (
         <JobConfirmCard works={event.ambiguous_works} disabled={!canRewind} onConfirm={onConfirmTargets} />
@@ -553,7 +553,8 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
   const checks = messages.translation.proofreadingPage.aiReviewChecks;
   const [open, setOpen] = useState(false);
   const isEdit = EDIT_TOOLS.has(step.tool) && step.proposed + step.rejected.length > 0;
-  const detail = step.partial ? step.summary : !step.ok
+  const batch = step.tool === "batch_review" ? step.batch ?? legacyReviewBatch(step.evidence) : undefined;
+  const detail = batch ? format(m.coverageReviewed, { n: `${batch.reviewed}/${batch.total}` }) : step.partial ? step.summary : !step.ok
     ? m.toolFailed
     : isEdit
       ? [
@@ -563,7 +564,14 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
           .filter(Boolean)
           .join(" · ")
       : step.summary;
-  const expandable = step.rejected.length > 0 || Boolean((step.ok && step.evidence) || step.samples?.length);
+  const evidence = batch ? "" : step.evidence;
+  const expandable = step.rejected.length > 0 || Boolean((step.ok && evidence) || step.samples?.length);
+  const report = batch ? [
+    step.proposed > 0 && format(m.proposed, { n: step.proposed }),
+    batch.total > batch.reviewed && format(m.jobRemainingSegments, { n: batch.total - batch.reviewed }),
+    batch.failed > 0 && format(m.jobFailedRequests, { n: batch.failed }),
+    batch.error && reviewFailureReason(batch.error, m),
+  ].filter(Boolean).join(" · ") : !step.ok && (evidence || step.summary);
 
   return (
     <>
@@ -575,15 +583,15 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
         disabled={!expandable}
       >
         <span className={styles.stepName}>{m.tools[step.tool] ?? step.tool}</span>
-        {step.tool !== "propose_edits" && step.arguments ? (
+        {!batch && step.tool !== "propose_edits" && step.arguments ? (
           <span className={styles.toolArgs}>{step.arguments}</span>
         ) : null}
         <span className={step.ok ? styles.toolSummary : styles.toolFailed}>{detail}</span>
       </button>
-      {!step.ok && (step.evidence || step.summary) && <p className={styles.toolError}>{step.evidence || step.summary}</p>}
+      {report && <p className={styles.toolError}>{report}</p>}
       {open ? (
         <ul className={styles.rejectedList}>
-          {step.ok && step.evidence && <li className={styles.rejectedText}>{step.evidence}</li>}
+          {step.ok && evidence && <li className={styles.rejectedText}>{evidence}</li>}
           {step.samples?.map((sample) => (
             <li key={sample.id}>
               <details>

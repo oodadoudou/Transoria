@@ -94,6 +94,7 @@ class ToolOutcome:
     sample_ids: tuple[str, ...] = ()
     fragment: tuple[str, int, int, int] | None = None
     partial: bool = False
+    batch: dict[str, int | str] | None = None
 
 
 def _object(properties: Mapping[str, object], required: Sequence[str] = ()) -> dict[str, object]:
@@ -217,7 +218,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         name="review_job",
         description="Hand off immediately to a resumable review. Call alone. It replaces the chat loop. "
                     "Give ranges (omit for every target book), issues to keep only some kinds of findings, "
-                    "and focus with the user's request, scope and exclusions in their words.",
+                    "and focus only for extra user constraints from earlier messages. The current request is "
+                    "already included. Do not repeat the plan, findings or the user's prompt.",
         parameters=_object(
             {
                 "ranges": {"type": "array", "items": _object({"start_id": _STR, "end_id": _STR}, ("start_id", "end_id"))},

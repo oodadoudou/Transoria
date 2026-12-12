@@ -111,7 +111,7 @@ def test_batch_review_runs_groups_reports_progress_and_saves(monkeypatch) -> Non
     assert sorted(seen) == [[0, 1], [2, 3], [4]]
     assert sorted(saved) == ["1/0:0", "1/0:4"]
     progress = [data for kind, data in events if kind == "doing" and "total" in data]
-    assert progress[-1] == {"what": "tool", "tool": "batch_review", "call_id": "b1", "done": 5, "total": 5}
+    assert progress[-1] == {"what": "tool", "tool": "batch_review", "call_id": "b1", "done": 2, "total": 5}
     assert sum(data["input_tokens"] for kind, data in events if kind == "usage") == 20
     tool = next(data for kind, data in events if kind == "tool")
     assert tool["summary"] == "2/5" and not tool["ok"] and tool["partial"] and tool["proposed"] == 2
@@ -382,3 +382,24 @@ def test_summary_request_flattens_tool_traffic() -> None:
 
     assert [message.role for message in flat] == ["user", "assistant", "user", "assistant"]
     assert flat[1].content == '[call search] {"query": "민지"}' and flat[2].content == "[search result]\ntotal 3"
+
+
+def test_resume_legacy_truncation_before_pending_range_keeps_saved_coverage():
+    workspace = _index(6)
+    job = build_job(workspace, goal="只查性别", issues=["gender"],
+                    ranges=[{"start_id": "1/0:0", "end_id": "1/0:2"}, {"start_id": "1/0:4", "end_id": "1/0:5"}])
+    job.status = "paused"
+    job.units[0].status = "failed"
+    job.units[0].error = "Provider returned finish_reason='length' for model 'old'."
+    job.coverage.record("review", ["1/0:0", "1/0:2", "1/0:4"], job.focus)
+    calls = []
+
+    async def review(positions, brief, on_usage, **options):
+        assert "只查性别" in brief and options["issues"] == ("gender",)
+        calls.extend(positions)
+        return ReviewBatchOutcome(tuple(workspace.segments[pos].segment_id for pos in positions), (), (), TokenUsage())
+
+    context = TurnContext(ScriptedClient(), MODEL, workspace, lambda *_: None, lambda _: [], lambda: False, Reviewer(review))
+    asyncio.run(run_job(job, context, persist_job=lambda _: None))
+    assert calls == [1, 5]
+    assert job.status == "completed" and job.coverage.summary()["reviewed_total"] == 5

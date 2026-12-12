@@ -639,6 +639,15 @@ async def run_job(
         persist_job(job)
         return job
 
+    if job.status == "paused":
+        # Older checkpoints left truncated groups behind as failed units.
+        for unit in job.units:
+            if unit.status == "failed" and unit.start_id and re.search(
+                r"""finish_reason=['"](?:length|max_tokens|model_context_window_exceeded)['"]""", unit.error, re.I
+            ):
+                unit.status = "pending"
+                unit.attempts = unit.relays = 0
+                unit.error = ""
     job.status = "running"
     job.pause_reason = ""
     job.recovery_hint = ""
@@ -860,6 +869,22 @@ async def run_job(
                         max_steps=job.max_steps_per_round,
                     )
             except LlmRequestError as exc:
+                if exc.code == "llm.length_truncated":
+                    unit.status = "pending"
+                    unit.uncovered_ranges = _contiguous_ranges(_uncovered_ids(job, unit, unit_ids), context.workspace)
+                    job.status = "paused"
+                    if context.should_stop():
+                        job.pause_reason = "user_paused"
+                        job.recovery_hint = "任务已暂停，可从未完成区间继续。"
+                    elif _check_budget(job, get_tokens_used):
+                        job.pause_reason = "budget_exceeded"
+                        job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可从未完成区间继续。"
+                    else:
+                        job.pause_reason = "output_limit"
+                        job.recovery_hint = "模型输出被截断，已保留进度。请检查输出上限或推理强度后续查。"
+                    job.updated_at = _now()
+                    persist_job(job)
+                    return job
                 if _is_auth_error(exc):
                     unit.status = "pending"
                     job.status = "paused"
