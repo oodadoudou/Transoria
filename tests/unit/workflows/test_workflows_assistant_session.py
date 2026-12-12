@@ -114,7 +114,7 @@ def test_batch_review_runs_groups_reports_progress_and_saves(monkeypatch) -> Non
     assert progress[-1] == {"what": "tool", "tool": "batch_review", "call_id": "b1", "done": 5, "total": 5}
     assert sum(data["input_tokens"] for kind, data in events if kind == "usage") == 20
     tool = next(data for kind, data in events if kind == "tool")
-    assert tool["summary"] == "2/2" and tool["ok"] and tool["proposed"] == 2
+    assert tool["summary"] == "2/5" and not tool["ok"] and tool["partial"] and tool["proposed"] == 2
     result = client.requests[1].history[-1].content
     assert "reviewed 2/5 segments (1/0:0 to 1/0:4)" in result
     assert "suggestions shown to the user: 2 (typo 2)" in result
@@ -316,7 +316,7 @@ def test_edits_rejected_before_are_not_shown_and_the_model_is_told() -> None:
     assert saved == ["1/0:0"]
     tool = next(data for kind, data in events if kind == "tool")
     assert tool["proposed"] == 1
-    assert "the user rejected the same change before: 1" in client.requests[1].history[-1].content
+    assert "Skipped (duplicate, superseded or previously rejected): 1" in client.requests[1].history[-1].content
 
 
 def test_reasoning_is_shown_before_the_answer() -> None:

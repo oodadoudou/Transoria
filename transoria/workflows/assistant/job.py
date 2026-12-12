@@ -15,9 +15,9 @@ from transoria.llm.tools import ChatMessage
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     TurnContext,
-    TurnResult,
     message_from_dict,
     message_to_dict,
+    run_batch_unit,
     run_turn,
 )
 from transoria.workflows.assistant.tools import OpProposal
@@ -133,6 +133,7 @@ class WorkUnit:
     start_id: str
     end_id: str
     segment_count: int
+    chapter_title: str = ""
     status: str = "pending"
     attempts: int = 0
     relays: int = 0
@@ -155,6 +156,7 @@ class WorkUnit:
             "target_label": self.target_label,
             "check": self.check,
             "chapter": self.chapter,
+            "chapter_title": self.chapter_title,
             "start_id": self.start_id,
             "end_id": self.end_id,
             "segment_count": self.segment_count,
@@ -176,6 +178,7 @@ class WorkUnit:
             target_label=str(data.get("target_label", "")),
             check=str(data.get("check", "proofread")),
             chapter=str(data.get("chapter", "0")),
+            chapter_title=str(data.get("chapter_title") or ""),
             start_id=str(data.get("start_id", "")),
             end_id=str(data.get("end_id", "")),
             segment_count=int(data.get("segment_count") or 0),
@@ -207,6 +210,7 @@ class JobState:
     tokens_used: int = 0
     ranges: list[dict[str, str]] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    delegated_request: str = ""
     metrics: dict[str, int] = field(default_factory=dict)
     # Only the unfinished single-model tool exchange. Never included in poll snapshots.
     pending_turn: dict[str, object] = field(default_factory=dict)
@@ -306,6 +310,7 @@ class JobState:
             "rounds": self.rounds,
             "max_steps_per_round": self.max_steps_per_round,
             "pending_turn": self.pending_turn,
+            "delegated_request": self.delegated_request,
             "pinned_hashes": dict(self.pinned_hashes),
             "changed_sources": list(self.changed_sources),
             "units": [unit.to_dict() for unit in self.units],
@@ -340,6 +345,7 @@ class JobState:
             ranges=[{"start_id": str(r.get("start_id", "")), "end_id": str(r.get("end_id", ""))}
                     for r in data.get("ranges") or [] if isinstance(r, Mapping)],
             issues=[str(item) for item in data.get("issues") or []],
+            delegated_request=str(data.get("delegated_request") or ""),
             metrics=dict(data.get("metrics") or {}),
             pending_turn=dict(data["pending_turn"]) if isinstance(data.get("pending_turn"), Mapping) else {},
             created_at=str(data.get("created_at", "")),
@@ -392,7 +398,11 @@ def build_job(
         if ref and ref.role in {"bilingual_ref", "source_ref"} and ref.content_hash:
             pinned[ref.id] = ref.content_hash
         by_chapter: dict[str, list[str]] = {}
+        headings: dict[str, str] = {}
         for seg in workspace.book_segments(info.id):
+            if seg.chapter not in headings and seg.dst.strip():
+                first = seg.dst.strip()
+                headings[seg.chapter] = first if len(first) <= 38 and not re.search(r'[。！？“”\n]', first) else ""
             if wanted is None or seg.segment_id in wanted:
                 by_chapter.setdefault(seg.chapter, []).append(seg.segment_id)
         if wanted is not None and not by_chapter:
@@ -401,9 +411,15 @@ def build_job(
             add_gap(info.id, info.label, info.work, "目标文件没有可审段落。")
             continue
         for chap, seg_ids in by_chapter.items():
-            for offset in range(0, len(seg_ids), max_unit_segments):
-                chunk = seg_ids[offset : offset + max_unit_segments]
-                suffix = f"#{offset // max_unit_segments + 1}" if len(seg_ids) > max_unit_segments else ""
+            # Disjoint ranges in a chapter must never include the intervening text.
+            chunks: list[list[str]] = []
+            for sid in seg_ids:
+                if (not chunks or len(chunks[-1]) >= max_unit_segments
+                        or workspace.position[sid] != workspace.position[chunks[-1][-1]] + 1):
+                    chunks.append([])
+                chunks[-1].append(sid)
+            for part, chunk in enumerate(chunks, 1):
+                suffix = f"#{part}" if len(chunks) > 1 else ""
                 units.append(
                     WorkUnit(
                         id=f"u{counter}",
@@ -412,6 +428,7 @@ def build_job(
                         target_label=info.label,
                         check=check,
                         chapter=f"{chap}{suffix}",
+                        chapter_title=headings.get(chap, ""),
                         start_id=chunk[0],
                         end_id=chunk[-1],
                         segment_count=len(chunk),
@@ -719,6 +736,7 @@ async def run_job(
             save=save_proposals,
             should_stop=context.should_stop,
             reviewer=context.reviewer,
+            refresh=context.refresh,
             steering=context.steering,
             steering_seen=context.steering_seen,
             instructions=context.instructions,
@@ -815,28 +833,32 @@ async def run_job(
             uncs_before = unit.uncertainties
 
             round_messages = list(previous_round)
-            prompt = _unit_prompt(
-                job,
-                unit,
-                context.workspace,
-                term_decisions,
-                remaining_ranges,
-                relay_note=relay_note,
-            )
-            prompt += "\n直接审校时，阅读工具返回的正文并完成本专项判断后，在结果末尾独占一行写 REVIEWED。无法完成判断时只说明原因。"
             try:
-                result: TurnResult = await run_turn(
-                    unit_context,
-                    history=previous_round,
-                    resume_history=resume_history,
-                    checkpoint_tools=checkpoint_tools,
-                    delivered=delivered,
-                    fragments=fragments,
-                    user_text=prompt,
-                    record=round_messages.append,
-                    rewrite=lambda msgs: (round_messages.clear(), round_messages.extend(msgs)),
-                    max_steps=job.max_steps_per_round,
-                )
+                if (job.delegated_request or job.issues) and context.reviewer and not resume_history and not context.steering():
+                    result = await run_batch_unit(unit_context, missing_before[0], missing_before[-1],
+                                                  f"{job.id}-{unit.id}-{job.rounds}-{unit.attempts}")
+                else:
+                    prompt = _unit_prompt(
+                        job,
+                        unit,
+                        context.workspace,
+                        term_decisions,
+                        remaining_ranges,
+                        relay_note=relay_note,
+                    )
+                    prompt += "\n直接审校时，阅读工具返回的正文并完成本专项判断后，在结果末尾独占一行写 REVIEWED。无法完成判断时只说明原因。"
+                    result = await run_turn(
+                        unit_context,
+                        history=previous_round,
+                        resume_history=resume_history,
+                        checkpoint_tools=checkpoint_tools,
+                        delivered=delivered,
+                        fragments=fragments,
+                        user_text=prompt,
+                        record=round_messages.append,
+                        rewrite=lambda msgs: (round_messages.clear(), round_messages.extend(msgs)),
+                        max_steps=job.max_steps_per_round,
+                    )
             except LlmRequestError as exc:
                 if _is_auth_error(exc):
                     unit.status = "pending"

@@ -157,7 +157,7 @@ export function ProposalCard({
   const m = useMessages().assistant;
   const [draft, setDraft] = useState<string | null>(null);
   const accepted = item.status === "accepted";
-  const conflict = item.kind === "text" && item.status === "pending" && (item.conflict_dst !== undefined || item.core_conflict || item.stale);
+  const conflict = item.kind === "text" && item.status === "pending" && !item.alternative && (item.conflict_dst !== undefined || item.core_conflict || item.stale);
   const current = item.kind === "text" ? (item.conflict_dst === undefined && item.core_conflict ? item.original_dst : item.conflict_dst) : null;
   const ids = [item.id];
 
@@ -189,7 +189,7 @@ export function ProposalCard({
                 primary
                 disabled={busy || !draft.trim()}
                 onClick={() => {
-                  onResolve("accept", ids, draft, conflict ? current ?? undefined : undefined);
+                  onResolve("accept", ids, draft, current ?? undefined);
                   setDraft(null);
                 }}
               >
@@ -206,7 +206,10 @@ export function ProposalCard({
                   <EditIcon size={14} />
                 </Action>
               ) : null}
-              {!conflict && <Action label={`${m.accept} (1)`} primary disabled={busy} onClick={() => onResolve("accept", ids)}>
+              {!conflict && <Action label={`${m.accept} (1)`} primary disabled={busy} onClick={() =>
+                item.kind === "text" && item.alternative && current === item.original_dst
+                  ? onResolve("accept", ids, item.suggested_dst, current)
+                  : onResolve("accept", ids)}>
                 <CheckIcon size={14} />
               </Action>}
             </>

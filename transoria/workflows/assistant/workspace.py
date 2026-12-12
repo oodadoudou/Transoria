@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from transoria.domain import Language
@@ -75,7 +75,7 @@ class TableInfo:
     content_hash: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass
 class Workspace:
     segments: tuple[Segment, ...]
     books: Mapping[str, BookInfo]
@@ -134,6 +134,20 @@ class Workspace:
             position={segment.segment_id: index for index, segment in enumerate(segments)},
             glossary=Glossary.from_records(list(records)),
         )
+
+    def apply_revision(self, book: str, before: str, after: str, edits: Mapping[str, str]) -> None:
+        """Publish only a known text-only successor. Keep the existing alignment and index."""
+        info = self.books.get(book)
+        if not info or info.content_hash != before:
+            return
+        segments = list(self.segments)
+        for local, value in edits.items():
+            pos = self.position.get(f"{book}/{local}")
+            if pos is None:
+                return
+            segments[pos] = replace(segments[pos], dst=value)
+        self.segments = tuple(segments)
+        self.books = {**self.books, book: replace(info, content_hash=after)}
 
     def get(self, segment_id: str) -> Segment | None:
         index = self.position.get(segment_id)

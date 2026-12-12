@@ -129,7 +129,7 @@ export function Chat({
   const latestReview = blocks.filter(block => "review" in block || ("event" in block && block.event.kind === "job_summary")).at(-1);
   const latestSummary = events.filter((event) => event.kind === "job_summary").at(-1);
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
-  const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending" && !item.stale && !item.core_conflict && item.conflict_dst === undefined);
+  const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending" && !item.alternative && !item.stale && !item.core_conflict && item.conflict_dst === undefined);
   const showInline = !running && inlineTexts.length > 0 && inlineTexts.length <= 3 && !!onResolve;
 
   return (
@@ -367,10 +367,10 @@ function EventBlock({
           </div>
           <div className={styles.jobSummaryMeta}>
             {[
-              format(m.coverageScanned, { n: event.coverage.scanned_books.length }),
-              format(m.coverageRead, { n: event.coverage.read_total }),
+              !!event.coverage.scanned_books.length && format(m.coverageScanned, { n: event.coverage.scanned_books.length }),
+              !!event.coverage.read_total && format(m.coverageRead, { n: event.coverage.read_total }),
               format(m.coverageReviewed, { n: event.coverage.reviewed_total }),
-            ].join(" · ")}
+            ].filter(Boolean).join(" · ")}
           </div>
           {event.failed_ranges.map((item) => {
             const reason = reviewFailureReason(item.error, m);
@@ -514,7 +514,8 @@ function Steps({ steps }: { steps: StepEvent[] }) {
   const [open, setOpen] = useState(false);
   const tools = steps.filter((step) => step.kind === "tool");
   const thought = steps.some((step) => step.kind === "thinking");
-  const failed = tools.filter((step) => step.kind === "tool" && !step.ok).length;
+  const partial = tools.filter((step) => step.kind === "tool" && step.partial).length;
+  const failed = tools.filter((step) => step.kind === "tool" && !step.ok && !step.partial).length;
   const label =
     tools.length === 0 ? m.thought : format(thought ? m.thoughtAndSteps : m.steps, { n: tools.length });
 
@@ -522,6 +523,7 @@ function Steps({ steps }: { steps: StepEvent[] }) {
     <div className={styles.steps}>
       <button type="button" className={styles.stepsHead} onClick={() => setOpen((value) => !value)} aria-expanded={open}>
         <span>{label}</span>
+        {partial > 0 && <span className={styles.toolFailed}>{format(m.partialSteps, { n: partial })}</span>}
         {failed > 0 ? <span className={styles.toolFailed}>{format(m.failedSteps, { n: failed })}</span> : null}
         <ChevronDownIcon size={13} className={open ? styles.chevronOpen : styles.chevron} />
       </button>
@@ -551,7 +553,7 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
   const checks = messages.translation.proofreadingPage.aiReviewChecks;
   const [open, setOpen] = useState(false);
   const isEdit = EDIT_TOOLS.has(step.tool) && step.proposed + step.rejected.length > 0;
-  const detail = !step.ok
+  const detail = step.partial ? step.summary : !step.ok
     ? m.toolFailed
     : isEdit
       ? [

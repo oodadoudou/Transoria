@@ -999,3 +999,108 @@ def test_text_proposals_reconcile_current_changes_and_require_review_for_overlap
     assert retried["proposals"][2]["suggested_dst"] == "她点头。"
     assert resolve("accept", ["conflict"], dst="她轻轻摇头。", expected_dst="她又摇头。")["skipped"] == []
     assert load_book(path).segments[2].dst == "她轻轻摇头。"
+
+
+@pytest.mark.parametrize("focus,expected", [("只查性别", ["1/0:1"]), ("另查称谓", ["1/0:0", "1/0:1"])])
+def test_review_handoff_reuses_only_matching_saved_work(tmp_path, focus, expected):
+    scope = {"issues": ["gender"], "focus": "只查性别"}
+    transport = QueuedTransport(responses=[
+        _tool_reply(("batch_review", {**scope, "segment_ids": ["1/0:0"]})), _text_reply("OK"),
+        _tool_reply(("batch_review", {"segment_ids": ["1/0:1"]}),
+                    ("review_job", {**scope, "focus": focus}), ("review_job", {})),
+        _text_reply("OK"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("检查全书性别", sources=[TASK_SOURCE])
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 2
+    assert len(transport.captured) == 4 and job["tokens_used"] == 330
+    review = transport.captured[-1]["payload"]["messages"][-1]["content"].split("[Review]\n", 1)[1]
+    assert [json.loads(row)["id"] for row in review.splitlines() if row.startswith("{")] == expected
+
+
+def test_accept_during_review_refreshes_reads_and_ignores_outdated_reply(tmp_path):
+    class Transport:
+        step = 0
+
+        async def execute(self, url, headers, payload, timeout):
+            self.step += 1
+            if self.step == 1:
+                return _tool_reply(GENDER_EDIT)
+            if self.step == 2:
+                return _tool_reply(("batch_review", {"segment_ids": ["1/0:1"]}))
+            if self.step == 3:
+                [proposal] = env.proposals(sid)
+                env.call("resolve", {"session_id": sid, "action": "accept", "ids": [proposal["id"]]})
+                # A separate tool workspace must not drain the active worker's edit queue.
+                env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": [
+                    dict(segment_id="1/0:0", old="敏智", new="敏芝", issue="name", reason="姓名")
+                ]}})
+                other = next(p for p in env.proposals(sid) if p["status"] == "pending")
+                env.call("resolve", {"session_id": sid, "action": "reject", "ids": [other["id"]]})
+                return _text_reply(json.dumps(dict(id="1/0:1", old="他", new="敏智", issue="name", reason="姓名")))
+            if self.step == 4:
+                return _tool_reply(("read", {"segment_id": "1/0:1"}))
+            if self.step == 5:
+                assert "她笑了。" in payload["messages"][-1]["content"]
+                return _tool_reply(("batch_review", {"segment_ids": ["1/0:1"], "focus": "复核姓名"}))
+            if self.step == 7:
+                return _text_reply("完成")
+            assert self.step == 6 and "她笑了。" in payload["messages"][-1]["content"]
+            return _text_reply("OK")
+
+    transport = Transport()
+    env = _env(tmp_path, transport)
+    target = tmp_path / "译文.txt"
+    target.write_text("敏智进来了。\n他笑了。\n")
+    sid = env.call("create_workspace", {"paths": [str(target)]})["session_id"]
+    env.send("校对", session_id=sid)
+    state = env.wait(sid)
+    assert transport.step == 7 and not state.get("error")
+    [item] = env.proposals(sid)
+    assert item["status"] == "accepted" and target.read_text() == "敏智进来了。\n她笑了。\n"
+
+
+def test_bad_scope_cannot_widen_to_all_books_or_all_issues(tmp_path):
+    transport = QueuedTransport(responses=[
+        _tool_reply(("review_job", {"start_id": "1/0:1"})),
+        _tool_reply(("review_job", {"issues": ["not_an_issue"]})),
+        _tool_reply(("review_job", {"ranges": [{"start_id": "1/0:1"}]})),
+        _text_reply("OK"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("检查第二段", sources=[TASK_SOURCE])
+    state = env.wait(sid)
+    assert state["job"]["status"] == "completed" and state["job"]["coverage"]["reviewed_total"] == 1
+    assert [e["ok"] for e in state["events"] if e.get("tool") == "review_job"] == [False, False, True]
+    assert len(transport.captured) == 4
+
+
+def test_handoff_budget_pause_keeps_coverage_on_resume(tmp_path):
+    transport = QueuedTransport(responses=[
+        _tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})), _text_reply("OK"),
+        _tool_reply(("review_job", {"focus": "检查全书"})),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("检查全书", sources=[TASK_SOURCE], budget_tokens=275)
+    job = env.wait(sid)["job"]
+    assert job["pause_reason"] == "budget_exceeded" and job["tokens_used"] == 275
+    assert job["coverage"]["reviewed_total"] == 1 and len(transport.captured) == 3
+    transport.responses.append(_text_reply("OK"))
+    env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 400})
+    resumed = env.wait(sid)["job"]
+    assert resumed["id"] == job["id"] and resumed["status"] == "completed"
+    assert resumed["coverage"]["reviewed_total"] == 2 and resumed["tokens_used"] == 330
+    assert len(transport.captured) == 4
+    review = transport.captured[-1]["payload"]["messages"][-1]["content"].split("[Review]\n", 1)[1]
+    assert "1/0:1" in review and "1/0:0" not in review
+
+
+def test_repeating_original_request_keeps_delegated_focus_and_budget(tmp_path):
+    transport = QueuedTransport(responses=[_tool_reply(("review_job", {"focus": "保留称谓"}))])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("检查全书性别", sources=[TASK_SOURCE], budget_tokens=110)
+    paused = env.wait(sid)["job"]
+    assert paused["pause_reason"] == "budget_exceeded" and "保留称谓" in paused["goal"]
+    env.send("检查全书性别", session_id=sid)
+    assert env.wait(sid)["job"]["id"] == paused["id"] and len(transport.captured) == 1

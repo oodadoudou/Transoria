@@ -250,6 +250,37 @@ def _merge_sentence(before: str, after: str, current: str) -> str | None:
     return "".join(live)
 
 
+def _span(before: str, after: str) -> tuple[int, int, str]:
+    start = 0
+    while start < min(len(before), len(after)) and before[start] == after[start]:
+        start += 1
+    end, new_end = len(before), len(after)
+    while end > start and new_end > start and before[end - 1] == after[new_end - 1]:
+        end -= 1
+        new_end -= 1
+    return start, end, after[start:new_end]
+
+
+def alternatives(items: Sequence[dict]) -> list[dict]:
+    """Mark overlapping options for display, without persisting transient choices."""
+    groups: dict[tuple[str, str], list[tuple[int, int, str]]] = {}
+    competing = set()
+    for entry in items:
+        if (entry.get("kind") != "text" or entry.get("status") != "pending"
+                or entry.get("stale") or entry.get("core_conflict")):
+            continue
+        before = entry["original_dst"]
+        if entry.get("conflict_dst", before) != before:
+            continue
+        start, end, _ = _span(before, entry["suggested_dst"])
+        siblings = groups.setdefault((entry["segment_id"], before), [])
+        for left, right, other in siblings:
+            if start == left or (start < right and left < end):
+                competing.update((entry["id"], other))
+        siblings.append((start, end, entry["id"]))
+    return [{**entry, "alternative": True} if entry["id"] in competing else entry for entry in items]
+
+
 def _combine_fragments(entries: Sequence[dict[str, object]], current: str) -> list[tuple[dict, str, str]]:
     """Apply non-overlapping spans right to left so original offsets stay valid."""
     spans = []
@@ -257,14 +288,7 @@ def _combine_fragments(entries: Sequence[dict[str, object]], current: str) -> li
         before, after = str(entry["original_dst"]), str(entry["suggested_dst"])
         if before != current or "conflict_dst" in entry:
             return []
-        start = 0
-        while start < min(len(before), len(after)) and before[start] == after[start]:
-            start += 1
-        end, new_end = len(before), len(after)
-        while end > start and new_end > start and before[end - 1] == after[new_end - 1]:
-            end -= 1
-            new_end -= 1
-        spans.append((start, end, after[start:new_end], entry))
+        spans.append((*_span(before, after), entry))
     steps = []
     boundary = len(current) + 1
     for start, end, replacement, entry in sorted(spans, key=lambda span: span[0], reverse=True):
@@ -277,6 +301,24 @@ def _combine_fragments(entries: Sequence[dict[str, object]], current: str) -> li
         boundary = start
         current = updated
     return steps
+
+
+def reconcile_pending(items: Sequence[dict], changes: Sequence[dict]) -> None:
+    """Keep incompatible sibling proposals out of the next bulk action."""
+    current = {(c["source"], edit["local_id"]): edit["after"] for c in changes
+               if c["kind"] == "text" for edit in c["items"]}
+    for item in items:
+        if item.get("kind") != "text" or item["status"] != "pending":
+            continue
+        latest = current.get((item["source"], _local(item["segment_id"])))
+        if latest is not None and latest != item["original_dst"]:
+            if latest == item["suggested_dst"]:
+                item.update(status="accepted", already_current=True)
+                item.pop("conflict_dst", None)
+            elif "conflict_dst" in item or not _combine_fragments(
+                [item, {"original_dst": item["original_dst"], "suggested_dst": latest}], item["original_dst"]
+            ):
+                item["conflict_dst"] = latest
 
 
 class Applier:
@@ -319,10 +361,14 @@ class Applier:
         backup = self._backup(source)
         revision = None
 
+        def publish(before: str, after: str, ids: list[str]) -> None:
+            if self.session.running:
+                self.session.text_updates.append((str(source["id"]), before, after, {sid: edits[sid][1] for sid in ids}))
+
         def record(before: str, after: str, ids: list[str]) -> None:
             nonlocal revision
             self.store.record_text_revision(self.session, str(source["id"]), before, after, ids)
-            revision = (before, after)
+            revision = (before, after, ids)
 
         if kind == "task":
             task_id = str(source.get("task_id"))
@@ -343,6 +389,7 @@ class Applier:
             finally:
                 if applied:
                     record(before_hash, _task_text_hash(items), applied)
+                    publish(*revision)
             if applied and self._regenerate(task_id, backup, result) and backup:
                 self.session.backed_up.append(str(source["id"]))
             return stale
@@ -350,6 +397,7 @@ class Applier:
         self._backup_file(source, path)
         stale = write_book_edits(path, edits, record_revision=record)
         if revision:
+            publish(*revision)
             with self.session.lock:
                 for saved in self.session.sources:
                     if saved.get("id") == source["id"] and saved.get("path") == str(path) and saved.get("content_hash") == revision[0]:

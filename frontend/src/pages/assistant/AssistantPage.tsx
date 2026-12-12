@@ -272,6 +272,7 @@ export function AssistantPage() {
       if (sessionRef.current !== id) return;
       ++uncertaintyRequest.current;
       setUncertainties(result.uncertainties);
+      if (action === "edit") void loadProposals();
       void loadUncertainties();
       const warnings = [...result.warnings];
       if (result.skipped.length) warnings.push(format(m.stale, { n: result.skipped.length }));
@@ -476,9 +477,11 @@ export function AssistantPage() {
                 <span className={styles.jobCurrent}>{job.recovery_hint}</span>
               )}
               <span className={styles.jobCoverage}>
-                {format(m.coverageScanned, { n: job.coverage.scanned_books.length })} ·{" "}
-                {format(m.coverageRead, { n: job.coverage.read_total })} ·{" "}
-                {format(m.coverageReviewed, { n: job.coverage.reviewed_total })}
+                {[
+                  !!job.coverage.scanned_books.length && format(m.coverageScanned, { n: job.coverage.scanned_books.length }),
+                  !!job.coverage.read_total && format(m.coverageRead, { n: job.coverage.read_total }),
+                  format(m.coverageReviewed, { n: [job.coverage.reviewed_total, job.units.reduce((n, unit) => n + unit.segment_count, 0)].join("/") }),
+                ].filter(Boolean).join(" · ")}
               </span>
             </div>
             <span className={styles.jobStripActions}>

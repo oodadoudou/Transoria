@@ -564,6 +564,7 @@ export interface AssistantJobUnit {
   target_label: string;
   check: string;
   chapter: string;
+  chapter_title?: string;
   start_id: string;
   end_id: string;
   segment_count: number;
@@ -650,6 +651,7 @@ export type AssistantEvent = { seq: number; at: string } & (
       arguments: string;
       summary: string;
       ok: boolean;
+      partial?: boolean;
       proposed: number;
       rejected: ReviewBlocked[];
     }
@@ -775,6 +777,7 @@ export interface TextProposal extends ProposalBase {
   reference_kind?: "candidate";
   core_conflict?: string;
   conflict_dst?: string | null;
+  alternative?: boolean;
   already_current?: boolean;
   stale?: boolean;
   kind: "text";

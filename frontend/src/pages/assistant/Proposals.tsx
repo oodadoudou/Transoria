@@ -139,15 +139,32 @@ export function Proposals({
   }, [sessionId, selected, anchor]);
   const listRef = useRef<HTMLDivElement>(null);
   const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
-  const conflicts = useMemo(() => proposals.filter((item): item is TextProposal =>
-    item.kind === "text" && item.status === "pending" && (item.conflict_dst !== undefined || !!item.core_conflict || !!item.stale)), [proposals]);
-  const visible = useMemo(() => filter === "rejected" ? rejected : proposals.filter(item => item.status === filter &&
-    !(item.kind === "text" && filter === "pending" && (item.conflict_dst !== undefined || item.core_conflict || item.stale))),
-    [filter, proposals, rejected]);
+  const counts = useMemo(() => proposalCounts(proposals, rejected), [proposals, rejected]);
+  const { choices, conflicts, visible } = useMemo(() => {
+    const choices = new Map<string, TextProposal[]>();
+    const conflicts: TextProposal[] = [];
+    const visible: AssistantProposal[] = [];
+    if (filter === "rejected") return { choices, conflicts, visible: rejected };
+    for (const item of proposals) {
+      if (item.status !== filter) continue;
+      if (item.kind !== "text" || filter !== "pending") {
+        visible.push(item);
+      } else if (item.alternative) {
+        const group = choices.get(item.segment_id) ?? [];
+        group.push(item);
+        choices.set(item.segment_id, group);
+      } else if (item.conflict_dst !== undefined || item.core_conflict || item.stale) {
+        conflicts.push(item);
+      } else {
+        visible.push(item);
+      }
+    }
+    return { choices, conflicts, visible };
+  }, [filter, proposals, rejected]);
   const briefNotice = notice && !notice.includes("\n") && notice.length <= 64;
   const positionKey = tab === "uncertainties" ? tab : filter;
   const restored = useRef("");
-  const count = tab === "uncertainties" ? uncertainties.length : visible.length + (filter === "pending" ? conflicts.length : 0);
+  const count = tab === "uncertainties" ? uncertainties.length : counts[filter];
   useLayoutEffect(() => {
     if (!count || !listRef.current || restored.current === positionKey) return;
     const node = listRef.current;
@@ -190,7 +207,6 @@ export function Proposals({
     [visible, issues, m.table, m.epubOps],
   );
   const status = useMemo(() => new Map(proposals.map((item) => [item.id, item.status])), [proposals]);
-  const counts = proposalCounts(proposals, rejected);
   const pendingCount = counts.pending;
   const complete = filter === "pending" && !pendingCount && counts.accepted + counts.rejected > 0;
 
@@ -394,7 +410,13 @@ export function Proposals({
                   {openUncertainties > 0 && <Button size="sm" variant="ghost" onClick={() => changeView("uncertainties")}>{m.uncertainties} ({openUncertainties})</Button>}
                 </div>
               </div>
-            ) : sections.length === 0 && !(filter === "pending" && conflicts.length) ? <p className={styles.empty}>{m.noProposals}</p> : null}
+            ) : count === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
+            {filter === "pending" && [...choices].map(([key, group]) => (
+              <section key={key} className={styles.group}>
+                <strong className={styles.groupTitle}>{m.competingEdits} ({group.length})</strong>
+                {group.map(card)}
+              </section>
+            ))}
             {filter === "pending" && conflicts.length > 0 && <section className={styles.group}>
               <strong className={styles.groupTitle}>{m.conflictingEdits} ({conflicts.length})</strong>
               {conflicts.map(card)}

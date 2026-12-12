@@ -123,6 +123,9 @@ class Session:
     # Proposals and changes are written by the agent thread and by the user's actions.
     store_lock: threading.Lock = field(default_factory=threading.Lock)
 
+    # Published text changes since the active worker loaded its workspace, under store_lock.
+    text_updates: list[tuple[str, str, str, dict[str, str]]] = field(default_factory=list)
+
     # The event log is the durable source. Keep a small immutable snapshot for tool boundaries.
     steering: tuple[tuple[int, str], ...] = ()
     steering_seen: int = 0

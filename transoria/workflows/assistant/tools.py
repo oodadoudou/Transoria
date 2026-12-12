@@ -93,6 +93,7 @@ class ToolOutcome:
     scanned_books: tuple[str, ...] = ()
     sample_ids: tuple[str, ...] = ()
     fragment: tuple[str, int, int, int] | None = None
+    partial: bool = False
 
 
 def _object(properties: Mapping[str, object], required: Sequence[str] = ()) -> dict[str, object]:
@@ -214,7 +215,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         name="review_job",
-        description="Start a resumable background review after this reply, with progress saved per range. "
+        description="Hand off immediately to a resumable review. Call alone. It replaces the chat loop. "
                     "Give ranges (omit for every target book), issues to keep only some kinds of findings, "
                     "and focus with the user's request, scope and exclusions in their words.",
         parameters=_object(
@@ -615,6 +616,14 @@ def _read(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
     if isinstance(raw_ids, list) and raw_ids:
         requested = dict.fromkeys(str(item) for item in raw_ids)
         picked = sorted(workspace.position[sid] for sid in requested if sid in workspace.position)
+        if "before" in arguments or "after" in arguments:
+            before = _int(arguments, "before", 0, low=0, high=MAX_READ_AROUND)
+            after = _int(arguments, "after", 0, low=0, high=MAX_READ_AROUND)
+            picked = sorted({
+                pos for center in picked
+                for pos in range(max(0, center - before), min(len(workspace.segments), center + after + 1))
+                if _chapter_of(workspace.segments[pos].segment_id) == _chapter_of(workspace.segments[center].segment_id)
+            })
         missing = [sid for sid in requested if sid not in workspace.position]
         if not picked:
             raise ValueError(f"No requested IDs found ({len(missing)}). " + _unknown_id(workspace, missing[0]))

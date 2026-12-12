@@ -11,7 +11,7 @@ test("group only exact, grounded, independent replacements", () => {
   assert.equal(nameReplacement(item), "徐军 → 徐俊");
   assert.equal(nameReplacement({ ...item, src: "", term: "徐军" }), "徐军 → 徐俊");
   for (const patch of [
-    { issue: "gender" }, { conflict_dst: null }, { stale: true }, { core_conflict: "徐珺" }, { reference_kind: "candidate" },
+    { issue: "gender" }, { conflict_dst: null }, { stale: true }, { alternative: true }, { core_conflict: "徐珺" }, { reference_kind: "candidate" },
     { src: "다른 이름" }, { suggested_dst: "徐俊哭了。" }, { original_dst: "小徐军笑了。" },
     { suggested_dst: "徐俊先生笑了。" }, { original_dst: "徐军徐军笑了。", suggested_dst: "徐俊徐军笑了。" },
   ]) assert.equal(nameReplacement({ ...item, ...patch }), null);

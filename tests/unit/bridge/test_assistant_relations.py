@@ -10,6 +10,7 @@ from tests.helpers.transport import QueuedTransport
 from tests.unit.bridge.test_bridge_handlers_assistant import _env, _text_reply, _tool_reply
 from transoria.domain import Language
 from transoria.llm.client import ChatResponse
+from transoria.llm.config import ModelConfig, ProviderFormat
 from transoria.llm.usage import TokenUsage
 from transoria.workflows.translation.review import ReviewItem
 from transoria.workflows.translation.review_batch import review_positions
@@ -104,9 +105,15 @@ def test_independent_edits_survive_bulk_accept_and_undo(tmp_path):
     resolve("reject", pending)
     propose([edits[0], {**edits[0], "new": "小州"}, {**edits[0], "new": "小洲"}])
     alternatives = env.proposals(sid)
-    assert len(alternatives) == 2
+    assert len(alternatives) == 2 and all(item["alternative"] for item in alternatives)
     assert len(resolve("accept", alternatives)["skipped"]) == 2
     assert target.read_text() == "小舟向她挥手。\n"
+    first, other = env.proposals(sid)
+    picked = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [first["id"]],
+                                  "dst": first["suggested_dst"], "expected_dst": first["original_dst"]})
+    assert not picked["skipped"]
+    remaining = next(item for item in picked["proposals"] if item["id"] == other["id"])
+    assert remaining["conflict_dst"] == first["suggested_dst"] and not remaining.get("alternative")
 
 
 @pytest.mark.parametrize("reverse", [True, False])
@@ -133,7 +140,9 @@ def test_grouped_name_reply_validates_each_occurrence_and_keeps_separate_fixes()
     client.chat.return_value = ChatResponse(json.dumps(reply), TokenUsage(100, 25, 30))
     usage = []
     result = asyncio.run(review_positions(
-        client=client, model=None, system_prompt="", book=book, positions=[0, 1, 2],
+        client=client, model=ModelConfig(id="review", display_name="Review", provider_format=ProviderFormat.OPENAI,
+                                         base_url="", model_id="test", max_output_tokens=1234),
+        system_prompt="", book=book, positions=[0, 1, 2],
         glossary=None, source_language=Language.KOREAN, target_language=Language.CHINESE_SIMPLIFIED,
         strict_reply=True, on_usage=usage.append,
     ))
@@ -142,6 +151,7 @@ def test_grouped_name_reply_validates_each_occurrence_and_keeps_separate_fixes()
     assert [s.suggested_dst for s in result.suggestions] == ["徐俊向她挥手。", "徐俊回来了。", "徐军向他挥手。"]
     assert usage == [TokenUsage(100, 25, 30)]
     assert client.chat.await_count == 1
+    assert client.chat.await_args.args[0].max_output_tokens == 1234
 
 
 def test_original_title_pairing_and_direct_citation(tmp_path):

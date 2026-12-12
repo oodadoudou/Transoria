@@ -756,6 +756,8 @@ def test_failed_batch_keeps_sibling_coverage_and_retries_only_missing_segments(t
     state = env.wait(sid)
     assert state["job"]["status"] == "partial"
     assert state["job"]["coverage"]["reviewed_total"] == 1
+    [step] = [e for e in state["events"] if e.get("tool") == "batch_review" and e["kind"] == "tool"]
+    assert step["partial"] and not step["ok"] and step["summary"] == "1/2"
     [gap] = next(e for e in state["events"] if e["kind"] == "job_summary")["failed_ranges"]
     missing = [{"start_id": ids[1], "end_id": ids[1], "count": 1}]
     assert gap["remaining_count"] == 1 and gap["uncovered_ranges"] == missing
@@ -845,6 +847,7 @@ def test_job_ranges_come_from_the_model_and_chapters_lists_printed_headings():
     assert outline[2:4] == ["  2. 第二章 | 1/1:2..1/1:3 (2)", "  3. 第三章 | 1/2:4..1/2:5 (2)"]
     job = build_job(workspace, goal="审核前两章", ranges=[{"start_id": "1/0:0", "end_id": "1/1:3"}], issues=["address"])
     assert [(u.start_id, u.end_id) for u in job.units] == [("1/0:0", "1/0:1"), ("1/1:2", "1/1:3")]
+    assert [u.chapter_title for u in job.units] == ["第一章", "第二章"]
     assert job.issues == ["address"] and type(job).from_dict(job.to_dict()).ranges == job.ranges
 
 
@@ -882,6 +885,7 @@ def test_model_starts_scoped_job_and_only_requested_issue_kinds_are_kept(tmp_pat
     state = env.wait(sid)
     job = state["job"]
     assert job["status"] == "completed" and job["issues"] == ["address"]
+    assert transport.steps == 1  # delegation is the final chat request
     assert job["coverage"]["reviewed_total"] == 40
     assert {p["issue"] for p in env.proposals(sid)} == {"address"} and len(env.proposals(sid)) == 2
     assert all("只保留的问题类别：address" in brief for brief in transport.briefs)
@@ -996,7 +1000,7 @@ def test_context_only_batch_checks_neighbour_and_returns_grounded_question(tmp_p
     if not valid_quote:
         assert questions == [] and env.proposals(session_id) == []
         steps = env.call("poll", {"session_id": session_id})["events"]
-        assert any(e.get("tool") == "batch_review" and e["ok"] for e in steps)
+        assert any(e.get("tool") == "batch_review" and not e["ok"] and e["summary"] == "0/1" for e in steps)
         assert "malformed findings dropped: 1" in str(transport.captured[2]["payload"]["messages"])
         return
     [item] = questions
@@ -1064,7 +1068,7 @@ def test_content_filter_is_narrowed_to_the_blocked_paragraph(tmp_path):
     assert transport.sizes == [5, 2, 3, 1, 2, 1, 1]
     steps = env.call("poll", {"session_id": sid})["events"]
     [tool] = [e for e in steps if e.get("tool") == "batch_review"]
-    assert tool["ok"] and tool["summary"] == "0/4"
+    assert not tool["ok"] and tool["partial"] and tool["summary"] == "4/5"
 
 
 def test_name_consistency_compares_the_same_source_name_only():
@@ -1094,3 +1098,16 @@ def test_job_round_does_not_reread_reviewed_paragraphs_but_can_search(tmp_path):
     tools = {e["tool"]: e["summary"] for e in state["events"] if e["kind"] == "tool"}
     assert tools["overview"] == "in checkpoint" and tools["read"] == "already reviewed"
     assert tools["search"] != "already reviewed"
+
+
+def test_disjoint_job_ranges_and_read_neighbors_stay_in_scope():
+    from transoria.workflows.assistant.job import build_job
+
+    book = BookInfo("1", "target", "txt", None, None)
+    workspace = Workspace.build([(book, [{"segment_id": f"{i // 4}:{i}", "dst": str(i)} for i in range(6)])])
+    job = build_job(workspace, goal="只查指定两段", ranges=[
+        {"start_id": sid, "end_id": sid} for sid in ("1/0:0", "1/0:3")
+    ])
+    assert [(u.start_id, u.end_id) for u in job.units] == [("1/0:0", "1/0:0"), ("1/0:3", "1/0:3")]
+    out = run_tool(workspace, ToolCall("r", "read", {"segment_ids": ["1/0:2", "1/0:3"], "before": 1, "after": 1}))
+    assert out.read_ids == ("1/0:1", "1/0:2", "1/0:3")

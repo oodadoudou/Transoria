@@ -3,7 +3,6 @@ import type { AssistantEvent, AssistantJobSnapshot, AssistantPoll, PlanStep } fr
 import { CheckIcon, ChevronDownIcon } from "@/components/Icon";
 import { reviewFailureReason } from "@/components/failureType";
 import { format, useMessages } from "@/locales";
-import { localId } from "./ProposalCard";
 import styles from "./AssistantPage.module.css";
 
 type Step = { text: string; error?: string; status: PlanStep["status"] | "failed" | "uncertain" };
@@ -19,12 +18,12 @@ export function ProgressPlan(props: Props) {
   const steps: Step[] = [];
   let activity = "";
   if ("job" in props) {
-    for (const unit of props.job.units) {
-      const start = localId(unit.start_id);
-      const end = localId(unit.end_id);
-      const range = start && start !== end ? `${start}–${end}` : start;
+    const multiBook = new Set(props.job.units.map(unit => unit.book_id)).size > 1;
+    for (const [index, unit] of props.job.units.entries()) {
+      const part = unit.chapter_title && unit.chapter.split("#")[1];
+      const title = unit.chapter_title || format(m.jobSection, { n: index + 1 });
       steps.push({
-        text: [unit.check, range, unit.work || unit.target_label].filter(Boolean).join(" · "),
+        text: [multiBook && (unit.work || unit.target_label), title, part].filter(Boolean).join(" · "),
         error: unit.status === "failed" ? reviewFailureReason(unit.error, m) || status.failed : undefined,
         status: unit.status === "running" ? "doing" : unit.status,
       });

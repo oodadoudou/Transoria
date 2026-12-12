@@ -7,6 +7,7 @@ import threading
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,9 +19,11 @@ from transoria.bridge.handlers.assistant_apply import (
     Applier,
     ApplyResult,
     TaskAccess,
+    alternatives,
     language,
     load_workspace,
     operation_detail,
+    reconcile_pending,
 )
 from transoria.bridge.handlers.assistant_store import Session, SessionStore, now, visible_uncertainties
 from transoria.llm.client import LlmRequestError
@@ -52,6 +55,7 @@ from transoria.workflows.assistant.session import (
     TurnContext,
     TurnUsage,
     compact_messages,
+    review_key,
     run_turn,
     summary_history,
     summarize_partial_turn,
@@ -314,9 +318,23 @@ def build_assistant_handlers(
             )
         return windows[key]
 
-    def save(session: Session, workspace: Workspace, proposals: Sequence[Proposal]) -> list[Proposal]:
+    def sync_edits(session: Session, workspace: Workspace, *, consume: bool = True) -> None:
+        # Only the worker touches its index. Writers enqueue successful publications.
+        for update in session.text_updates:
+            workspace.apply_revision(*update)
+        if consume:
+            session.text_updates.clear()
+
+    def refresh(session: Session, workspace: Workspace) -> None:
+        with session.store_lock:
+            sync_edits(session, workspace)
+
+    def save(
+        session: Session, workspace: Workspace, proposals: Sequence[Proposal], *, worker: bool = True,
+    ) -> list[Proposal]:
         conflicts: list[UncertaintyProposal] = []
         with session.store_lock:
+            sync_edits(session, workspace, consume=worker)
             items, rejected = store.read_proposals(session)
             known = name_renames(items)
             skipped: list[Proposal] = []
@@ -326,8 +344,11 @@ def build_assistant_handlers(
                     skipped.append(proposal)
                     continue
                 if entry["kind"] == "text":
-                    duplicate = next((old for old in items if old.get("status") == "pending" and _same_change(entry, old)), None)
-                    if duplicate:
+                    segment = workspace.get(entry["segment_id"])
+                    if (not segment or segment.dst != entry["original_dst"]
+                            or any(_same_change(entry, old) for old in items if old.get("status") in {"accepted", "pending"})):
+                        # A response can arrive after the translator applied an edit.
+                        skipped.append(proposal)
                         continue
                 book = workspace.books.get(str(entry.get("source")))
                 scoped = known
@@ -363,14 +384,20 @@ def build_assistant_handlers(
     ) -> int:
         added = 0
         with session.store_lock:
+            sync_edits(session, workspace, consume=False)
             items, decisions = store.read_uncertainties(session)
             existing_keys = {(str(item.get("segment_id", "")), str(item.get("question", ""))) for item in items}
             for item in uncertainties:
                 key = (item.segment_id, item.question)
                 if key in existing_keys:
                     continue
-                existing_keys.add(key)
                 segment = workspace.get(item.segment_id)
+                if item.context_quote:
+                    neighbor = workspace.get(item.context_segment_id)
+                    if (not segment or (item.evidence not in segment.dst and item.evidence not in segment.src)
+                            or not neighbor or item.context_quote not in neighbor.dst):
+                        continue
+                existing_keys.add(key)
                 book = item.segment_id.split("/", 1)[0]
                 info = workspace.books.get(book)
                 items.append(
@@ -417,11 +444,25 @@ def build_assistant_handlers(
             local_positions[position] = len(book_items)
             candidates = tuple((key, ref.dst[:500]) for key in segment.source_candidates if (ref := workspace.get(key)))
             book_items.append(ReviewItem(segment.segment_id, segment.src, segment.dst, candidates))
+        indexed = workspace.segments
+        snapshots = {book: tuple(rows) for book, rows in by_book.items()}
         prompts: dict[tuple[object, object], str] = {}
 
         async def review_group(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0
         ) -> ReviewBatchOutcome:
+            nonlocal indexed
+            if indexed is not workspace.segments:
+                changed = set()
+                for pos, segment in enumerate(workspace.segments):
+                    if indexed[pos] is not segment:
+                        rows = by_book[segment.book]
+                        idx = local_positions[pos]
+                        rows[idx] = replace(rows[idx], dst=segment.dst)
+                        changed.add(segment.book)
+                for book in changed:
+                    snapshots[book] = tuple(by_book[book])
+                indexed = workspace.segments
             first = workspace.segments[positions[0]]
             source_language, target_language = workspace.languages(first)
             source_language, target_language = source_language or fallback[0], target_language or fallback[1]
@@ -441,7 +482,7 @@ def build_assistant_handlers(
                 context_size=context,
                 strict_reply=True,
                 on_usage=on_usage,
-                book=by_book[first.book],
+                book=snapshots[first.book],
                 positions=[local_positions[position] for position in positions],
                 glossary=workspace.glossary_for(first.book),
                 source_language=source_language,
@@ -597,6 +638,7 @@ def build_assistant_handlers(
         emit(session, "doing", {"what": "loading"})
         with session.store_lock:
             workspace, errors = load_workspace(service, sources, tasks)
+            session.text_updates.clear()
             store.reconcile_text_revisions(session, job, workspace)
             _unc, decisions = store.read_uncertainties(session)
         if errors:
@@ -637,6 +679,7 @@ def build_assistant_handlers(
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
                         reviewer=reviewer(workspace, model, client),
+                        refresh=lambda: refresh(session, workspace),
                         known_renames=lambda book_id: known_renames(session, workspace, book_id),
                         steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                         instructions=settings.assistant.instructions,
@@ -711,7 +754,8 @@ def build_assistant_handlers(
                 with session.lock:
                     last_outcome = next((e["kind"] for e in reversed(session.events[:turn_start])
                                          if e["kind"] in {"job_checkpoint", "user", "turn_report", "assistant"}), "")
-                if (text.strip() == saved.goal.strip() or request in {"继续全书校对", "继续整书任务", "断点续查",
+                repeated = text.strip() in {saved.goal.strip(), saved.delegated_request.strip()}
+                if (repeated or request in {"继续全书校对", "继续整书任务", "断点续查",
                         "从断点继续", "resume whole-book review"} or
                         (last_outcome == "job_checkpoint" and request in {"继续", "续查", "resume", "continue"})):
                     with session.lock:
@@ -719,64 +763,79 @@ def build_assistant_handlers(
                     _run_job_worker(session, saved, backoff_base=backoff_base)
                     return
         emit(session, "doing", {"what": "loading"})
-        workspace, errors = load_workspace(service, sources, tasks)
+        with session.store_lock:
+            workspace, errors = load_workspace(service, sources, tasks)
+            session.text_updates.clear()
         if errors:
             emit(session, "warning", {"messages": errors})
 
-        def begin_job(goal: str, ranges: Sequence[Mapping[str, str]] = (), issues: Sequence[str] = ()) -> None:
+        def prepare_job(
+            goal: str, *, ranges: Sequence[Mapping[str, str]] = (), issues: Sequence[str] = (),
+            reviewed: set[str] | None = None, spent: int = 0, delegated_request: str = "",
+        ) -> JobState:
             with session.lock:
                 updated_sources, ambiguous = suggest_workspace_roles(session.sources)
                 session.sources = updated_sources
-            store.persist(session)
+            job = build_job(workspace, sources=updated_sources, goal=goal, max_steps_per_round=max_steps_per_round,
+                            budget_tokens=budget_tokens, ranges=ranges, issues=issues)
+            job.delegated_request = delegated_request
+            job.tokens_used = spent
+            if reviewed:
+                for unit in job.units:
+                    if not unit.start_id:
+                        continue
+                    lo, hi = workspace.position[unit.start_id], workspace.position[unit.end_id]
+                    covered = [s.segment_id for s in workspace.segments[lo:hi + 1] if s.segment_id in reviewed]
+                    job.coverage.record("review", covered, unit.check)
+                    if len(covered) == unit.segment_count:
+                        unit.status = "done"
             if ambiguous:
-                pending_job = build_job(
-                    workspace, sources=updated_sources,
-                    goal=goal,
-                    max_steps_per_round=max_steps_per_round,
-                    budget_tokens=budget_tokens,
-                    ranges=ranges, issues=issues,
-                )
-                pending_job.status = "pending_confirm"
-                pending_job.pause_reason = "ambiguous_targets"
-                pending_job.recovery_hint = "同一作品存在多个候选修改目标，请先确认要修改哪一份文件。"
-                with session.store_lock:
-                    with session.lock:
-                        session.bind_job(pending_job.id)
-                    store.write_job(session, pending_job)
-                emit(session, "job_confirm", {"job_id": pending_job.id, "ambiguous_works": ambiguous})
-                return
-            job = build_job(
-                workspace, sources=updated_sources,
-                goal=goal,
-                max_steps_per_round=max_steps_per_round,
-                budget_tokens=budget_tokens,
-                ranges=ranges, issues=issues,
-            )
+                job.status = "pending_confirm"
+                job.pause_reason = "ambiguous_targets"
+                job.recovery_hint = "同一作品存在多个候选修改目标，请先确认要修改哪一份文件。"
             with session.store_lock:
+                store.write_job(session, job)
                 with session.lock:
                     session.bind_job(job.id)
-                store.write_job(session, job)
-            _run_job_worker(session, job, backoff_base=backoff_base)
+            store.persist(session)
+            if ambiguous:
+                emit(session, "job_confirm", {"job_id": job.id, "ambiguous_works": ambiguous})
+            return job
 
         if explicit_mode == "job" and (workspace.books or any(src.get("kind") in {"epub", "txt", "task"} for src in sources)):
-            begin_job(text)
+            job = prepare_job(text)
+            if job.status == "running":
+                _run_job_worker(session, job, backoff_base=backoff_base)
             return
 
         notes = feedback(session)
         user_text = "\n\n".join(part for part in (notes, f"[无法读取的来源]\n" + "\n".join(errors) if errors else "", text) if part)
         client = service.llm_client_factory()
-        requested: dict[str, object] = {}
+        brief = text
+        if text.strip().rstrip("。.!！").casefold() in _CONTINUE_REQUESTS:
+            with session.lock:
+                brief = next((e["text"] for e in reversed(session.events[:turn_start]) if e["kind"] == "user"
+                              and e["text"].strip().rstrip("。.!！").casefold() not in _CONTINUE_REQUESTS), text)
+        requested: JobState | None = None
+        receipts = {}
 
         def request_job(arguments: Mapping[str, object]) -> str:
+            nonlocal requested
             ranges = list(arguments.get("ranges") or [])
             for item in ranges:
                 segment = workspace.get(item["start_id"])
                 info = workspace.books.get(segment.book) if segment else None
                 if info is None or info.role != "target":
                     raise ValueError(f"{item['start_id']} is not in a book being revised")
-            requested.update(ranges=ranges, issues=list(arguments.get("issues") or []),
-                             focus=str(arguments.get("focus") or "").strip())
-            return "Scheduled. It starts after your reply: state its scope in one sentence and stop."
+            focus = str(arguments.get("focus") or "").strip()
+            issues = list(arguments.get("issues") or [])
+            key = review_key(issues, focus, brief, session.steering)
+            with session.lock:
+                spent = session.usage.input_tokens - before.input_tokens + session.usage.output_tokens - before.output_tokens
+            goal = brief if not focus or focus in brief else f"{brief}\n{focus}"
+            requested = prepare_job(goal, ranges=ranges, issues=issues, reviewed=receipts.get(key),
+                                    spent=spent, delegated_request=brief)
+            return f"Saved background review {requested.id} ({requested.status})."
 
         async def main() -> None:
             counts = {"calls": 0, "proposed": 0, "doubts": 0}
@@ -796,17 +855,11 @@ def build_assistant_handlers(
                 counts["doubts"] += added
                 return added
 
-            brief = text
-            if text.strip().rstrip("。.!！").casefold() in _CONTINUE_REQUESTS:
-                with session.lock:
-                    brief = next((e["text"] for e in reversed(session.events[:turn_start]) if e["kind"] == "user"
-                                  and e["text"].strip().rstrip("。.!！").casefold() not in _CONTINUE_REQUESTS), text)
-            requested["goal"] = brief
             context = TurnContext(
                 client=client, model=model, workspace=workspace, emit=turn_event, save=save_changes,
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
                 reviewer=reviewer(workspace, model, client),
-                review_brief=brief,
+                review_brief=brief, receipts=receipts, refresh=lambda: refresh(session, workspace),
                 start_job=request_job, known_renames=lambda book_id: known_renames(session, workspace, book_id),
                 steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                 instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
@@ -861,9 +914,8 @@ def build_assistant_handlers(
             }
             if any(spent.values()):
                 emit(session, "tokens", spent)
-        if "ranges" in requested and not session.stop.is_set():
-            goal, focus = str(requested["goal"]), str(requested["focus"])
-            begin_job(goal if not focus or focus in goal else f"{goal}\n{focus}", requested["ranges"], requested["issues"])
+        if requested is not None and requested.status == "running":
+            _run_job_worker(session, requested, backoff_base=backoff_base)
 
     def send(payload: Mapping[str, object]) -> dict[str, object]:
         text = expect_string(payload, "message").strip()
@@ -1184,6 +1236,9 @@ def build_assistant_handlers(
                     ledger = store.read_changes(session)
                     ledger.extend(result.changes)
                     store.write_changes(session, ledger)
+                    proposals, rejected = store.read_proposals(session)
+                    reconcile_pending(proposals, result.changes)
+                    store.write_proposals(session, proposals, rejected)
             else:
                 term_src = str(payload.get("term_src") or "").strip()
                 term_dst = str(payload.get("term_dst") or "").strip()
@@ -1318,6 +1373,9 @@ def build_assistant_handlers(
                 ranges=job.ranges,
                 issues=job.issues,
             )
+            rebuilt.delegated_request = job.delegated_request
+            rebuilt.tokens_used = job.tokens_used
+            rebuilt.metrics = dict(job.metrics)
             with session.store_lock:
                 with session.lock:
                     for event in session.events:
@@ -1375,7 +1433,7 @@ def build_assistant_handlers(
         session = session_of(payload)
         with session.store_lock:
             items, rejected = store.read_proposals(session)
-        return {"proposals": items, "rejected": rejected}
+        return {"proposals": alternatives(items), "rejected": rejected}
 
     def changes(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -1451,6 +1509,7 @@ def build_assistant_handlers(
                             item["change"] = change_of[proposal["id"]]
                     elif "conflict_dst" in proposal:
                         item["conflict_dst"] = proposal["conflict_dst"]
+                reconcile_pending(items, result.changes)
                 ledger.extend(result.changes)
             else:
                 targets: dict[str, set[str]] = {}
@@ -1469,7 +1528,7 @@ def build_assistant_handlers(
             store.write_changes(session, ledger)
         store.persist(session)
         return {
-            "proposals": items,
+            "proposals": alternatives(items),
             "rejected": rejected,
             "skipped": result.skipped,
             "warnings": result.warnings,
@@ -1522,7 +1581,7 @@ def build_assistant_handlers(
         store.persist(session)
         return {
             "changes": ledger,
-            "proposals": items,
+            "proposals": alternatives(items),
             "rejected": rejected,
             "skipped": result.skipped,
             "warnings": result.warnings,
@@ -1604,7 +1663,7 @@ def build_assistant_handlers(
         workspace, warnings = load_workspace(service, sources, tasks)
         call = ToolCall(id=uuid.uuid4().hex[:12], name=name, arguments=dict(arguments))
         outcome = run_tool(workspace, call)
-        skipped = save(session, workspace, outcome.proposals) if outcome.proposals else []
+        skipped = save(session, workspace, outcome.proposals, worker=False) if outcome.proposals else []
         proposed = len(outcome.proposals) - len(skipped)
         doubts = save_uncertainties(session, workspace, outcome.uncertainties) if outcome.uncertainties else 0
         data = {"call_id": call.id, "tool": name, "ok": outcome.ok, "summary": outcome.summary,

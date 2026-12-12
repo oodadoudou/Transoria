@@ -1172,6 +1172,9 @@ export interface Messages {
     reviewAllApplied: string;
     reviewHandled: string;
     reviewHub: string;
+    competingEdits: string;
+    partialSteps: string;
+    jobSection: string;
     conflictingEdits: string;
     originalSuggestion: string;
     changedPassage: string;
