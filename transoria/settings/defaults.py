@@ -145,7 +145,7 @@ class AssistantSettings:
     # Saved prompt templates ``{text}``; empty instructions mean the built-in default.
     quick_prompts: tuple[dict[str, object], ...] = ()
     instructions: str = ""
-    default_identity: str = ""
+    default_identity: str | None = None
 
 
 @dataclass(frozen=True)
@@ -349,6 +349,9 @@ def _coerce(
     ``str``. Optional string fields accept ``None``. Anything else passes
     through untouched and the dataclass replace will surface mismatches.
     """
+
+    if isinstance(current, AssistantSettings) and key == "default_identity" and not isinstance(value, str):
+        raise ValueError("Field 'default_identity' expects a string")
 
     # Special-case: list-of-mapping fields on TranslationSettings
     # (glossary, preserve, pre/post replacements). Validate the

@@ -232,7 +232,7 @@ export interface QuickPrompt {
 
 export interface AssistantSettings {
   quick_prompts: QuickPrompt[];
-  default_identity: string;
+  default_identity: string | null;
   instructions: string;
 }
 

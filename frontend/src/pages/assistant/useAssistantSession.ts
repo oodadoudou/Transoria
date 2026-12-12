@@ -49,7 +49,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   const [context, setContext] = useState({ tokens: 0, window: 0 });
   const [sources, setSources] = useState<AssistantSource[]>([]);
   const [backup, setBackup] = useState<boolean | null>(null);
-  const [identity, setIdentity] = useState<string | null>(null);
   const [job, setJob] = useState<AssistantJobSnapshot | null>(null);
   const [ambiguousWorks, setAmbiguousWorks] = useState<AmbiguousWork[]>([]);
   const [termDecisions, setTermDecisions] = useState<AssistantTermDecision[]>([]);
@@ -118,7 +117,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     setContext({ tokens: poll.context_tokens, window: poll.context_window });
     setSources(poll.sources);
     setBackup(poll.backup);
-    setIdentity(poll.identity);
     setJob(poll.job ?? null);
     setAmbiguousWorks(poll.ambiguous_works ?? []);
     setTermDecisions(poll.term_decisions ?? []);
@@ -139,7 +137,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     cursorRef.current = 0;
     doneRef.current = 0;
     setSources([]);
-    setIdentity(null);
     setEvents([]);
     setRunning(false);
     setActivity(null);
@@ -293,15 +290,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     [sessionId, job?.id, run, catchUp],
   );
 
-  const changeIdentity = useCallback(
-    async (next: string) => {
-      const result = await run(() => assistantBridge.setIdentity(sessionId, next));
-      if (result && sessionId) setIdentity(result.identity);
-      return result;
-    },
-    [sessionId, run],
-  );
-
   const compact = useCallback(async () => {
     if (!sessionId) return;
     if (await run(() => assistantBridge.compact(sessionId))) {
@@ -356,8 +344,6 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     changeSources,
     relocateSource,
     runJobAction,
-    identity,
-    changeIdentity,
     catchUp,
   };
 }

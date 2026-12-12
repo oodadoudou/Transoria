@@ -626,6 +626,7 @@ def test_accept_during_partial_chapter_resumes_remaining_passage(tmp_path: Path)
     assert "유경 → 有京" in str(transport.captured[:2])
     sources = env.wait(session_id)["sources"]
     sources[0]["core_relations"][0]["translation"] = "宥京"
+    env.call("set_identity", {"identity": "核实代词指向"})
     env.call("set_sources", {"session_id": session_id, "sources": sources})
     env.call("job_action", {"session_id": session_id, "action": "resume", "budget_tokens": 0})
     after = env.wait(session_id)["job"]
@@ -633,6 +634,7 @@ def test_accept_during_partial_chapter_resumes_remaining_passage(tmp_path: Path)
     assert after["units"][0]["id"] == before["units"][0]["id"]
     assert len(transport.captured) == 4
     assert "李治雄走进会议室" not in str(transport.captured[2:])
+    assert "核实代词指向" in transport.captured[2]["payload"]["messages"][0]["content"]
     assert "유경 → 宥京" in str(transport.captured[2:])
     assert "유경 → 有京" not in str(transport.captured[2:])
 
@@ -692,7 +694,8 @@ def test_batch_requires_valid_receipt_and_inherits_focus(tmp_path, reply, review
     call = _tool_reply(("batch_review", {"segment_ids": ["1/0:0"], "focus": "保留旧称呼"}))
     transport = QueuedTransport(responses=[call, _text_reply(reply), _text_reply("结束")] * 5)
     env = _env(tmp_path, transport)
-    sid = env.send_with("校对全书，仅查敬语", mode="job", sources=records, identity="小说责编")
+    env.call("set_identity", {"identity": "小说责编"})
+    sid = env.send_with("校对全书，仅查敬语", mode="job", sources=records)
     job = env.wait(sid)["job"]
     assert job["coverage"]["reviewed_total"] == reviewed
     assert job["status"] == ("completed" if reviewed else "partial")

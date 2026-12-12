@@ -909,8 +909,8 @@ export const assistantBridge = {
   setBackup(sessionId: string, backup: boolean): Promise<{ backup: boolean }> {
     return call("assistant.set_backup", { session_id: sessionId, backup });
   },
-  setIdentity(sessionId: string | null, identity: string): Promise<{ identity: string }> {
-    return call("assistant.set_identity", { ...(sessionId ? { session_id: sessionId } : {}), identity, save_as_default: true });
+  setIdentity(identity: string): Promise<{ identity: string }> {
+    return call("assistant.set_identity", { identity });
   },
   proposals(sessionId: string): Promise<{ proposals: AssistantProposal[]; rejected: AssistantProposal[] }> {
     return call("assistant.proposals", { session_id: sessionId });
@@ -964,7 +964,7 @@ export const assistantBridge = {
   context(sessionId: string): Promise<AssistantContext> {
     return call("assistant.context", { session_id: sessionId });
   },
-  defaults(): Promise<{ instructions: string; identity: string }> {
+  defaults(): Promise<{ instructions: string; identity: string; identity_scope: "global" }> {
     return call("assistant.defaults", {});
   },
 };

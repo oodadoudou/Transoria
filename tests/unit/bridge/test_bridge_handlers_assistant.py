@@ -366,67 +366,56 @@ def test_saved_instructions_replace_the_default(tmp_path: Path) -> None:
     assert "只改确实有错的地方" in env.call("defaults")["instructions"]
 
 
-def test_identity_is_kept_per_session_and_reaches_the_system_prompt(tmp_path: Path) -> None:
-    transport = QueuedTransport(responses=[_text_reply("好。"), _text_reply("好。"), _text_reply("好。")])
+def test_global_identity_saves_without_any_session_and_survives_reload(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("好。")])
     env = _env(tmp_path, transport)
-
-    first = env.send_with("看看", identity="主角是女性")
-    other = env.send("另一个")
-    assert "身份：\n主角是女性" in transport.captured[0]["payload"]["messages"][0]["content"]
-    assert "身份：" not in transport.captured[1]["payload"]["messages"][0]["content"]
-
-    env.call("set_identity", {"session_id": first, "identity": "  韩中译者  "})
-    env.send("继续", session_id=first)
-    assert "身份：\n韩中译者" in transport.captured[2]["payload"]["messages"][0]["content"]
-    assert env.call("poll", {"session_id": first})["identity"] == "韩中译者"
-    assert env.call("poll", {"session_id": other})["identity"] == ""
-    assert "身份：\n韩中译者" in env.call("context", {"session_id": first})["system_prompt"]
-    with pytest.raises(BridgeError):
-        env.call("set_identity", {"session_id": first, "identity": "x" * 4001})
-
-
-def test_saved_identity_is_inherited_once_and_can_be_cleared(tmp_path: Path) -> None:
-    transport = QueuedTransport(responses=[_text_reply("好。") for _ in range(5)])
-    env = _env(tmp_path, transport)
-    # Legacy settings and chats have no saved default.
     data = json.loads(env.settings.path.read_text(encoding="utf-8"))
     data["assistant"].pop("default_identity")
     env.settings.path.write_text(json.dumps(data), encoding="utf-8")
     assert env.call("defaults")["identity"] == ""
-    old = env.send("旧对话")
-
-    env.call("set_identity", {"identity": "  保留人物口吻  ", "save_as_default": True})
+    assert env.call("defaults")["identity_scope"] == "global"
+    assert env.call("set_identity", {"identity": "  保留人物口吻  "}) == {"identity": "保留人物口吻"}
+    assert env.call("sessions")["sessions"] == []
     assert SettingsStore(path=env.settings.path).load_all().assistant.default_identity == "保留人物口吻"
-    first = env.send("检查")
-    assert "身份：\n保留人物口吻" in transport.captured[1]["payload"]["messages"][0]["content"]
-    assert env.call("poll", {"session_id": old})["identity"] == ""
-    workspace = env.call("create_workspace", {"glossary": True})["session_id"]
-    assert env.call("poll", {"session_id": workspace})["identity"] == "保留人物口吻"
+    sid = env.send("检查")
+    assert "身份：\n保留人物口吻" in transport.captured[0]["payload"]["messages"][0]["content"]
+    assert env.call("poll", {"session_id": sid})["identity"] == "保留人物口吻"
 
-    env.call("set_identity", {"session_id": first, "identity": "核实指代", "save_as_default": True})
-    assert env.call("poll", {"session_id": first})["identity"] == "核实指代"
-    assert env.call("defaults")["identity"] == "核实指代"
-    other = env.send_with("单次不用", identity="")
-    assert env.call("poll", {"session_id": other})["identity"] == ""
-    inherited = env.send("新对话")
-    assert env.call("poll", {"session_id": inherited})["identity"] == "核实指代"
 
-    env.call("set_identity", {"session_id": first, "identity": "  ", "save_as_default": True})
+def test_global_identity_replaces_and_clears_legacy_prompts_across_all_chats(tmp_path: Path) -> None:
+    transport = QueuedTransport(responses=[_text_reply("好。") for _ in range(4)])
+    env = _env(tmp_path, transport)
+    old = env.send_with("旧对话", identity="旧书人物设定")
+    assert "旧书人物设定" in transport.captured[0]["payload"]["messages"][0]["content"]
     assert env.call("defaults")["identity"] == ""
-    assert env.call("poll", {"session_id": first})["identity"] == ""
-    assert env.call("poll", {"session_id": inherited})["identity"] == "核实指代"
-    env.send("新对话")
+    workspace = env.call("create_workspace", {"glossary": True})["session_id"]
+    env.call("set_identity", {"identity": "核实指代"})
+    env.send("继续", session_id=old)
+    new = env.send_with("新对话", identity="")
+    for request in transport.captured[1:]:
+        prompt = request["payload"]["messages"][0]["content"]
+        assert "身份：\n核实指代" in prompt and "旧书人物设定" not in prompt
+
+    # A previous frontend may still include an old or deleted chat id.
+    env.call("set_identity", {"session_id": "deleted", "identity": "保留文风", "save_as_default": True})
+    for sid in (old, workspace, new):
+        assert env.call("poll", {"session_id": sid})["identity"] == "保留文风"
+        assert "身份：\n保留文风" in env.call("context", {"session_id": sid})["system_prompt"]
+
+    env.call("set_identity", {"identity": "  "})
+    assert env.call("defaults")["identity"] == ""
+    for sid in (old, workspace, new):
+        assert env.call("poll", {"session_id": sid})["identity"] == ""
+    env.send("继续", session_id=old)
     assert "身份：" not in transport.captured[-1]["payload"]["messages"][0]["content"]
 
 
-def test_invalid_or_session_only_identity_does_not_change_default(tmp_path: Path) -> None:
+def test_invalid_identity_does_not_change_the_global_prompt(tmp_path: Path) -> None:
     env = _env(tmp_path, QueuedTransport(responses=[]))
-    env.call("set_identity", {"identity": "保留文风", "save_as_default": True})
-    sid = env.call("create_workspace", {"glossary": True})["session_id"]
-    env.call("set_identity", {"session_id": sid, "identity": "本书限定"})
-    for patch in ({}, {"identity": "x" * 4001}, {"identity": "新", "session_id": "missing"}):
+    env.call("set_identity", {"identity": "保留文风"})
+    for patch in ({}, {"identity": None}, {"identity": "x" * 4001}):
         with pytest.raises(BridgeError):
-            env.call("set_identity", {"save_as_default": True, **patch})
+            env.call("set_identity", patch)
     assert env.call("defaults")["identity"] == "保留文风"
 
 

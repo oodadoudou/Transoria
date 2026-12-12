@@ -10,12 +10,13 @@ interface TextModalProps {
   initial: string;
   fallback?: string;
   saveLabel?: string;
+  saveDisabled?: boolean;
   error?: string | null;
   onSave: (text: string) => void | Promise<void>;
   onCancel: () => void;
 }
 
-export function TextModal({ title, initial, fallback = "", saveLabel, error, onSave, onCancel }: TextModalProps) {
+export function TextModal({ title, initial, fallback = "", saveLabel, saveDisabled, error, onSave, onCancel }: TextModalProps) {
   const m = useMessages().assistant;
   const [text, setText] = useState(initial || fallback);
   const [saving, setSaving] = useState(false);
@@ -48,7 +49,7 @@ export function TextModal({ title, initial, fallback = "", saveLabel, error, onS
           <Button variant="ghost" disabled={saving} onClick={onCancel}>
             {m.cancel}
           </Button>
-          <Button disabled={saving} onClick={async () => {
+          <Button disabled={saving || saveDisabled} onClick={async () => {
             setSaving(true);
             try {
               await onSave(fallback && text.trim() === fallback.trim() ? "" : text.trim());

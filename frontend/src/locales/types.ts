@@ -1210,6 +1210,7 @@ export interface Messages {
     instructions: string;
     identity: string;
     saveIdentity: string;
+    restartForPrompt: string;
     resetDefault: string;
     backupTitle: string;
     backupYes: string;

@@ -118,15 +118,17 @@ export function AssistantPage() {
 
   const session = useAssistantSession(loadProposals, loadUncertainties);
   sessionRef.current = session.sessionId;
-  const [defaultIdentity, setDefaultIdentity] = useState<string | null>(null);
-  const identity = session.sessionId ? session.identity : defaultIdentity;
+  const [identity, setIdentity] = useState<string | null>(null);
+  const [identityReady, setIdentityReady] = useState(false);
+  const [identityError, setIdentityError] = useState<string | null>(null);
 
   useEffect(() => {
     assistantBridge
       .defaults()
       .then((result) => {
         setFallback(result.instructions);
-        setDefaultIdentity((current) => current ?? result.identity);
+        setIdentity(result.identity ?? "");
+        setIdentityReady(result.identity_scope === "global");
       })
       .catch((err) => setNotice(errorText(err)));
   }, []);
@@ -140,7 +142,7 @@ export function AssistantPage() {
     setNotice(null);
     const view = session.sessionId ? readReviewView(session.sessionId) : null;
     setReviewTab(view?.tab ?? "proposals");
-    setDialog(view?.open ? "proposals" : null);
+    setDialog((current) => current === "identity" ? current : view?.open ? "proposals" : null);
     void loadProposals();
     void loadUncertainties();
   }, [session.sessionId, loadProposals, loadUncertainties]);
@@ -422,8 +424,11 @@ export function AssistantPage() {
               className={`${styles.headerButton} ${identity ? styles.headerButtonActive : ""}`.trim()}
               aria-label={m.identity}
               title={m.identity}
-              disabled={session.running || identity === null}
-              onClick={() => setDialog("identity")}
+              disabled={identity === null}
+              onClick={() => {
+                setIdentityError(null);
+                setDialog("identity");
+              }}
             >
               <EditIcon size={15} />
             </button>
@@ -629,15 +634,19 @@ export function AssistantPage() {
           title={m.identity}
           initial={identity ?? ""}
           saveLabel={m.saveIdentity}
+          saveDisabled={!identityReady}
           onCancel={() => setDialog(null)}
           onSave={async (value) => {
-            const saved = await session.changeIdentity(value);
-            if (saved) {
-              setDefaultIdentity(saved.identity);
+            setIdentityError(null);
+            try {
+              const saved = await assistantBridge.setIdentity(value);
+              setIdentity(saved.identity);
               setDialog(null);
+            } catch (err) {
+              setIdentityError(errorText(err));
             }
           }}
-          error={session.error}
+          error={identityReady ? identityError : m.restartForPrompt}
         />
       ) : null}
       {pending ? <BackupDialog onChoose={(value) => void chooseBackup(value)} onClose={() => setPending(null)} /> : null}

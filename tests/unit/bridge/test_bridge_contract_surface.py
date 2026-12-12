@@ -513,7 +513,7 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
     "assistant.set_sources": {"session_id": "nope", "sources": []},
     "assistant.relocate_source": {"session_id": "nope", "source_id": "1", "path": "/tmp/x.epub"},
     "assistant.set_backup": {"session_id": "nope", "backup": True},
-    "assistant.set_identity": {"session_id": "nope", "identity": ""},
+    "assistant.set_identity": {"identity": ""},
     "assistant.proposals": {"session_id": "nope"},
     "assistant.uncertainties": {"session_id": "nope"},
     "assistant.resolve_uncertainty": {"session_id": "nope", "id": "u1", "action": "keep"},

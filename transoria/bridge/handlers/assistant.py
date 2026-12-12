@@ -29,6 +29,7 @@ from transoria.llm.config import ModelConfig, effective_concurrency_limit
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW, known_context_window
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.prompts import PromptKind
+from transoria.settings import AssistantSettings
 from transoria.workflows.assistant.align import (
     VALID_ROLES,
     file_sha256,
@@ -236,6 +237,14 @@ def _name_conflict(
         candidates=(settled, proposal.term_to),
         replacements=tuple(text for text in (aligned, proposal.suggested_dst) if text),
     )
+
+
+def _effective_identity(settings: AssistantSettings, session: Session | None = None) -> str:
+    value = settings.default_identity
+    # Before the first global save, keep older book-specific prompts local to their chat.
+    if value is None and session is not None:
+        return session.identity
+    return value.strip() if isinstance(value, str) and len(value) <= MAX_IDENTITY_CHARS else ""
 
 
 def _identity(payload: Mapping[str, object]) -> str:
@@ -582,7 +591,7 @@ def build_assistant_handlers(
         window = context_window(model)
         with session.lock:
             sources = [dict(item) for item in session.sources]
-            identity = session.identity
+            identity = _effective_identity(settings.assistant, session)
             session.context_window = window
             before = session.usage
         emit(session, "doing", {"what": "loading"})
@@ -688,7 +697,7 @@ def build_assistant_handlers(
         window = context_window(model)
         with session.lock:
             sources = [dict(item) for item in session.sources]
-            identity = session.identity
+            identity = _effective_identity(settings.assistant, session)
             session.context_window = window
             before = session.usage
             turn_start = int(session.activity.get("from_seq", len(session.events))) - 1
@@ -856,10 +865,6 @@ def build_assistant_handlers(
             goal, focus = str(requested["goal"]), str(requested["focus"])
             begin_job(goal if not focus or focus in goal else f"{goal}\n{focus}", requested["ranges"], requested["issues"])
 
-    def default_identity() -> str:
-        value = service.settings_store.load_all().assistant.default_identity
-        return value.strip() if isinstance(value, str) and len(value) <= MAX_IDENTITY_CHARS else ""
-
     def send(payload: Mapping[str, object]) -> dict[str, object]:
         text = expect_string(payload, "message").strip()
         if not text or len(text) > MAX_MESSAGE_CHARS:
@@ -876,7 +881,7 @@ def build_assistant_handlers(
         if isinstance(raw_session, str) and raw_session:
             session = store.load(raw_session)
         else:
-            identity = _identity(payload) if "identity" in payload else default_identity()
+            identity = _identity(payload) if "identity" in payload else ""
             session = store.create(uuid.uuid4().hex[:12], text[:TITLE_CHARS].replace("\n", " "))
             raw_sources = payload.get("sources")
             session.add_sources([dict(item) for item in raw_sources if isinstance(item, Mapping)] if isinstance(raw_sources, list) else [])
@@ -930,7 +935,6 @@ def build_assistant_handlers(
                     "context_window": session.context_window or DEFAULT_CONTEXT_WINDOW,
                     "sources": sources,
                     "backup": session.backup,
-                    "identity": session.identity,
                 }
             job = store.read_job(session)
             prop_items, _ = store.read_proposals(session)
@@ -938,6 +942,7 @@ def build_assistant_handlers(
         _, ambiguous = suggest_workspace_roles(sources)
         return {
             **snapshot_base,
+            "identity": _effective_identity(service.settings_store.load_all().assistant, session),
             "job": job.snapshot() if job else None,
             "ambiguous_works": ambiguous,
             "pending_proposals": sum(1 for item in prop_items if item.get("status") == "pending"),
@@ -1363,16 +1368,7 @@ def build_assistant_handlers(
 
     def set_identity(payload: Mapping[str, object]) -> dict[str, object]:
         identity = _identity(payload)
-        save_default = payload.get("save_as_default", False)
-        if not isinstance(save_default, bool):
-            raise BridgeError.invalid_argument("save_as_default must be true or false.", field="save_as_default")
-        session = session_of(payload) if "session_id" in payload or not save_default else None
-        if save_default:
-            service.settings_store.save_partial("assistant", {"default_identity": identity})
-        if session is not None:
-            with session.lock:
-                session.identity = identity
-            store.persist(session)
+        service.settings_store.save_partial("assistant", {"default_identity": identity})
         return {"identity": identity}
 
     def proposals(payload: Mapping[str, object]) -> dict[str, object]:
@@ -1568,7 +1564,7 @@ def build_assistant_handlers(
             sources = [dict(item) for item in session.sources]
             history = list(session.history)
             tokens = session.context_tokens
-            identity = session.identity
+            identity = _effective_identity(settings.assistant, session)
             window = session.context_window or DEFAULT_CONTEXT_WINDOW
         books = sum(1 for item in sources if item.get("kind") in {"task", "epub", "txt"})
         summary = history[0].content.removeprefix(SUMMARY_LEAD).strip() if history and history[0].content.startswith(SUMMARY_LEAD) else ""
@@ -1590,7 +1586,7 @@ def build_assistant_handlers(
     def create_workspace(payload: Mapping[str, object]) -> dict[str, object]:
         # Source IDs are always assigned by the session, just as in the chat UI.
         resolved = resolve_sources({key: payload[key] for key in ("paths", "tasks", "glossary", "glossary_label") if key in payload})
-        identity = _identity(payload) if "identity" in payload else default_identity()
+        identity = _identity(payload) if "identity" in payload else ""
         session = store.create(uuid.uuid4().hex[:12], str(payload.get("title") or "Workspace")[:TITLE_CHARS])
         session.identity = identity
         session.add_sources(resolved["sources"])
@@ -1642,7 +1638,11 @@ def build_assistant_handlers(
         return {"rows": rows, "usage": usage.to_dict()}
 
     def defaults(_payload: Mapping[str, object]) -> dict[str, object]:
-        return {"instructions": DEFAULT_INSTRUCTIONS, "identity": default_identity()}
+        return {
+            "instructions": DEFAULT_INSTRUCTIONS,
+            "identity": _effective_identity(service.settings_store.load_all().assistant),
+            "identity_scope": "global",
+        }
 
     return {
         "assistant.draft_relations": generate_relations,
