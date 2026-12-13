@@ -120,12 +120,7 @@ def evaluate_segment_confidence(
     source_punct = _count_punctuation(source_text)
     translated_punct = _count_punctuation(translated_text)
     delta = abs(translated_punct - source_punct)
-    punctuation_limit = _punctuation_delta_limit(
-        source_punct,
-        max_punctuation_delta,
-        source_language=source_language,
-        target_language=target_language,
-    )
+    punctuation_limit = max(max_punctuation_delta, round(source_punct * 0.75))
     if not preserved_title_or_identifier and delta > punctuation_limit:
         reasons.append(
             f"punctuation delta {delta} > max {punctuation_limit}"
@@ -202,21 +197,6 @@ def adds_line_breaks(source_text: str, translated_text: str) -> bool:
 
 def _count_punctuation(text: str) -> int:
     return sum(1 for char in text if char in _PUNCTUATION_CHARS)
-
-
-def _punctuation_delta_limit(
-    source_punctuation: int,
-    configured_limit: int,
-    *,
-    source_language: Language | None,
-    target_language: Language | None,
-) -> int:
-    if (
-        source_language in _LATIN_SOURCE_LANGUAGES
-        and target_language in _CHINESE_TARGET_LANGUAGES
-    ):
-        return max(configured_limit, round(source_punctuation * 0.75))
-    return configured_limit
 
 
 # Sentence-ending punctuation a completed translation should normally keep.

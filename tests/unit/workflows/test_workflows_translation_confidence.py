@@ -414,18 +414,20 @@ def test_evaluate_flags_japanese_kana_residue_when_source_is_japanese() -> None:
     assert any("Japanese kana residue" in reason for reason in verdict.reasons)
 
 
-def test_evaluate_keeps_korean_punctuation_limit_unchanged() -> None:
-    verdict = evaluate_segment_confidence(
-        "문장," * 20,
-        "译文，" * 5,
-        min_length_ratio=0.0,
-        max_length_ratio=10.0,
-        max_punctuation_delta=12,
-        source_language=Language.KOREAN,
-        target_language=Language.CHINESE_SIMPLIFIED,
-    )
+def test_evaluate_scales_punctuation_limit_with_source_for_every_language() -> None:
+    def tags(source: str, translated: str) -> tuple[str, ...]:
+        return evaluate_segment_confidence(
+            source,
+            translated,
+            min_length_ratio=0.0,
+            max_length_ratio=10.0,
+            max_punctuation_delta=12,
+            source_language=Language.KOREAN,
+            target_language=Language.CHINESE_SIMPLIFIED,
+        ).tags
 
-    assert TAG_PUNCTUATION_ANOMALY in verdict.tags
+    assert TAG_PUNCTUATION_ANOMALY not in tags("문장." * 200, "译文，句子。" * 130)
+    assert TAG_PUNCTUATION_ANOMALY in tags("문장," * 20, "译文" * 20)
 
 
 def test_evaluate_scales_punctuation_limit_for_latin_source_to_chinese() -> None:

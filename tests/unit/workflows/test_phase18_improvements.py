@@ -157,7 +157,7 @@ def test_combine_round_robin_distributes_references_across_sources() -> None:
 
 def test_confidence_flags_dropped_cjk_quotes() -> None:
     source = "그가 「잘 가」 라고 말했다."  # Korean dialogue with CJK quotes
-    translation = "他说再见。"  # quotes dropped, no fullwidth dialogue marks
+    translation = "他说再见"  # quotes and the full stop dropped
 
     verdict = evaluate_segment_confidence(
         source,

@@ -750,6 +750,63 @@ def test_retranslate_batch_keeps_successes_and_preserves_unresolved_segment(
     assert payload["translations"]["0:4"] == "旧译文 4"
 
 
+class _FailAfterFirstTransport(_StubTransport):
+    async def execute(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        payload: Mapping[str, object],
+        timeout: float,
+    ) -> TransportResult:
+        if self.requests:
+            self.requests.append(dict(payload))
+            return TransportResult(402, {"error": {"message": "Insufficient Balance"}})
+        return await super().execute(url, headers, payload, timeout)
+
+
+def test_retranslate_batch_keeps_finished_runner_batches_when_later_one_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from transoria.workflows.translation import runner as runner_module
+
+    monkeypatch.setattr(
+        runner_module,
+        "split_segment_payload_batches",
+        lambda segments, **_kwargs: tuple((segment,) for segment in segments),
+    )
+    transport = _FailAfterFirstTransport()
+    service = _make_service(tmp_path, transport=transport)
+    service.settings_store.save_partial(
+        "translation",
+        {"low_confidence_max_retries": 0, "request_retry_attempts": 0},
+    )
+    router = BridgeRouter()
+    register(router, service=service)
+    _seed_task_with_snapshot(
+        service,
+        segments=(("0:0", "원문 0", "旧译文 0"), ("0:1", "원문 1", "旧译文 1")),
+    )
+
+    response = router.call(
+        "proofreading.retranslate_segment",
+        {
+            "task_id": "translation-pf-rt-1",
+            "segment_id": "0:0",
+            "segment_ids": ["0:0", "0:1"],
+        },
+    )
+    final = _wait_for_status(service, response["request_id"], {"completed", "failed"})
+
+    assert final["status"] == "completed", final
+    by_id = {item["segment_id"]: item for item in final["results"]}
+    assert by_id["0:0"]["status"] == "completed"
+    assert by_id["0:1"]["status"] == "failed"
+    assert "402" in by_id["0:1"]["error"]
+    snapshot = service.cache.load("translation-pf-rt-1")
+    assert _read_segment_dst(snapshot, "0:0") == by_id["0:0"]["result_dst"]
+    assert _read_segment_dst(snapshot, "0:1") == "旧译文 1"
+
+
 def test_retranslate_batch_writes_korean_latin_title_candidates(tmp_path: Path):
     transport = _StubTransport(
         translations_by_key={

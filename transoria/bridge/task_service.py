@@ -394,6 +394,12 @@ def _retranslate_job_segment_ids(job: RetranslateJob) -> set[str]:
     return {job.segment_id}
 
 
+def _retranslate_error_text(exc: Exception) -> str:
+    if isinstance(exc, BridgeError):
+        return f"{exc.code}: {exc.payload.message}"
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _retranslate_log_subtask_id(request_id: str) -> str:
     return f"proofreading-{request_id}"
 
@@ -409,6 +415,13 @@ class _RetranslateRunnerResult:
 class _RetranslateTaskIndex:
     task_updated_at: str
     owner_subtask_ids: dict[str, tuple[str, ...]]
+
+
+class _PartialRetranslateError(Exception):
+    def __init__(self, cause: Exception, partial: _RetranslateRunnerResult) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.partial = partial
 
 
 class _RetranslateCancelled(BaseException):
@@ -3635,12 +3648,33 @@ class TaskService:
                 )
             else:
                 runner_result = _RetranslateRunnerResult({}, {})
-        except Exception as exc:  # noqa: BLE001
-            job.error = (
-                f"{exc.code}: {exc.payload.message}"
-                if isinstance(exc, BridgeError)
-                else f"{type(exc).__name__}: {exc}"
+        except _PartialRetranslateError as exc:
+            # Keep the segments already paid for; only the rest are marked failed.
+            job.last_error = _retranslate_error_text(exc.cause)
+            runner_result = exc.partial
+            results.extend(
+                {
+                    "segment_id": str(item.get("segment_id", "")),
+                    "status": "failed",
+                    "error": job.last_error,
+                }
+                for item in ready
+                if str(item.get("segment_id", "")) not in runner_result.translations
             )
+            ready = [
+                item
+                for item in ready
+                if str(item.get("segment_id", "")) in runner_result.translations
+            ]
+            quality_decisions, quality_review_error = (
+                self._review_retranslate_batch_latin_candidates(
+                    job,
+                    ready,
+                    runner_result,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            job.error = _retranslate_error_text(exc)
             job.last_error = job.error
             results.extend(
                 {
@@ -4138,6 +4172,26 @@ class TaskService:
         )
         translations: dict[str, str] = {}
         low_confidence: dict[str, dict[str, list[str]]] = {}
+
+        def collected() -> _RetranslateRunnerResult:
+            return _RetranslateRunnerResult(
+                translations,
+                low_confidence,
+                frozenset(
+                    segment_id
+                    for seg_data in seg_datas
+                    if (
+                        (segment_id := str(seg_data["segment_id"])) in translations
+                        and is_korean_latin_review_candidate(
+                            str(seg_data.get("original_text", "")),
+                            translations[segment_id],
+                            source_language=source_language,
+                            target_language=target_language,
+                        )
+                    )
+                ),
+            )
+
         try:
             for batch_index, batch in enumerate(
                 split_segment_payload_batches(seg_datas), start=1
@@ -4207,6 +4261,10 @@ class TaskService:
                     )
                 if isinstance(response, Mapping):
                     low_confidence.update(low_confidence_by_segment(response))
+        except Exception as exc:
+            if translations:
+                raise _PartialRetranslateError(exc, collected()) from exc
+            raise
         finally:
             await runner.client.aclose()
         expected = {str(seg_data["segment_id"]) for seg_data in seg_datas}
@@ -4217,24 +4275,7 @@ class TaskService:
                 f"runner returned no translation for segments: {sorted(missing)!r}.",
                 retryable=True,
             )
-        quality_review_segments = frozenset(
-            segment_id
-            for seg_data in seg_datas
-            if (
-                (segment_id := str(seg_data["segment_id"])) in translations
-                and is_korean_latin_review_candidate(
-                    str(seg_data.get("original_text", "")),
-                    translations[segment_id],
-                    source_language=source_language,
-                    target_language=target_language,
-                )
-            )
-        )
-        return _RetranslateRunnerResult(
-            translations,
-            low_confidence,
-            quality_review_segments,
-        )
+        return collected()
 
     def _model_for_retranslate(
         self,
