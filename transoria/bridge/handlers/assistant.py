@@ -711,6 +711,11 @@ def build_assistant_handlers(
 
         def job_event(kind: str, data: Mapping[str, object]) -> None:
             emit(session, kind, {**data, "job_id": job.id} if kind == "plan" else data)
+            if kind == "tool" and isinstance(data.get("batch"), Mapping):
+                for key in ("truncations", "truncated_output_tokens"):
+                    metric = f"review_{key}"
+                    job.metrics[metric] = job.metrics.get(metric, 0) + int(data["batch"].get(key) or 0)
+                persist_job(job)
             if kind == "usage":
                 job.tokens_used += int(data.get("input_tokens") or 0) + int(data.get("output_tokens") or 0)
                 for key in ("input_tokens", "output_tokens", "cached_input_tokens"):
@@ -771,6 +776,8 @@ def build_assistant_handlers(
                 emit(session, "job_checkpoint", {
                     "reason": checkpoint.pause_reason, "message": checkpoint.recovery_hint,
                     "done": counts["done"], "total": counts["total"],
+                    "reviewed": checkpoint.coverage.summary()["reviewed_total"],
+                    "segments": sum(unit.segment_count for unit in checkpoint.units),
                 })
             with session.lock:
                 after = session.usage

@@ -1258,6 +1258,8 @@ export interface Messages {
     jobIncompleteRanges: string;
     jobOutputLimit: string;
     jobOutputPaused: string;
+    jobOutputSaved: string;
+    jobTruncations: string;
     jobFailedRequests: string;
     jobRounds: string;
     jobPartialTitle: string;

@@ -1134,7 +1134,8 @@ def test_reasoning_review_splits_only_truncated_group_and_preserves_receipts(tmp
     transport = QueuedTransport([
         _tool_reply(("review_job", {"issues": ["gender"]})),
         _text_reply("OK"), _truncated_reply(), _text_reply("OK"),
-        *([_truncated_reply()] if repeat else [_text_reply("OK"), _text_reply("OK")]),
+        *([_truncated_reply(), _text_reply("OK"), _text_reply("OK")] if repeat else [_text_reply("OK")]),
+        _text_reply("OK"),
     ])
     env = _env(tmp_path, transport)
     ModelProfileStore.from_cache_root(env.root / "cache").update(
@@ -1142,27 +1143,79 @@ def test_reasoning_review_splits_only_truncated_group_and_preserves_receipts(tmp
     sid = env.send("只查性别", sources=sources)
     state = env.wait(sid)
     job = state["job"]
-    assert [_review_ids(r) for r in transport.captured[1:5]] == [ids[:8], ids[8:16], ids[8:12], ids[12:16]]
-    assert all(r["payload"]["max_tokens"] == 8192 for r in transport.captured)
-    assert job["metrics"]["review_output_tokens"] == (2 * 8192 + 10 if repeat else 8192 + 20)
+    calls = transport.captured[1:]
+    expected = [ids[:8], ids[8:16], ids[8:12], ids[12:16]]
+    if repeat:
+        expected.extend([ids[12:14], ids[14:16]])
+    assert [_review_ids(r) for r in calls] == [*expected, ids[16:]]
+    assert all("max_tokens" not in r["payload"] and r["payload"]["reasoning_effort"] == "medium" for r in calls)
+    assert job["metrics"]["review_output_tokens"] == (2 * 8192 + 25 if repeat else 8192 + 20)
     assert job["metrics"]["review_cached_input_tokens"] == (64 if repeat else 32)
     assert job["tokens_used"] == state["usage"]["input_tokens"] + state["usage"]["output_tokens"]
     [step] = [e for e in state["events"] if e["kind"] == "tool" and e["tool"] == "batch_review"]
     assert "evidence" not in step and step["batch"]["total"] == 24
-    if repeat:
-        assert step["batch"]["reviewed"] == 12 and step["partial"]
-        assert job["status"] == "paused" and job["pause_reason"] == "output_limit"
-        assert job["coverage"]["reviewed_total"] == 12
-        assert job["units"][0]["uncovered_ranges"] == [{"start_id": ids[12], "end_id": ids[-1], "count": 12}]
-        assert len(transport.captured) == 5
-        transport.responses.extend([_text_reply("OK"), _text_reply("OK")])
-        env.call("job_action", {"session_id": sid, "action": "resume"})
-        job = env.wait(sid)["job"]
-        assert [_review_ids(r) for r in transport.captured[5:]] == [ids[12:20], ids[20:]]
-    else:
-        assert step["ok"] and step["batch"]["reviewed"] == 24
-        assert _review_ids(transport.captured[5]) == ids[16:]
+    assert step["batch"]["truncations"] == (2 if repeat else 1)
+    assert step["batch"]["truncated_output_tokens"] == (2 if repeat else 1) * 8192
+    assert job["metrics"]["review_truncated_output_tokens"] == step["batch"]["truncated_output_tokens"]
+    assert step["ok"] and step["batch"]["reviewed"] == 24
     assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 24
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_isolated_length_gap_does_not_stop_later_chapters_or_replay_siblings(tmp_path, recovered):
+    path = _make_epub(tmp_path / "书.epub", [
+        ("start.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"]), ("end.xhtml", ["<p>后一章。</p>"]),
+    ])
+    sources, _ = resolve_paths([str(path)])
+    transport = QueuedTransport([
+        _truncated_reply(), _truncated_reply(), _text_reply("OK"),
+        _text_reply("OK") if recovered else _truncated_reply(), _text_reply("OK"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("校对全书", sources=sources, mode="proofread")
+    job = env.wait(sid)["job"]
+    assert [_review_ids(r) for r in transport.captured] == [
+        ["1/0:0", "1/0:1"], ["1/0:0"], ["1/0:1"], ["1/0:0"], ["1/1:2"],
+    ]
+    if recovered:
+        assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 3
+        assert job["metrics"]["review_truncations"] == 2
+        return
+    assert job["status"] == "partial" and job["coverage"]["reviewed_total"] == 2
+    assert [unit["status"] for unit in job["units"]] == ["failed", "done"]
+    assert job["units"][0]["uncovered_ranges"] == [{"start_id": "1/0:0", "end_id": "1/0:0", "count": 1}]
+    assert all("max_tokens" not in r["payload"] for r in transport.captured)
+    transport.responses.append(_text_reply("OK"))
+    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 3
+    assert [_review_ids(r) for r in transport.captured[5:]] == [["1/0:0"]]
+
+
+def test_widespread_singleton_limits_stop_unproductive_requests(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [
+        (f"{i}.xhtml", [f"<p>第{i}章。</p>"]) for i in range(3)
+    ])
+    sources, _ = resolve_paths([str(path)])
+    transport = QueuedTransport([_truncated_reply(), _truncated_reply()])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("校对全书", sources=sources, mode="proofread")
+    job = env.wait(sid)["job"]
+    assert job["status"] == "paused" and job["pause_reason"] == "output_limit"
+    assert job["coverage"]["reviewed_total"] == 0 and len(transport.captured) == 2
+    transport.responses.extend([_text_reply("OK")] * 3)
+    env.call("job_action", {"session_id": sid, "action": "resume"})
+    assert env.wait(sid)["job"]["status"] == "completed"
+
+
+def test_resume_batches_keep_distant_gaps_separate():
+    from transoria.workflows.assistant.session import _review_groups
+
+    workspace = Workspace.build([(BookInfo("1", "target", "txt", None, None),
+                                  [{"segment_id": f"0:{i * 2}", "dst": str(i)} for i in range(150)])])
+    gaps = [list(range(start, start + 4)) for start in (28, 72, 100, 116)]
+    positions = [pos for gap in gaps for pos in gap]
+    assert _review_groups(workspace, positions, 8, contiguous=True) == gaps
 
 
 def test_truncated_usage_stops_retry_at_budget(tmp_path):

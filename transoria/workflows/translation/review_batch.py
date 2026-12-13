@@ -216,7 +216,6 @@ async def review_positions(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             log_label=log_label,
-            max_output_tokens=(model.max_output_tokens or None) if strict_reply else None,
         )
     )
     if on_usage is not None:

@@ -122,6 +122,7 @@ class TurnContext:
     start_job: Callable[[Mapping[str, object]], str] | None = None
     review_scope: set[str] | None = None
     pending_review_ids: set[str] | None = None
+    review_group_limit: int = REVIEW_GROUP
     emit_step_limit: bool = True
     budget_exhausted: Callable[[], bool] = lambda: False
     steering: Callable[[], Steering] = lambda: ()
@@ -246,7 +247,7 @@ async def run_turn(
                 stream=True,
                 on_partial=preview,
                 on_reasoning_partial=preview_thought,
-                max_output_tokens=context.model.max_output_tokens or None,
+                max_output_tokens=None if context.review_scope is not None else (context.model.max_output_tokens or None),
                 log_label="assistant",
             )
         )
@@ -762,18 +763,16 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                                    summary="already reviewed")
     except ValueError as exc:
         return ToolOutcome(text=f"Error: {exc}", summary=str(exc), ok=False)
-    size = REVIEW_GROUP
-    if context.model.thinking_level != ThinkingLevel.OFF and context.model.max_output_tokens > 0:
-        # Reasoning shares the provider's output allowance with the edit records.
-        size = min(size, max(1, context.model.max_output_tokens // 1024))
-    groups = [
-        group[start : start + size]
-        for group in _by_book(workspace, positions)
-        for start in range(0, len(group), size)
-    ]
+    size = min(REVIEW_GROUP, context.review_group_limit)
+    if context.model.thinking_level != ThinkingLevel.OFF:
+        # Bound the amount of work per reasoning call independently of its output length.
+        size = min(size, 8)
+    groups = _review_groups(workspace, positions, size, contiguous=context.review_scope is not None)
     gate = asyncio.Semaphore(max(1, reviewer.concurrency))
     retry_gate = asyncio.Semaphore(2)
     limit_hit = False
+    truncations = truncated_tokens = single_limits = 0
+    truncated_position: int | None = None
     reviewed = doubts = dropped = 0
     failures: list[str] = []
     suggestions: list[ReviewSuggestion] = []
@@ -790,6 +789,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
 
     async def attempt(group: Sequence[int], brief: str, depth: int = 0) -> None:
         nonlocal reviewed, doubts, dropped, limit_hit
+        nonlocal single_limits, truncations, truncated_tokens, truncated_position
         if interrupted():
             return
         try:
@@ -809,14 +809,22 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 limit_hit = True
                 exc = LlmRequestError(hint, code="llm.quota_exhausted")
             if exc.code == "llm.length_truncated":
-                if not interrupted() and len(group) > 1 and (depth == 0 or (depth == 1 and len(group) > 8)):
+                truncations += 1
+                truncated_tokens += usage.output_tokens if usage else 0
+                # Scoped jobs have receipts for each successful child.
+                scoped = context.review_scope is not None
+                if not interrupted() and len(group) > 1 and (scoped or depth == 0 or (depth == 1 and len(group) > 8)):
                     half = len(group) // 2
                     # Restrict recovery traffic even on profiles with high concurrency.
                     async with retry_gate if depth == 0 else nullcontext():
                         for part in (group[:half], group[half:]):
                             await attempt(part, brief, depth + 1)
                     return
-                limit_hit = True
+                single_limits += 1
+                if len(group) == 1:
+                    truncated_position = group[0]
+                if not scoped or (single_limits >= 2 and not reviewed):
+                    limit_hit = True
             if exc.code == "llm.content_filter" and len(group) > 1 and not interrupted():
                 # Narrow a provider block down to the paragraphs that trigger it.
                 half = len(group) // 2
@@ -875,7 +883,15 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         ("默认工作要求", context.instructions), ("默认审阅视角", context.identity),
     ) if value)
     await asyncio.gather(*(run(group) for group in groups))
-    # A limit that survives subdivision must stop the job even if a sibling failed first.
+    # A lone truncated passage gets one final attempt after the other receipts
+    # are saved. Never replay a completed sibling or loop on a provider limit.
+    if (context.review_scope is not None and truncated_position is not None
+            and reviewed == len(positions) - 1 and reviewed > 0
+            and len(errors) == 1 and errors[0].code == "llm.length_truncated" and not interrupted()):
+        errors.pop()
+        failures.pop()
+        await run([truncated_position])
+    # Route quota and persistent truncation to the job even if a sibling failed first.
     errors.sort(key=lambda error: (not quota_hint(error), error.code != "llm.length_truncated"))
     by_issue = Counter(suggestion.issue for suggestion in suggestions)
     lines = [
@@ -912,17 +928,28 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         ok=reviewed == len(positions) and not failures,
         partial=0 < reviewed < len(positions),
         batch={"reviewed": reviewed, "total": len(positions), "failed": len(failures),
-               "error": str(errors[0])[:300] if errors else ""},
+               "error": str(errors[0])[:300] if errors else "",
+               "truncations": truncations, "truncated_output_tokens": truncated_tokens},
         proposals=tuple(suggestions),
         rejections=tuple(rejections),
     )
 
 
-def _by_book(workspace: Workspace, positions: Sequence[int]) -> list[list[int]]:
-    groups: dict[str, list[int]] = {}
+def _review_groups(workspace: Workspace, positions: Sequence[int], size: int, *, contiguous: bool) -> list[list[int]]:
+    # On resume, distant gaps have different surrounding scenes. Group by actual
+    # position rather than numeric IDs, which can be sparse in EPUB files.
+    groups: list[list[int]] = []
+    latest: dict[str, list[int]] = {}
     for position in positions:
-        groups.setdefault(workspace.segments[position].book, []).append(position)
-    return list(groups.values())
+        segment = workspace.segments[position]
+        group = latest.get(segment.book)
+        if not group or len(group) >= size or (contiguous and (
+            position != group[-1] + 1 or workspace.segments[group[-1]].chapter != segment.chapter
+        )):
+            group = latest[segment.book] = []
+            groups.append(group)
+        group.append(position)
+    return groups
 
 
 def _tool_message(call: ToolCall, text: str) -> ChatMessage:

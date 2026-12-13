@@ -351,7 +351,12 @@ function EventBlock({
         </div>
       );
     case "job_checkpoint":
-      return <div className={styles.note} role="status">{event.reason === "output_limit" ? m.jobOutputPaused : event.message || m.stopped} · {format(m.jobUnits, { done: event.done, total: event.total })}</div>;
+      return <div className={styles.note} role="status">
+        {event.reason === "output_limit" ? m.jobOutputSaved : event.message || m.stopped}
+        {" · "}{event.segments && event.reviewed !== undefined
+          ? format(m.coverageReviewed, { n: event.reviewed + "/" + event.segments })
+          : format(m.jobUnits, { done: event.done, total: event.total })}
+      </div>;
     case "job_confirm":
       return (
         <JobConfirmCard works={event.ambiguous_works} disabled={!canRewind} onConfirm={onConfirmTargets} />
@@ -569,6 +574,9 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
   const report = batch ? [
     step.proposed > 0 && format(m.proposed, { n: step.proposed }),
     batch.total > batch.reviewed && format(m.jobRemainingSegments, { n: batch.total - batch.reviewed }),
+    !!step.batch?.truncations && format(m.jobTruncations, {
+      n: step.batch.truncations, tokens: (step.batch.truncated_output_tokens ?? 0).toLocaleString(),
+    }),
     batch.failed > 0 && format(m.jobFailedRequests, { n: batch.failed }),
     batch.error && reviewFailureReason(batch.error, m),
   ].filter(Boolean).join(" · ") : !step.ok && (evidence || step.summary);
@@ -588,7 +596,7 @@ function ToolStep({ step }: { step: Extract<AssistantEvent, { kind: "tool" }> })
         ) : null}
         <span className={step.ok ? styles.toolSummary : styles.toolFailed}>{detail}</span>
       </button>
-      {report && <p className={styles.toolError}>{report}</p>}
+      {report && <p className={step.ok ? styles.note : styles.toolError}>{report}</p>}
       {open ? (
         <ul className={styles.rejectedList}>
           {step.ok && evidence && <li className={styles.rejectedText}>{evidence}</li>}

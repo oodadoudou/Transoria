@@ -640,6 +640,9 @@ async def run_job(
         persist_job(job)
         return job
 
+    # A previous build may have stopped on a multi-paragraph truncation.
+    # Start those gaps small, without reducing throughput for later chapters.
+    resume_small = job.next_pending() if job.pause_reason == "output_limit" else None
     if job.status == "paused":
         # Older checkpoints left truncated groups behind as failed units.
         for unit in job.units:
@@ -656,6 +659,7 @@ async def run_job(
     persist_job(job)
     context.emit("plan", {"steps": job.plan_steps()})
 
+    stalled_units = 0
     while True:
         if context.should_stop():
             for u in job.units:
@@ -759,6 +763,7 @@ async def run_job(
             issues=tuple(job.issues),
             known_renames=context.known_renames,
             pending_review_ids=pending_ids,
+            review_group_limit=2 if unit is resume_small else context.review_group_limit,
             review_brief="\n".join([job.goal, *[
                 f"术语参考：{item.get('src', '')} → {item.get('dst', '')} {item.get('note', '')}"
                 for item in _applicable_term_decisions(term_decisions, unit.work)
@@ -869,7 +874,21 @@ async def run_job(
                         rewrite=lambda msgs: (round_messages.clear(), round_messages.extend(msgs)),
                         max_steps=job.max_steps_per_round,
                     )
+                stalled_units = 0
             except LlmRequestError as exc:
+                if (exc.code == "llm.length_truncated" and not quota_hint(exc)
+                        and not context.should_stop() and not _check_budget(job, get_tokens_used)):
+                    # Preserve isolated gaps for retry. Only a sustained outage should
+                    # stop independent chapters from being reviewed.
+                    stalled_units = stalled_units + 1 if len(pending_ids) == len(missing_before) else 0
+                    if stalled_units < 2:
+                        unit.status = "failed"
+                        unit.uncovered_ranges = _contiguous_ranges(_uncovered_ids(job, unit, unit_ids), context.workspace)
+                        unit.error = str(exc)[:300]
+                        job.updated_at = _now()
+                        persist_job(job)
+                        context.emit("plan", {"steps": job.plan_steps()})
+                        break
                 if exc.code == "llm.length_truncated" or quota_hint(exc):
                     unit.status = "pending"
                     unit.uncovered_ranges = _contiguous_ranges(_uncovered_ids(job, unit, unit_ids), context.workspace)
@@ -885,7 +904,7 @@ async def run_job(
                         job.recovery_hint = quota_hint(exc) + "已保留进度，可从未完成区间继续。"
                     else:
                         job.pause_reason = "output_limit"
-                        job.recovery_hint = "模型输出被截断，已保留进度。请检查输出上限或推理强度后续查。"
+                        job.recovery_hint = "服务商截断了回复，已保存进度。续查将只处理未完成的段落。"
                     job.updated_at = _now()
                     persist_job(job)
                     return job

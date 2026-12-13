@@ -646,7 +646,7 @@ export type AssistantEvent = { seq: number; at: string } & (
       kind: "tool";
       call_id?: string;
       evidence?: string;
-      batch?: { reviewed: number; total: number; failed: number; error: string };
+      batch?: { reviewed: number; total: number; failed: number; error: string; truncations?: number; truncated_output_tokens?: number };
       samples?: { id: string; src: string; dst: string }[];
       tool: AssistantTool;
       arguments: string;
@@ -661,7 +661,7 @@ export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "plan"; job_id?: string; steps: PlanStep[] }
   | { kind: "proposals"; count: number }
   | { kind: "uncertainties"; count: number }
-  | { kind: "job_checkpoint"; reason: string; message: string; done: number; total: number }
+  | { kind: "job_checkpoint"; reason: string; message: string; done: number; total: number; reviewed?: number; segments?: number }
   | { kind: "job_confirm"; job_id: string; ambiguous_works: AmbiguousWork[] }
   | {
       kind: "job_summary";

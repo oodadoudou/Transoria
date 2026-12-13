@@ -151,7 +151,7 @@ def test_grouped_name_reply_validates_each_occurrence_and_keeps_separate_fixes()
     assert [s.suggested_dst for s in result.suggestions] == ["徐俊向她挥手。", "徐俊回来了。", "徐军向他挥手。"]
     assert usage == [TokenUsage(100, 25, 30)]
     assert client.chat.await_count == 1
-    assert client.chat.await_args.args[0].max_output_tokens == 1234
+    assert client.chat.await_args.args[0].max_output_tokens is None
 
 
 def test_original_title_pairing_and_direct_citation(tmp_path):
