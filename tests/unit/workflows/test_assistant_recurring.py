@@ -187,3 +187,38 @@ def test_whole_job_decides_in_existing_batches_then_accept_and_undo(tmp_path, mo
     assert target.read_text() == "俊先生，请留步。\n谢谢先生。\n老师正在授课。\n俊先生来了。\n"
     assert not env.call("resolve", {**payload, "action": "undo"})["skipped"]
     assert target.read_text() == original
+
+
+def test_reciprocal_role_changes_are_one_decision_with_undo(tmp_path):
+    target = tmp_path / "译文.txt"
+    original = "门开了。我扶着他回家。\n"
+    target.write_text(original)
+    sources, _ = resolve_paths([str(target)])
+    lines = [json.dumps(dict(id="1/0:0", old=old, new=new, issue="pronoun", reason=reason))
+             for old, new, reason in [("我", "他", "扶人的是他"), ("他", "我", "受伤的是我")]]
+    transport = QueuedTransport([_tool_reply(("review_job", {"issues": ["pronoun"]})),
+                                 _text_reply("OK\n" + "\n".join(lines))])
+    env = _env(tmp_path, transport)
+    sid = env.send("检查指代", sources=sources)
+    assert env.wait(sid)["job"]["status"] == "completed" and len(transport.captured) == 2
+    [item] = env.proposals(sid)
+    assert item["suggested_dst"] == "门开了。他扶着我回家。"
+    payload = {"session_id": sid, "ids": [item["id"]]}
+    assert not env.call("resolve", {**payload, "action": "accept"})["skipped"]
+    assert target.read_text() == "门开了。他扶着我回家。\n"
+    assert not env.call("resolve", {**payload, "action": "undo"})["skipped"]
+    assert target.read_text() == original
+
+
+def test_rejected_role_correction_is_not_revived_by_linking():
+    from transoria.bridge.handlers.assistant import _same_change
+    from transoria.workflows.translation.review_batch import role_swap_parts
+
+    row = dict(kind="text", source="1", segment_id="1/0:0", original_dst="我扶着他。", issue="pronoun")
+    pair = dict(row, suggested_dst="他扶着我。")
+    rejected = dict(row, suggested_dst="他扶着他。", status="rejected")
+    assert _same_change(pair, rejected) and _same_change(rejected, pair)
+    assert not _same_change(pair, dict(rejected, suggested_dst="她扶着他。"))
+    assert not role_swap_parts("我回家。他留守。", "他回家。我留守。")
+    assert not role_swap_parts("我扶着他们。", "他扶着我们。")
+    assert not role_swap_parts("她扶着他。", "他扶着她。")

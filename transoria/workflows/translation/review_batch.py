@@ -14,6 +14,7 @@ from transoria.llm.decoders import _parse_json_line
 from transoria.workflows.translation.review import (
     GlossaryTerm,
     ReviewItem,
+    ReviewProposal,
     ReviewRejection,
     ReviewSuggestion,
     build_review_user_prompt,
@@ -140,12 +141,16 @@ def _expand_name_groups(lines: list[str], items: Mapping[str, ReviewItem]) -> li
             continue
         ids = row.pop("ids")
         old, new, term = (row.get(key) for key in ("old", "new", "term"))
-        if (row.get("issue") != "name" or "id" in row or not isinstance(ids, list)
-                or not ids or len(ids) > len(items) or not all(isinstance(sid, str) and sid in items for sid in ids)
+        if ("id" in row or not isinstance(ids, list) or not ids or len(ids) > len(items)
+                or not all(isinstance(sid, str) and sid in items for sid in ids)):
+            raise LlmRequestError("Invalid grouped name edit", code="review.invalid_reply")
+        if (row.get("issue") != "name"
                 or not all(isinstance(value, str) and value.strip() for value in (old, new, term))
                 or row.get("term_to") != new or not 2 <= len(old) <= 24 or not 2 <= len(new) <= 24
                 or old == new or not all(char.isalpha() or char in "·・" for char in old + new)):
-            raise LlmRequestError("Invalid grouped name edit", code="review.invalid_reply")
+            # Scope is known. Let the unresolved-ID path retain the other receipts.
+            expanded.extend(json.dumps({"id": sid}) for sid in dict.fromkeys(ids))
+            continue
         for sid in dict.fromkeys(ids):
             item = items[sid]
             if item.src and term in item.src and item.dst.count(old) == 1:
@@ -153,6 +158,54 @@ def _expand_name_groups(lines: list[str], items: Mapping[str, ReviewItem]) -> li
             else:
                 expanded.append(json.dumps({"id": sid}))
     return expanded
+
+
+def role_swap_parts(before: str, after: str) -> tuple[str, ...]:
+    """Two reciprocal singular pronouns in one sentence, one of them the narrator."""
+    if len(before) != len(after):
+        return ()
+    changes = [i for i, ch in enumerate(before) if ch != after[i]]
+    if len(changes) != 2:
+        return ()
+    x, y = changes
+    if (before[x] != after[y] or before[y] != after[x]
+            or before[x] + before[y] not in {"我他", "他我", "我她", "她我", "我你", "你我"}
+            or any(c in before[x:y] for c in "。！？!?；;…“”「」\n")
+            or any(before[pos + 1:].startswith("们") for pos in changes)):
+        return ()
+    return tuple(before[:i] + after[i] + before[i + 1:] for i in changes)
+
+
+def _link_role_swaps(
+    fragments: list[tuple[ReviewProposal, str]], translations: Mapping[str, str],
+) -> list[tuple[ReviewProposal, str]]:
+    """Keep a single subject/object reversal indivisible before applying the normal review gate."""
+    indices: dict[str, list[int]] = {}
+    for i, (proposal, _) in enumerate(fragments):
+        indices.setdefault(proposal.segment_id, []).append(i)
+    paired: set[int] = set()
+    for sid, slots in indices.items():
+        if len(slots) != 2:
+            continue
+        i, j = slots
+        (a, ref), (b, other) = fragments[i], fragments[j]
+        original = translations[sid]
+        if (ref != other or a.issue != b.issue or a.issue not in {"pronoun", "gender"}
+                or a.unplaced or b.unplaced or not a.reason or not b.reason
+                or len(a.dst) != len(original) or len(b.dst) != len(original)):
+            continue
+        left = [k for k, ch in enumerate(original) if ch != a.dst[k]]
+        right = [k for k, ch in enumerate(original) if ch != b.dst[k]]
+        if len(left) != 1 or len(right) != 1 or left == right:
+            continue
+        y = right[0]
+        result = a.dst[:y] + b.dst[y] + a.dst[y + 1:]
+        if not role_swap_parts(original, result):
+            continue
+        reason = "；".join(dict.fromkeys((a.reason, b.reason)))
+        fragments[i] = (replace(a, dst=result, reason=reason), ref)
+        paired.add(j)
+    return [entry for i, entry in enumerate(fragments) if i not in paired]
 
 
 def _unwrap_review_reply(content: str) -> str:
@@ -301,6 +354,8 @@ async def review_positions(
     fragments = []
     if strict_reply and edit_reply.strip() != "OK":
         lines = [line for line in edit_reply.splitlines() if line.strip()]
+        if any(line.lstrip().startswith("{") for line in lines):
+            lines = [line for line in lines if line.strip() != "OK"]
         supplied = {item.segment_id: item.dst for item in [*context, *items]}
 
         if not lines:
@@ -354,6 +409,7 @@ async def review_positions(
                 dropped += 1
                 continue
             questions.append(finding)
+        fragments = _link_role_swaps(fragments, translations)
     elif not strict_reply:
         fragments = [(proposal, "") for proposal in parse_review_reply(edit_reply, items=translations)]
     for proposal, ref_id in fragments:

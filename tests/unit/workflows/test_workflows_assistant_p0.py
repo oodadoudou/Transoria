@@ -1244,3 +1244,20 @@ def test_wider_context_invalid_reply_does_not_repeat_the_other_targets(tmp_path)
     assert [_review_ids(r) for r in transport.captured[1:]] == [ids, [ids[4]], [ids[4]]]
     assert job["coverage"]["reviewed_total"] == 8 and job["status"] == "completed"
     assert job["metrics"]["review_context_segments"] == job["metrics"]["review_format_retries"] == 1
+
+
+def test_invalid_name_group_only_rechecks_identifiable_members(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>小陈第{i}次回家。</p>" for i in range(8)])])
+    sources, _ = resolve_paths([str(path)])
+    ids = [f"1/0:{i}" for i in range(8)]
+    malformed = dict(issue="name", ids=ids[1:3], old="小陈", new="陈某", reason="缺少原文词条")
+    transport = QueuedTransport([
+        _tool_reply(("review_job", {"issues": ["name"]})),
+        _text_reply(json.dumps(malformed)), _text_reply("OK"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("只查名字", sources=sources)
+    job = env.wait(sid)["job"]
+    assert [_review_ids(r) for r in transport.captured[1:]] == [ids, ids[1:3]]
+    assert job["coverage"]["reviewed_total"] == 8 and job["status"] == "completed"
+    assert env.proposals(sid) == []

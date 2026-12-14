@@ -68,7 +68,7 @@ from transoria.workflows.assistant.tools import (
 )
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion
-from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions
+from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions, role_swap_parts
 
 if TYPE_CHECKING:
     from transoria.bridge.task_service import TaskService
@@ -204,11 +204,18 @@ def _same_change(entry: Mapping[str, object], other: Mapping[str, object]) -> bo
     if entry.get("kind") != other.get("kind") or entry.get("source") != other.get("source"):
         return False
     if entry.get("kind") == "text":
-        return (
-            entry.get("segment_id") == other.get("segment_id")
-            and entry.get("original_dst") == other.get("original_dst")
-            and entry.get("suggested_dst") == other.get("suggested_dst")
-        )
+        if entry.get("segment_id") != other.get("segment_id") or entry.get("original_dst") != other.get("original_dst"):
+            return False
+        new, prior = entry.get("suggested_dst"), other.get("suggested_dst")
+        if new == prior:
+            return True
+        # A previous decision on either half must also protect against a later linked swap.
+        before = entry.get("original_dst")
+        if (entry.get("issue") in {"pronoun", "gender"} and other.get("issue") in {"pronoun", "gender"}
+                and isinstance(before, str) and isinstance(new, str) and isinstance(prior, str)
+                and len(before) == len(new) == len(prior)):
+            return prior in role_swap_parts(before, new) or new in role_swap_parts(before, prior)
+        return False
     if entry.get("kind") == "row":
         return entry.get("before") == other.get("before") and entry.get("after") == other.get("after")
     return entry.get("operation") == other.get("operation") and entry.get("options") == other.get("options")
