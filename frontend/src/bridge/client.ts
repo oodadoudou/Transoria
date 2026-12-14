@@ -646,7 +646,20 @@ export type AssistantEvent = { seq: number; at: string } & (
       kind: "tool";
       call_id?: string;
       evidence?: string;
-      batch?: { reviewed: number; total: number; failed: number; error: string; truncations?: number; truncated_output_tokens?: number };
+      batch?: {
+        reviewed: number;
+        total: number;
+        failed: number;
+        error: string;
+        truncations?: number;
+        truncated_output_tokens?: number;
+        length_splits?: number;
+        single_retries?: number;
+        filter_splits?: number;
+        format_retries?: number;
+        context_requests?: number;
+        context_segments?: number;
+      };
       samples?: { id: string; src: string; dst: string }[];
       tool: AssistantTool;
       arguments: string;

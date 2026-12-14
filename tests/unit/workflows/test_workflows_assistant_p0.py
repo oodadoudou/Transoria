@@ -1228,3 +1228,19 @@ def test_truncated_usage_stops_retry_at_budget(tmp_path):
     assert job["status"] == "paused" and job["pause_reason"] == "budget_exceeded"
     assert job["tokens_used"] == 110 + 40 + 8192
     assert job["coverage"]["reviewed_total"] == 0 and len(transport.captured) == 2
+
+
+def test_wider_context_invalid_reply_does_not_repeat_the_other_targets(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>这是第{i}段。</p>" for i in range(8)])])
+    sources, _ = resolve_paths([str(path)])
+    ids = [f"1/0:{i}" for i in range(8)]
+    transport = QueuedTransport([
+        _tool_reply(("review_job", {"issues": ["gender"]})),
+        _text_reply(json.dumps({"id": ids[4], "more_context": 6})),
+        _text_reply("invalid reply"), _text_reply("OK"),
+    ])
+    env = _env(tmp_path, transport)
+    job = env.wait(env.send("只查性别", sources=sources))["job"]
+    assert [_review_ids(r) for r in transport.captured[1:]] == [ids, [ids[4]], [ids[4]]]
+    assert job["coverage"]["reviewed_total"] == 8 and job["status"] == "completed"
+    assert job["metrics"]["review_context_segments"] == job["metrics"]["review_format_retries"] == 1

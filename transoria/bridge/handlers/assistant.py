@@ -498,7 +498,8 @@ def build_assistant_handlers(
                 store.persist(session)
 
         async def review_group(
-            positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0
+            positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0,
+            can_widen: bool = True,
         ) -> ReviewBatchOutcome:
             nonlocal indexed
             if indexed is not workspace.segments:
@@ -536,7 +537,7 @@ def build_assistant_handlers(
                 system_prompt=prompts[key],
                 review_brief=brief,
                 allowed_issues=tuple(issues),
-                context_size=context,
+                context_size=context, can_widen=can_widen, defer_widen=True,
                 strict_reply=True,
                 collect_cast=collect,
                 picks=recurring.picks(positions, issues) if recurring else (),
@@ -724,7 +725,8 @@ def build_assistant_handlers(
         def job_event(kind: str, data: Mapping[str, object]) -> None:
             emit(session, kind, {**data, "job_id": job.id} if kind == "plan" else data)
             if kind == "tool" and isinstance(data.get("batch"), Mapping):
-                for key in ("truncations", "truncated_output_tokens"):
+                for key in ("truncations", "truncated_output_tokens", "format_retries", "filter_splits",
+                            "length_splits", "single_retries", "context_requests", "context_segments"):
                     metric = f"review_{key}"
                     job.metrics[metric] = job.metrics.get(metric, 0) + int(data["batch"].get(key) or 0)
                 persist_job(job)

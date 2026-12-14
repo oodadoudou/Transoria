@@ -98,6 +98,13 @@ class Reviewer:
 Steering = tuple[tuple[int, str], ...]
 
 
+@dataclass
+class ReviewPool:
+    gate: asyncio.Semaphore
+    retries: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
+    halted: bool = False
+
+
 @dataclass(frozen=True)
 class TurnContext:
     client: LlmClient
@@ -123,6 +130,7 @@ class TurnContext:
     review_scope: set[str] | None = None
     pending_review_ids: set[str] | None = None
     review_group_limit: int = REVIEW_GROUP
+    review_pool: ReviewPool | None = None
     emit_step_limit: bool = True
     budget_exhausted: Callable[[], bool] = lambda: False
     steering: Callable[[], Steering] = lambda: ()
@@ -714,6 +722,17 @@ def review_key(issues: Sequence[str], focus: str, brief: str, steering: Steering
     return tuple(sorted(set(issues))), "" if focus == brief.strip() else focus, steering
 
 
+_AUTH_ERROR_RE = re.compile(r"(auth|unauthorized|forbidden|invalid[_ ]?api[_ ]?key|401|403|credential)", re.IGNORECASE)
+
+
+def auth_error(exc: LlmRequestError) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status in {401, 403}:
+        return True
+    haystack = f"{getattr(exc, 'code', '') or ''} {exc}"
+    return bool(_AUTH_ERROR_RE.search(haystack))
+
+
 def quota_hint(error: LlmRequestError) -> str:
     """Distinguish a hard plan limit from a transient 429."""
     text = str(error)
@@ -768,8 +787,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         # Bound the amount of work per reasoning call independently of its output length.
         size = min(size, 8)
     groups = _review_groups(workspace, positions, size, contiguous=context.review_scope is not None)
-    gate = asyncio.Semaphore(max(1, reviewer.concurrency))
-    retry_gate = asyncio.Semaphore(2)
+    pool = context.review_pool or ReviewPool(asyncio.Semaphore(max(1, reviewer.concurrency)))
+    stats: Counter[str] = Counter()
     limit_hit = False
     truncations = truncated_tokens = single_limits = 0
     truncated_position: int | None = None
@@ -785,26 +804,32 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         emit("usage", {**TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict(), "phase": "review"})
 
     def interrupted() -> bool:
-        return limit_hit or context.should_stop() or context.newer_instructions() or context.budget_exhausted()
+        return limit_hit or pool.halted or context.should_stop() or context.newer_instructions() or context.budget_exhausted()
 
-    async def attempt(group: Sequence[int], brief: str, depth: int = 0) -> None:
+    async def attempt(group: Sequence[int], brief: str, depth: int = 0, wider: int = 0) -> None:
         nonlocal reviewed, doubts, dropped, limit_hit
         nonlocal single_limits, truncations, truncated_tokens, truncated_position
         if interrupted():
             return
+        options = {"context": wider or width, "issues": issues}
+        if wider:
+            options["can_widen"] = False
         try:
             try:
-                result = await reviewer.review(group, brief, record_usage, issues=issues, context=width)
+                result = await reviewer.review(group, brief, record_usage, **options)
             except LlmRequestError as exc:
                 if exc.code != "review.invalid_reply" or context.review_scope is None or interrupted():
                     raise
+                stats["format_retries"] += 1
                 correction = "上一条审校回复格式无效。请按规定逐行返回 JSON 记录，仅引用待审段落 ID；无发现时只返回 OK。"
-                result = await reviewer.review(group, f"{brief}\n{correction}", record_usage, issues=issues, context=width)
+                result = await reviewer.review(group, f"{brief}\n{correction}", record_usage, **options)
         except LlmRequestError as exc:
             usage = getattr(exc, "usage", None)
             if usage is not None:
                 record_usage(usage)
             hint = quota_hint(exc)
+            if context.review_pool and (hint or auth_error(exc)):
+                pool.halted = True
             if hint:
                 limit_hit = True
                 exc = LlmRequestError(hint, code="llm.quota_exhausted")
@@ -816,9 +841,10 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 if not interrupted() and len(group) > 1 and (scoped or depth == 0 or (depth == 1 and len(group) > 8)):
                     half = len(group) // 2
                     # Restrict recovery traffic even on profiles with high concurrency.
-                    async with retry_gate if depth == 0 else nullcontext():
+                    stats["length_splits"] += 1
+                    async with pool.retries if depth == 0 else nullcontext():
                         for part in (group[:half], group[half:]):
-                            await attempt(part, brief, depth + 1)
+                            await attempt(part, brief, depth + 1, wider)
                     return
                 single_limits += 1
                 if len(group) == 1:
@@ -826,10 +852,11 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 if not scoped or (single_limits >= 2 and not reviewed):
                     limit_hit = True
             if exc.code == "llm.content_filter" and len(group) > 1 and not interrupted():
+                stats["filter_splits"] += 1
                 # Narrow a provider block down to the paragraphs that trigger it.
                 half = len(group) // 2
                 for part in (group[:half], group[half:]):
-                    await attempt(part, brief, depth)
+                    await attempt(part, brief, depth, wider)
                 return
             errors.append(exc)
             failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
@@ -857,10 +884,16 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 receipts.update(result.reviewed)
             if result.reviewed and context.on_coverage is not None:
                 context.on_coverage("review", result.reviewed, context.check_name)
+            if result.more_context and not wider and not interrupted():
+                extra = [pos for pos in group if workspace.segments[pos].segment_id in result.more_context]
+                if extra:
+                    stats["context_requests"] += 1
+                    stats["context_segments"] += len(extra)
+                    await attempt(extra, brief, depth, max(width, *result.more_context.values()))
         emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": reviewed, "total": len(positions)})
 
     async def run(group: Sequence[int]) -> None:
-        async with gate:
+        async with pool.gate:
             if interrupted():
                 return
             context.refresh()
@@ -890,9 +923,10 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
             and len(errors) == 1 and errors[0].code == "llm.length_truncated" and not interrupted()):
         errors.pop()
         failures.pop()
+        stats["single_retries"] += 1
         await run([truncated_position])
     # Route quota and persistent truncation to the job even if a sibling failed first.
-    errors.sort(key=lambda error: (not quota_hint(error), error.code != "llm.length_truncated"))
+    errors.sort(key=lambda error: (not quota_hint(error), not auth_error(error), error.code != "llm.length_truncated"))
     by_issue = Counter(suggestion.issue for suggestion in suggestions)
     lines = [
         f"reviewed {reviewed}/{len(positions)} segments "
@@ -929,7 +963,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         partial=0 < reviewed < len(positions),
         batch={"reviewed": reviewed, "total": len(positions), "failed": len(failures),
                "error": str(errors[0])[:300] if errors else "",
-               "truncations": truncations, "truncated_output_tokens": truncated_tokens},
+               "truncations": truncations, "truncated_output_tokens": truncated_tokens, **stats},
         proposals=tuple(suggestions),
         rejections=tuple(rejections),
     )

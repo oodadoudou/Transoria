@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from transoria.domain import Language
 from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
@@ -58,6 +58,7 @@ class ReviewBatchOutcome:
     dropped: int = 0
     unresolved: tuple[str, ...] = ()
     cast: tuple[tuple[str, ...], ...] = ()
+    more_context: Mapping[str, int] = field(default_factory=dict)
 
 
 def _file_of(segment_id: str) -> str:
@@ -189,6 +190,7 @@ async def review_positions(
     on_usage: Callable[[TokenUsage], None] | None = None,
     context_size: int = 0,
     can_widen: bool = True,
+    defer_widen: bool = False,
     collect_cast: bool = False,
     picks: Sequence[ReviewPick] = (),
 ) -> ReviewBatchOutcome:
@@ -371,7 +373,13 @@ async def review_positions(
             if strict_reply and proposal.unplaced:
                 unresolved.add(item.segment_id)
             rejections.append(outcome)
-    if widen:
+    if widen and defer_widen:
+        # A conflicting edit and request for more evidence must not produce two decisions.
+        suggestions = [s for s in suggestions if s.segment_id not in widen]
+        questions = [q for q in questions if q.segment_id not in widen]
+        cast = [row for row in cast if row[0] not in widen]
+        unresolved.difference_update(widen)
+    elif widen:
         local = {item.segment_id: position for item, position in zip(items, positions)}
         wider = await review_positions(
             client=client, model=model, system_prompt=base_prompt, book=book,
@@ -387,8 +395,11 @@ async def review_positions(
         questions.extend(wider.questions)
         dropped += wider.dropped
         unresolved.update(wider.unresolved)
+    # The assistant saves completed siblings before paying for wider context.
+    pending = widen if defer_widen else {}
     return ReviewBatchOutcome(
-        reviewed=tuple(item.segment_id for item in items if item.segment_id not in unresolved),
+        reviewed=tuple(item.segment_id for item in items if item.segment_id not in unresolved and item.segment_id not in pending),
+        more_context=pending,
         unresolved=tuple(sorted(unresolved)),
         cast=tuple(row for row in cast if row[0] not in unresolved),
         suggestions=tuple(suggestions),

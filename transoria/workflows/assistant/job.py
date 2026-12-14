@@ -14,9 +14,11 @@ from transoria.llm.client import LlmRequestError
 from transoria.llm.tools import ChatMessage
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
+    ReviewPool,
     TurnContext,
     message_from_dict,
     message_to_dict,
+    auth_error,
     quota_hint,
     run_batch_unit,
     run_turn,
@@ -25,6 +27,7 @@ from transoria.workflows.assistant.tools import OpProposal
 from transoria.workflows.translation.review import ReviewSuggestion
 from transoria.workflows.assistant.workspace import Workspace
 
+MAX_PARALLEL_UNITS = 3
 MAX_UNIT_SEGMENTS = 400
 MAX_UNIT_RETRIES = 3
 MAX_RELAYS_PER_UNIT = 4
@@ -32,7 +35,6 @@ MAX_NO_PROGRESS_ROUNDS = 2
 DEFAULT_BACKOFF_SECONDS = 1.5
 MAX_BACKOFF_SECONDS = 15.0
 
-_AUTH_ERROR_RE = re.compile(r"(auth|unauthorized|forbidden|invalid[_ ]?api[_ ]?key|401|403|credential)", re.IGNORECASE)
 _TRANSIENT_ERROR_RE = re.compile(r"(rate[_ ]?limit|429|timeout|timed out|502|503|504|500|overload|connection|temporar)", re.IGNORECASE)
 
 
@@ -452,14 +454,6 @@ def build_job(
     )
 
 
-def _is_auth_error(exc: LlmRequestError) -> bool:
-    status = getattr(exc, "status_code", None)
-    if status in {401, 403}:
-        return True
-    haystack = f"{getattr(exc, 'code', '') or ''} {exc}"
-    return bool(_AUTH_ERROR_RE.search(haystack))
-
-
 def _is_transient_error(exc: LlmRequestError) -> bool:
     if getattr(exc, "retryable", False):
         return True
@@ -659,31 +653,25 @@ async def run_job(
     persist_job(job)
     context.emit("plan", {"steps": job.plan_steps()})
 
-    stalled_units = 0
-    while True:
-        if context.should_stop():
-            for u in job.units:
-                if u.status == "running":
-                    u.status = "pending"
-            job.status = "paused"
-            job.pause_reason = "user_paused"
-            job.recovery_hint = "任务已暂停，已生成的结果可立即审阅，或随时从检查点继续。"
-            job.updated_at = _now()
-            persist_job(job)
-            context.emit("plan", {"steps": job.plan_steps()})
-            return job
+    concurrency = max(1, context.reviewer.concurrency) if context.reviewer else 1
+    pool = ReviewPool(asyncio.Semaphore(concurrency))
+    stalled: set[str] = set()
+    total_segments = sum(u.segment_count for u in job.units)
 
-        unit = job.next_pending()
-        if unit is None:
-            break
+    def emit_progress(kind: str, data: Mapping[str, object]) -> None:
+        # Concurrent chapters finish out of order. Show one monotonically increasing count.
+        if kind == "doing" and data.get("tool") == "batch_review" and "total" in data:
+            data = {**data, "done": job.coverage.summary()["reviewed_total"], "total": total_segments}
+        context.emit(kind, data)
 
+    async def process(unit: WorkUnit, parallel: bool) -> None:
         unit_ids = _unit_segment_ids(unit, context.workspace)
         if not unit_ids:
             unit.status = "failed"
             unit.error = "目标文件或原段落区间不可用，请重新定位目标文件后重试。"
             unit.uncovered_ranges = [{"start_id": unit.start_id, "end_id": unit.end_id, "count": unit.segment_count}]
             persist_job(job)
-            continue
+            return
         unit.status = "running"
         unit.error = ""
         unit.uncovered_ranges = []
@@ -746,7 +734,8 @@ async def run_job(
             client=context.client,
             model=context.model,
             workspace=context.workspace,
-            emit=context.emit,
+            emit=emit_progress if parallel else context.emit,
+            review_pool=pool if parallel else None,
             save=save_proposals,
             should_stop=context.should_stop,
             reviewer=context.reviewer,
@@ -811,6 +800,9 @@ async def run_job(
         consecutive_no_progress = 0
 
         while not unit_finished:
+            if parallel and (job.status != "running" or pool.halted or context.steering()):
+                unit.status = "pending"
+                return
             if context.should_stop():
                 unit.status = "pending"
                 job.status = "paused"
@@ -818,7 +810,7 @@ async def run_job(
                 job.recovery_hint = "任务已暂停，可从未完成区间继续。"
                 job.updated_at = _now()
                 persist_job(job)
-                return job
+                return
 
             missing_before = _uncovered_ids(job, unit, unit_ids)
             if not missing_before:
@@ -838,7 +830,7 @@ async def run_job(
                 job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可从未完成区间继续。"
                 job.updated_at = _now()
                 persist_job(job)
-                return job
+                return
 
             remaining_ranges = _contiguous_ranges(missing_before, context.workspace)
             reviewed_before = len(unit_ids) - len(missing_before)
@@ -849,7 +841,8 @@ async def run_job(
 
             round_messages = list(previous_round)
             try:
-                if (job.delegated_request or job.issues) and context.reviewer and not resume_history and not context.steering():
+                if parallel or ((job.delegated_request or job.issues) and context.reviewer
+                                and not resume_history and not context.steering()):
                     result = await run_batch_unit(unit_context, missing_before[0], missing_before[-1],
                                                   f"{job.id}-{unit.id}-{job.rounds}-{unit.attempts}")
                 else:
@@ -874,14 +867,17 @@ async def run_job(
                         rewrite=lambda msgs: (round_messages.clear(), round_messages.extend(msgs)),
                         max_steps=job.max_steps_per_round,
                     )
-                stalled_units = 0
             except LlmRequestError as exc:
+                if parallel and job.status != "running":
+                    unit.status = "pending"
+                    return
                 if (exc.code == "llm.length_truncated" and not quota_hint(exc)
                         and not context.should_stop() and not _check_budget(job, get_tokens_used)):
                     # Preserve isolated gaps for retry. Only a sustained outage should
                     # stop independent chapters from being reviewed.
-                    stalled_units = stalled_units + 1 if len(pending_ids) == len(missing_before) else 0
-                    if stalled_units < 2:
+                    if len(pending_ids) == len(missing_before):
+                        stalled.add(unit.id)
+                    if not any(a.id in stalled and b.id in stalled for a, b in zip(job.units, job.units[1:])):
                         unit.status = "failed"
                         unit.uncovered_ranges = _contiguous_ranges(_uncovered_ids(job, unit, unit_ids), context.workspace)
                         unit.error = str(exc)[:300]
@@ -892,6 +888,7 @@ async def run_job(
                 if exc.code == "llm.length_truncated" or quota_hint(exc):
                     unit.status = "pending"
                     unit.uncovered_ranges = _contiguous_ranges(_uncovered_ids(job, unit, unit_ids), context.workspace)
+                    pool.halted = True
                     job.status = "paused"
                     if context.should_stop():
                         job.pause_reason = "user_paused"
@@ -907,15 +904,15 @@ async def run_job(
                         job.recovery_hint = "服务商截断了回复，已保存进度。续查将只处理未完成的段落。"
                     job.updated_at = _now()
                     persist_job(job)
-                    return job
-                if _is_auth_error(exc):
+                    return
+                if auth_error(exc):
                     unit.status = "pending"
                     job.status = "paused"
                     job.pause_reason = "auth_failed"
                     job.recovery_hint = f"模型凭证或权限失效（{str(exc)[:160]}），修复配置后可从未完成区间继续。"
                     job.updated_at = _now()
                     persist_job(job)
-                    return job
+                    return
                 if _is_transient_error(exc) and unit.attempts < MAX_UNIT_RETRIES:
                     previous_round = []
                     delivered.clear()
@@ -946,6 +943,9 @@ async def run_job(
                 fragments.clear()
                 delivered.clear()
             job.rounds += 1
+            if parallel and pending_ids and (job.status != "running" or pool.halted or context.steering()):
+                unit.status = "pending"
+                return
             if result.budget_exceeded:
                 continue  # The round budget guard persists the paused checkpoint.
             if result.stopped:
@@ -955,7 +955,7 @@ async def run_job(
                 job.recovery_hint = "任务已暂停，可从未完成区间继续。"
                 job.updated_at = _now()
                 persist_job(job)
-                return job
+                return
 
             missing_after = _uncovered_ids(job, unit, unit_ids)
             reviewed_after = len(unit_ids) - len(missing_after)
@@ -1002,6 +1002,58 @@ async def run_job(
                 relay_note = f"上一轮达到步数上限，后端已自动接棒（第 {unit.relays + 1} 轮），请继续处理上方列出的待审剩余区间。"
             else:
                 relay_note = f"本单元尚有 {len(missing_after)} 段未通过工具实际审校，请针对上方待审剩余区间调用工具完成核查。"
+
+    # Only direct scoped reviews can share a window. A planning turn owns the
+    # single tool checkpoint. Budgeted runs retain their original dispatch bounds.
+    active: dict[asyncio.Task, WorkUnit] = {}
+
+    def can_share(unit: WorkUnit) -> bool:
+        if (concurrency < 2 or not (job.delegated_request or job.issues)
+                or job.budget_tokens or job.pending_turn or context.steering()
+                or unit is resume_small or unit.segment_count <= 8):
+            return False
+        pos = context.workspace.position
+        return all(other.book_id == unit.book_id and pos.get(other.end_id, len(pos)) < pos.get(unit.start_id, -1)
+                   for other in active.values())
+
+    try:
+        while job.status == "running":
+            unit = job.next_pending()
+            if unit is not None and not context.should_stop() and not pool.halted:
+                if len(active) < MAX_PARALLEL_UNITS and can_share(unit):
+                    unit.status = "running"
+                    active[asyncio.create_task(process(unit, True))] = unit
+                    continue
+                if not active:
+                    await process(unit, False)
+                    continue
+            if not active:
+                break
+            finished, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                del active[task]
+                task.result()
+        # A pause stops dispatch. Keep successful replies that are already in flight.
+        if active:
+            await asyncio.gather(*active)
+    finally:
+        for task in active:
+            task.cancel()
+        if active:
+            await asyncio.gather(*active, return_exceptions=True)
+
+    if context.should_stop() or job.status == "paused":
+        for unit in job.units:
+            if unit.status == "running":
+                unit.status = "pending"
+        if job.status != "paused":
+            job.status = "paused"
+            job.pause_reason = "user_paused"
+            job.recovery_hint = "任务已暂停，已生成的结果可立即审阅，或随时从检查点继续。"
+        job.updated_at = _now()
+        persist_job(job)
+        context.emit("plan", {"steps": job.plan_steps()})
+        return job
 
     counts = job.counts()
     job.status = "partial" if counts["failed"] > 0 else "completed"
