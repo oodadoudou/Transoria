@@ -55,12 +55,7 @@ const PROVIDER_OPTIONS: Array<{ id: ProviderFormat; label: string }> = [
   { id: "custom", label: "Custom" },
 ];
 
-const THINKING_OPTIONS: Array<{ id: ThinkingLevel; label: string }> = [
-  { id: "off", label: "Off" },
-  { id: "low", label: "Low" },
-  { id: "medium", label: "Medium" },
-  { id: "high", label: "High" },
-];
+const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high"];
 
 const INLINE_PROBE_TIMEOUT_MS = 30_000;
 
@@ -820,7 +815,7 @@ function FormStep({
             <span className={styles.formatLabel}>{model.thinkingLevel}</span>
             <Segmented<ThinkingLevel>
               ariaLabel={model.thinkingLevel}
-              options={THINKING_OPTIONS}
+              options={THINKING_LEVELS.map((id) => ({ id, label: model.thinking[id] }))}
               value={draft.thinking_level}
               onChange={(v) => update("thinking_level", v)}
             />
