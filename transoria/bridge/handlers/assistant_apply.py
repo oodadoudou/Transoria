@@ -20,6 +20,7 @@ from transoria.workflows.translation.review import duplicates_translated_sentenc
 from transoria.workflows.translation.rules import rule_flag
 from transoria.workflows.assistant import epub_ops, exports
 from transoria.workflows.assistant.align import align_books, file_sha256, normalize_work_name, original_windows
+from transoria.workflows.assistant.recurring import changed_span, group_pending
 from transoria.workflows.assistant.relations import relation_lines, relation_rows
 from transoria.workflows.assistant.books import backup_copy, load_book, write_book_edits
 from transoria.workflows.assistant.tables import (
@@ -250,18 +251,11 @@ def _merge_sentence(before: str, after: str, current: str) -> str | None:
     return "".join(live)
 
 
-def _span(before: str, after: str) -> tuple[int, int, str]:
-    start = 0
-    while start < min(len(before), len(after)) and before[start] == after[start]:
-        start += 1
-    end, new_end = len(before), len(after)
-    while end > start and new_end > start and before[end - 1] == after[new_end - 1]:
-        end -= 1
-        new_end -= 1
-    return start, end, after[start:new_end]
-
-
 def alternatives(items: Sequence[dict]) -> list[dict]:
+    return group_pending(mark_alternatives(items))
+
+
+def mark_alternatives(items: Sequence[dict]) -> list[dict]:
     """Mark overlapping options for display, without persisting transient choices."""
     groups: dict[tuple[str, str], list[tuple[int, int, str]]] = {}
     competing = set()
@@ -272,7 +266,7 @@ def alternatives(items: Sequence[dict]) -> list[dict]:
         before = entry["original_dst"]
         if entry.get("conflict_dst", before) != before:
             continue
-        start, end, _ = _span(before, entry["suggested_dst"])
+        start, end, _ = changed_span(before, entry["suggested_dst"])
         siblings = groups.setdefault((entry["segment_id"], before), [])
         for left, right, other in siblings:
             if start == left or (start < right and left < end):
@@ -288,7 +282,7 @@ def _combine_fragments(entries: Sequence[dict[str, object]], current: str) -> li
         before, after = str(entry["original_dst"]), str(entry["suggested_dst"])
         if before != current or "conflict_dst" in entry:
             return []
-        spans.append((*_span(before, after), entry))
+        spans.append((*changed_span(before, after), entry))
     steps = []
     boundary = len(current) + 1
     for start, end, replacement, entry in sorted(spans, key=lambda span: span[0], reverse=True):

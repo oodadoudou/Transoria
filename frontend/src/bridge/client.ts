@@ -775,6 +775,7 @@ interface ProposalBase {
 }
 
 export interface TextProposal extends ProposalBase {
+  group_issue?: ReviewIssue;
   term?: string;
   term_to?: string;
   reference_kind?: "candidate";

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import zipfile
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -364,33 +365,30 @@ def align_books(
     t_norm = [_norm_text(dst) for _lid, _src, dst in targets]
     r_norm = [_norm_text(dst) for _lid, _src, dst in refs]
 
-    ref_by_norm: dict[str, list[int]] = {}
-    for r_idx, norm in enumerate(r_norm):
-        if norm:
-            ref_by_norm.setdefault(norm, []).append(r_idx)
-
-    # Pass 1: find strong unique exact anchors, then resolve repeated exact anchors monotonically.
-    anchors: dict[int, int] = {}
-    last_r = -1
-    for t_idx, norm in enumerate(t_norm):
-        if not norm:
+    # A corrected line can now match a sentence hundreds of pages later. Choose
+    # a longest ordered chain of unique pairs before considering repeated lines.
+    left_counts, right_counts = Counter(t_norm), Counter(r_norm)
+    unique = {v: i for i, v in enumerate(r_norm) if v and right_counts[v] == 1}
+    tails: list[int] = []
+    ends: list[int] = []
+    previous: dict[int, int] = {}
+    for i, value in enumerate(t_norm):
+        if left_counts[value] != 1 or value not in unique:
             continue
-        positions = ref_by_norm.get(norm)
-        if not positions:
-            continue
-        if len(positions) == 1:
-            r_idx = positions[0]
-            if r_idx > last_r:
-                anchors[t_idx] = r_idx
-                last_r = r_idx
-        elif len(norm) >= 4:
-            chosen = next((pos for pos in positions if pos > last_r), None)
-            if chosen is not None:
-                anchors[t_idx] = chosen
-                last_r = chosen
-
-    # Ensure strictly monotonic anchors using LIS if any unique anchor jumped out of order.
-    anchor_pairs = sorted(anchors.items())
+        j = unique[value]
+        slot = bisect_left(tails, j)
+        previous[i] = ends[slot - 1] if slot else -1
+        if slot == len(tails):
+            tails.append(j)
+            ends.append(i)
+        else:
+            tails[slot], ends[slot] = j, i
+    anchor_pairs: list[tuple[int, int]] = []
+    cursor = ends[-1] if ends else -1
+    while cursor != -1:
+        anchor_pairs.append((cursor, unique[t_norm[cursor]]))
+        cursor = previous[cursor]
+    anchor_pairs.reverse()
     result: dict[str, AlignedSegment] = {}
     for t_idx, r_idx in anchor_pairs:
         t_lid = targets[t_idx][0]
@@ -409,6 +407,9 @@ def align_books(
                 result[targets[t_idx][0]] = AlignedSegment(ref_local_id="", src="", confidence=0.0, reliable=False)
             continue
         # Bound search window when gap is large (e.g. extra frontmatter at start/end of book).
+        # Between equal-sized anchors, a long unchanged neighbour can dominate
+        # a merged similarity score and consume the wrong source for a short line.
+        balanced = len(t_indices) == len(r_indices)
         r_cursor = r_indices[0]
         t_pos = 0
         while t_pos < len(t_indices):
@@ -420,7 +421,9 @@ def align_books(
                 t_pos += 1
                 continue
 
-            window_end = min(r_end, r_cursor + 25)
+            if balanced:
+                r_cursor = r_indices[t_pos]
+            window_end = min(r_end, r_cursor + (1 if balanced else 25))
             best_score = 0.0
             best_kind = ""
             best_r = -1
@@ -431,13 +434,13 @@ def align_books(
                 if score > best_score:
                     best_score, best_kind, best_r = score, "1:1", r_idx
                 # 1:2 (target merged two ref segments)
-                if r_idx + 1 < window_end:
+                if r_idx + 1 < window_end and r_norm[r_idx] and r_norm[r_idx + 1]:
                     merged_r = r_norm[r_idx] + r_norm[r_idx + 1]
                     score_12 = _dice(norm_t, merged_r)
                     if score_12 > best_score + 0.05:
                         best_score, best_kind, best_r = score_12, "1:2", r_idx
                 # 2:1 (target split one ref segment into two)
-                if t_pos + 1 < len(t_indices):
+                if not balanced and t_pos + 1 < len(t_indices) and t_norm[t_indices[t_pos + 1]]:
                     merged_t = norm_t + t_norm[t_indices[t_pos + 1]]
                     score_21 = _dice(merged_t, r_norm[r_idx])
                     if score_21 > best_score + 0.05:

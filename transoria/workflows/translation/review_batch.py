@@ -29,6 +29,15 @@ MAX_CONTEXT = 120
 
 
 @dataclass(frozen=True)
+class ReviewPick:
+    segment_id: str
+    old: str
+    new: str
+    issue: str
+    term: str = ""
+
+
+@dataclass(frozen=True)
 class ContextQuestion:
     segment_id: str
     question: str
@@ -82,6 +91,36 @@ def matched_terms(glossary: Glossary | None, items: Sequence[ReviewItem]) -> lis
         for entry in glossary.match(item.src):
             terms[(entry.src, entry.dst)] = GlossaryTerm(src=entry.src, dst=entry.dst, info=entry.info)
     return list(terms.values())
+
+
+def _expand_picks(lines: list[str], picks: Sequence[ReviewPick]) -> list[str]:
+    """The model may only select offered occurrences, with its own supporting reason."""
+    expanded = []
+    used = set()
+    for line in lines:
+        record = _parse_json_line(line) if '"pick"' in line else None
+        if not isinstance(record, Mapping) or "pick" not in record:
+            expanded.append(line)
+            continue
+        indices, reason = record.get("pick"), record.get("reason")
+        if type(indices) is int:
+            indices = [indices]
+        if (set(record) != {"pick", "reason"} or not isinstance(reason, str) or not reason.strip()
+                or not isinstance(indices, list) or not indices or len(indices) > len(picks)
+                or not all(type(i) is int and 1 <= i <= len(picks) for i in indices)):
+            raise LlmRequestError("Invalid recurring edit selection", code="review.invalid_reply")
+        selected = [picks[i - 1] for i in indices]
+        if len({(p.old, p.new, p.issue, p.term) for p in selected}) > 1:
+            raise LlmRequestError("Invalid recurring edit group", code="review.invalid_reply")
+        for index in indices:
+            if index in used:
+                continue
+            used.add(index)
+            p = picks[index - 1]
+            expanded.append(json.dumps(dict(id=p.segment_id, old=p.old, new=p.new, issue=p.issue,
+                                            term=p.term, term_to=p.new if p.term else "", reason=reason),
+                                       ensure_ascii=False))
+    return expanded
 
 
 def _expand_name_groups(lines: list[str], items: Mapping[str, ReviewItem]) -> list[str]:
@@ -151,6 +190,7 @@ async def review_positions(
     context_size: int = 0,
     can_widen: bool = True,
     collect_cast: bool = False,
+    picks: Sequence[ReviewPick] = (),
 ) -> ReviewBatchOutcome:
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
@@ -208,6 +248,16 @@ async def review_positions(
         user_prompt += "\n\n[Original candidates]\n" + json.dumps(
             {"windows": windows, "passages": candidates}, ensure_ascii=False, separators=(",", ":")
         )
+    if strict_reply and picks:
+        picks = [p for p in picks if p.segment_id in reviewed and (not allowed_issues or p.issue in allowed_issues)]
+        if picks:
+            options = [[i, p.segment_id, p.old, p.new, p.issue] for i, p in enumerate(picks, 1)]
+            user_prompt += (
+                "\n\n[Optional corrections: number,id,old,new,issue] "
+                "Verify speaker, referent and role locally. Preserve aliases and literal titles. Skip doubts. "
+                'For identical verified fixes only: {"pick":[1,2],"reason":"shared evidence"}. Other edits as usual.\n'
+                + json.dumps(options, ensure_ascii=False, separators=(",", ":"))
+            )
     if review_brief:
         user_prompt = f"[Review instructions]\n{review_brief}\n\n{user_prompt}"
     response = await client.chat(
@@ -253,7 +303,7 @@ async def review_positions(
 
         if not lines:
             raise LlmRequestError("Invalid review reply: expected edit records or OK", code="review.invalid_reply")
-        for line in _expand_name_groups(lines, by_id):
+        for line in _expand_name_groups(_expand_picks(lines, picks), by_id):
             parsed = parse_review_reply(line, items=translations)
             if parsed:
                 if allowed_issues and parsed[0].issue not in allowed_issues:
@@ -329,7 +379,7 @@ async def review_positions(
             source_language=source_language, target_language=target_language, log_label=log_label,
             review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
             on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
-            collect_cast=collect_cast,
+            collect_cast=collect_cast, picks=picks,
         )
         cast.extend(wider.cast)
         suggestions.extend(wider.suggestions)
@@ -353,6 +403,7 @@ __all__ = [
     "CONTEXT_AFTER",
     "CONTEXT_BEFORE",
     "ReviewBatchOutcome",
+    "ReviewPick",
     "context_items",
     "matched_terms",
     "review_positions",

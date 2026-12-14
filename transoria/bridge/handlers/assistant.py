@@ -22,6 +22,7 @@ from transoria.bridge.handlers.assistant_apply import (
     alternatives,
     language,
     load_workspace,
+    mark_alternatives,
     operation_detail,
     reconcile_pending,
 )
@@ -47,7 +48,8 @@ from transoria.workflows.assistant.job import (
 )
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
 from transoria.workflows.assistant.relations import draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines
-from transoria.workflows.assistant.renames import describe_renames, name_conflict, name_renames
+from transoria.workflows.assistant.recurring import RecurringEdits
+from transoria.workflows.assistant.renames import describe_renames, name_conflict, name_renames, title_change
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     SUMMARY_LEAD,
@@ -231,6 +233,8 @@ def _name_conflict(
 ) -> UncertaintyProposal | None:
     if not isinstance(proposal, ReviewSuggestion) or not (proposal.term and proposal.term_to):
         return None
+    if title_change(proposal.original_dst, proposal.suggested_dst) and (entry.get("work"), proposal.term) not in known:
+        return None
     found = name_conflict(proposal.term, proposal.term_to, proposal.suggested_dst, str(entry.get("work", "")), known)
     if found is None:
         return None
@@ -371,9 +375,14 @@ def build_assistant_handlers(
         emit(session, "proposals", {"count": len(proposals) - len(skipped)})
         return skipped
 
-    def known_renames(session: Session, workspace: Workspace, book_id: str) -> list[str]:
+    def known_renames(
+        session: Session, workspace: Workspace, book_id: str, recurring: RecurringEdits | None = None,
+    ) -> list[str]:
         with session.store_lock:
-            items, _rejected = store.read_proposals(session)
+            items, rejected = store.read_proposals(session)
+        if recurring:
+            items = mark_alternatives(items)
+            recurring.refresh(book_id, items, rejected)
         book = workspace.books[book_id]
         known = name_renames(items)
         for term, _ in book.core_names:
@@ -432,7 +441,9 @@ def build_assistant_handlers(
             emit(session, "uncertainties", {"count": added})
         return added
 
-    def reviewer(session: Session, workspace: Workspace, model: ModelConfig, client) -> Reviewer:
+    def reviewer(
+        session: Session, workspace: Workspace, model: ModelConfig, client, recurring: RecurringEdits | None = None,
+    ) -> Reviewer:
         settings = service.settings_store.load_all()
         preset = service._resolve_prompt_preset(
             settings.app.active_translation_review_prompt_id, kind=PromptKind.TRANSLATION_REVIEW
@@ -528,6 +539,7 @@ def build_assistant_handlers(
                 context_size=context,
                 strict_reply=True,
                 collect_cast=collect,
+                picks=recurring.picks(positions, issues) if recurring else (),
                 on_usage=on_usage,
                 book=snapshots[first.book],
                 positions=[local_positions[position] for position in positions],
@@ -729,6 +741,7 @@ def build_assistant_handlers(
 
         async def main() -> None:
             try:
+                recurring = RecurringEdits(workspace, [(u.start_id, u.end_id) for u in job.units], job.created_at)
                 await run_job(
                     job,
                     TurnContext(
@@ -739,9 +752,9 @@ def build_assistant_handlers(
                         save=lambda proposals: save(session, workspace, proposals),
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
-                        reviewer=reviewer(session, workspace, model, client),
+                        reviewer=reviewer(session, workspace, model, client, recurring),
                         refresh=lambda: refresh(session, workspace),
-                        known_renames=lambda book_id: known_renames(session, workspace, book_id),
+                        known_renames=lambda book_id: known_renames(session, workspace, book_id, recurring),
                         steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                         instructions=settings.assistant.instructions,
                         identity=identity,

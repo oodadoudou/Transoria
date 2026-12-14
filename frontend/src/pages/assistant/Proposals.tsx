@@ -51,7 +51,7 @@ interface Unit {
 
 function sectionKey(item: AssistantProposal, multiBook: boolean): string {
   if (item.kind !== "text") return `${item.kind}:${item.source}`;
-  const issue = ISSUE_ORDER.includes(item.issue) ? item.issue : "other";
+  const issue = item.group_issue ?? (ISSUE_ORDER.includes(item.issue) ? item.issue : "other");
   return multiBook ? `text:${item.source}:${issue}` : `text:${issue}`;
 }
 
@@ -92,7 +92,8 @@ export function buildSections(
       section.entries.push({ kind: "single", item });
       continue;
     }
-    const batchId = inferred?.key ?? `${key}|${group}`;
+    const term = item.kind === "text" && item.group_issue === "name" ? item.term : "";
+    const batchId = inferred?.key ?? JSON.stringify([key, group, term, item.kind === "text" && !!item.group_issue]);
     const members = batches.get(batchId);
     if (members) {
       members.push(item);
@@ -201,7 +202,7 @@ export function Proposals({
       buildSections(visible, (item, multiBook) => {
         if (item.kind === "row") return item.source_label || m.table;
         if (item.kind === "op") return `${m.epubOps} · ${item.source_label}`;
-        const issue = issues[ISSUE_ORDER.includes(item.issue) ? item.issue : "other"];
+        const issue = issues[item.group_issue ?? (ISSUE_ORDER.includes(item.issue) ? item.issue : "other")];
         return multiBook ? `${item.source_label} · ${issue}` : issue;
       }),
     [visible, issues, m.table, m.epubOps],
