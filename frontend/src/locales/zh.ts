@@ -1713,6 +1713,7 @@ export const zh: Messages = {
     addNote: "加入工作要求",
     noteAdded: "已加入",
     proposals: "修改建议",
+    diffBefore: "修改前", diffAfter: "修改后",
     noProposals: "暂无修改建议",
     accept: "采用",
     edit: "修改后采用",

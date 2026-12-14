@@ -1757,6 +1757,7 @@ export const en: Messages = {
     addNote: "Add to instructions",
     noteAdded: "Added",
     proposals: "Proposed edits",
+    diffBefore: "Before", diffAfter: "After",
     noProposals: "No proposed edits",
     accept: "Apply",
     edit: "Edit and apply",

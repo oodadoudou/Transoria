@@ -1161,6 +1161,7 @@ export interface Messages {
     addNote: string;
     noteAdded: string;
     proposals: string;
+    diffBefore: string; diffAfter: string;
     noProposals: string;
     accept: string;
     edit: string;

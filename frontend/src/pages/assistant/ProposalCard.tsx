@@ -1,15 +1,14 @@
 import { BookOpen } from "lucide-react";
-import { Fragment, useState, type MouseEvent, type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import type { AssistantProposal, OpProposal, RowProposal } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, CloseIcon, EditIcon, UndoIcon } from "@/components/Icon";
 import { format, useMessages } from "@/locales";
-import { splitDiff } from "../translation/AiReviewPanel";
+import { comparisonParts } from "./comparisonParts";
 import styles from "./Panels.module.css";
 
 export type ResolveAction = "accept" | "reject" | "undo";
 export type Resolve = (action: ResolveAction, ids: string[], editedDst?: string, expectedDst?: string) => void;
 
-const CONTEXT_CHARS = 40;
 const SHOWN_FILES = 3;
 
 interface SelectableProps {
@@ -32,36 +31,19 @@ export function localId(segmentId: string): string {
 }
 
 export function InlineDiff({ before, after, hunks }: { before: string; after: string; hunks?: [number, number, string][] }) {
-  if (hunks && hunks.length > 1) {
-    // Offsets count code points, as the backend does.
-    const chars = Array.from(before);
-    const cut = (start: number, end?: number) => chars.slice(start, end).join("");
-    const head = cut(0, hunks[0][0]);
-    const tail = cut(hunks[hunks.length - 1][1]);
-    return (
-      <p className={styles.inlineDiff} title={after}>
-        {head.length > CONTEXT_CHARS ? `…${head.slice(-CONTEXT_CHARS)}` : head}
-        {hunks.map(([start, end, text], index) => (
-          <Fragment key={start}>
-            {index > 0 ? cut(hunks[index - 1][1], start) : null}
-            {end > start ? <del>{cut(start, end)}</del> : null}
-            {text ? <ins>{text}</ins> : null}
-          </Fragment>
-        ))}
-        {tail.length > CONTEXT_CHARS ? `${tail.slice(0, CONTEXT_CHARS)}…` : tail}
-      </p>
-    );
-  }
-  const parts = splitDiff(before, after);
-  const head = parts.before[0];
-  const tail = parts.before[2];
+  const m = useMessages().assistant;
+  const parts = comparisonParts(before, after, hunks);
   return (
-    <p className={styles.inlineDiff} title={after}>
-      {head.length > CONTEXT_CHARS ? `…${head.slice(-CONTEXT_CHARS)}` : head}
-      {parts.before[1] ? <del>{parts.before[1]}</del> : null}
-      {parts.after[1] ? <ins>{parts.after[1]}</ins> : null}
-      {tail.length > CONTEXT_CHARS ? `${tail.slice(0, CONTEXT_CHARS)}…` : tail}
-    </p>
+    <dl className={styles.inlineDiff}>
+      <dt>{m.diffBefore}</dt>
+      <dd title={before}>
+        {parts.map(({ before, after }, i) => before !== after && before ? <del key={i}>{before}</del> : before)}
+      </dd>
+      <dt>{m.diffAfter}</dt>
+      <dd title={after}>
+        {parts.map(({ before, after }, i) => before !== after && after ? <ins key={i}>{after}</ins> : after)}
+      </dd>
+    </dl>
   );
 }
 
