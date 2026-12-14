@@ -1181,6 +1181,7 @@ export interface Messages {
     originalSuggestion: string;
     changedPassage: string;
     alreadyCurrent: string;
+    otherVersionTaken: string;
     reviewConflicts: string;
     reviewApplied: string;
     reviewStatus: string;
@@ -1233,6 +1234,7 @@ export interface Messages {
     addPaths: string;
     confirmVersionChange: string;
     termGlobal: string;
+    termSamePerson: string;
     dropHint: string;
     turnPlan: string;
     checkPassages: string;
@@ -1282,6 +1284,8 @@ export interface Messages {
     termDst: string;
     termNote: string;
     contextOnly: string;
+    confirmed: string;
+    confirmedBy: Record<"core" | "glossary" | "decision", string>;
     alignmentFinding: string;
     currentTranslation: string;
     missingEvidence: string;

@@ -28,6 +28,19 @@ def estimate_tokens_from_text(text: str, *, chars_per_token: float = _DEFAULT_CH
     return max(1, int(len(text) / max(0.1, chars_per_token)))
 
 
+def reasoning_tokens(raw: Mapping[str, object] | None) -> int | None:
+    """Hidden reasoning output, when the provider reports it separately. ``None`` means unknown, not zero."""
+    if not isinstance(raw, Mapping):
+        return None
+    usage, metadata = raw.get("usage"), raw.get("usageMetadata")
+    details = usage.get("completion_tokens_details") if isinstance(usage, Mapping) else None
+    for count in (details.get("reasoning_tokens") if isinstance(details, Mapping) else None,
+                  metadata.get("thoughtsTokenCount") if isinstance(metadata, Mapping) else None):
+        if isinstance(count, (int, float)) and not isinstance(count, bool):
+            return int(count)
+    return None
+
+
 @dataclass(frozen=True)
 class TokenUsage:
     input_tokens: int = 0

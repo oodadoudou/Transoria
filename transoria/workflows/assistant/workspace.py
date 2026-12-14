@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from transoria.domain import Language
+from transoria.workflows.assistant.holds import confirms, decided
 from transoria.workflows.assistant.tables import TableData
 from transoria.workflows.translation.review import GlossaryTerm
 from transoria.workflows.translation.rules import Glossary, rule_flag
@@ -88,6 +89,8 @@ class Workspace:
     term_cache: dict[tuple[str, str], list[Segment]] = field(default_factory=dict, compare=False)
     book_glossaries: dict[str, Glossary] = field(default_factory=dict, compare=False)
     book_records: dict[str, tuple[Mapping[str, object], ...]] = field(default_factory=dict, compare=False)
+    # The user's term decisions, set by the session that loaded this workspace.
+    decisions: tuple[Mapping[str, object], ...] = field(default=(), compare=False)
 
     @classmethod
     def build(
@@ -168,6 +171,29 @@ class Workspace:
 
     def glossary_for(self, book: str) -> Glossary | None:
         return self.book_glossaries.get(book, self.glossary)
+
+    def name_basis(self, book: str, src: str, dst: str, old: str) -> str:
+        """"decision" when the user's decision for ``src`` is ``dst`` and they said ``old`` is the same person.
+
+        Core relations and the glossary name a word, never which person a paragraph's spelling means.
+        """
+        info = self.books.get(book)
+        if info is None or not src or not dst or not confirms(self.decisions, (info.work, src, dst, old)):
+            return ""
+        return "decision" if decided(self.decisions, info.work, src) == dst else ""
+
+    def confirmed_name(self, book: str, src: str) -> str:
+        """The one translation the user's records give ``src``: a decision, else core relations, else the glossary."""
+        info = self.books.get(book)
+        if info is None or not src:
+            return ""
+        if choice := decided(self.decisions, info.work, src):
+            return choice
+        for names in ({dst for name, dst in info.core_names if name == src},
+                      {term.dst for term in self.matched_terms(src, book) if term.src == src}):
+            if names:
+                return next(iter(names)) if len(names) == 1 else ""
+        return ""
 
     def matched_terms(self, src: str, book: str = "") -> list[GlossaryTerm]:
         glossary = self.glossary_for(book)

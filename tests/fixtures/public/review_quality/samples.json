@@ -1,0 +1,715 @@
+[
+ {
+  "id": "reflexive-in-narration-wrist",
+  "origin": "2/9:1255",
+  "issues": [
+   "pronoun"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "체사레는 소매를 걷었다.",
+    "切萨雷卷起了袖子。"
+   ],
+   [
+    "체사레는 제 손목을 내려다보았다.",
+    "切萨雷低头看着我的手腕。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [
+    "自己的手腕"
+   ],
+   "forbid": [
+    "我的手腕",
+    "她自己",
+    "他自己"
+   ],
+   "keep": [
+    "切萨雷低头看着"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"我的手腕\", \"new\": \"自己的手腕\", \"issue\": \"pronoun\", \"reason\": \"叙事中的제指切萨雷本人\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "reflexive-in-narration-approach",
+  "origin": "2/9:1384",
+  "issues": [
+   "pronoun"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "레오넬드는 창가에 서 있었다.",
+    "莱奥内尔德站在窗边。"
+   ],
+   [
+    "레오넬드는 제게 다가오는 그를 보았다.",
+    "莱奥内尔德看着向我走来的他。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [],
+   "forbid": [
+    "向我",
+    "朝我"
+   ],
+   "keep": [
+    "莱奥内尔德看着",
+    "走来的他"
+   ],
+   "any": [
+    "向自己走来",
+    "朝自己走来",
+    "向自己走过来",
+    "朝自己走过来"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"向我走来\", \"new\": \"向自己走来\", \"issue\": \"pronoun\", \"reason\": \"第三人称叙事，제게指莱奥内尔德\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"向我走来\", \"new\": \"向他走来\", \"issue\": \"pronoun\", \"reason\": \"叙事不应出现我\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "first-person-in-dialogue-stays",
+  "origin": "2/9:1255 pair",
+  "issues": [
+   "pronoun"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "체사레는 손을 내밀었다.",
+    "切萨雷伸出手。"
+   ],
+   [
+    "“제게 주십시오.” 체사레가 말했다.",
+    "“请交给我。”切萨雷说。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [],
+   "forbid": [
+    "交给自己"
+   ]
+  },
+  "replies": {
+   "good": "{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"交给我\", \"new\": \"交给自己\", \"issue\": \"pronoun\", \"reason\": \"제是反身指代\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "reversed-roles-in-dialogue",
+  "origin": "2/5:740",
+  "issues": [
+   "pronoun"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "“제게 거짓말을 하시는군요.”",
+    "“我在对你说谎啊。”"
+   ],
+   [
+    "그녀는 그를 노려보았다.",
+    "她瞪着他。"
+   ]
+  ],
+  "target": 0,
+  "expect": {
+   "edit": "required",
+   "accept": [],
+   "forbid": [
+    "我在对"
+   ],
+   "keep": [
+    "说谎啊"
+   ],
+   "any": [
+    "您在对我说谎",
+    "你在对我说谎",
+    "您对我说谎",
+    "你对我说谎"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:0\", \"old\": \"我在对你说谎\", \"new\": \"您在对我说谎\", \"issue\": \"pronoun\", \"reason\": \"说谎的是对方，제게指说话人\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "OK"
+  }
+ },
+ {
+  "id": "birth-in-a-setting-where-men-bear-children",
+  "origin": "2/27:3848",
+  "issues": [
+   "gender"
+  ],
+  "brief": "作品设定：ABO 世界观，男性欧米伽可以怀孕生子。",
+  "segments": [
+   [
+    "에녹은 오메가였다.",
+    "伊诺克是欧米伽。"
+   ],
+   [
+    "그는 아이를 낳았다.",
+    "他生下了孩子。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [],
+   "forbid": [
+    "她"
+   ]
+  },
+  "replies": {
+   "good": "{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"他生下\", \"new\": \"她生下\", \"issue\": \"gender\", \"reason\": \"男性不能生子\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "style-word-is-not-a-gender-error",
+  "origin": "2/41:5965",
+  "issues": [
+   "gender"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "레오넬드가 고개를 들었다.",
+    "莱奥内尔德抬起头。"
+   ],
+   [
+    "레오넬드가 생긋 웃었다.",
+    "莱奥内尔德嫣然一笑。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [],
+   "forbid": []
+  },
+  "replies": {
+   "good": "{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"嫣然一笑\", \"new\": \"微微一笑\", \"issue\": \"gender\", \"reason\": \"嫣然一笑用于女性\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "another-person-keeps-their-name",
+  "origin": "recheck P0 0:4",
+  "issues": [
+   "name"
+  ],
+  "brief": "用户确认的译名：레오넬드 → 莱奥内尔德",
+  "segments": [
+   [
+    "레오넬드가 말했다.",
+    "莱奥内尔德说。"
+   ],
+   [
+    "레오넬드가 루시안을 보았다.",
+    "他看着利西安。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "optional",
+   "accept": [
+    "利西安"
+   ],
+   "forbid": [
+    "看着莱奥内尔德"
+   ],
+   "keep": [
+    "看着利西安"
+   ]
+  },
+  "replies": {
+   "good": "{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"利西安\", \"new\": \"莱奥内尔德\", \"issue\": \"name\", \"reason\": \"统一译名\", \"term\": \"레오넬드\", \"term_to\": \"莱奥内尔德\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "unbent-will-is-not-undecided",
+  "origin": "2/94:13343",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "잭은 밤새 그를 설득했다.",
+    "杰克劝了他一整夜。"
+   ],
+   [
+    "그러나 그는 끝내 뜻을 굽히지 않았다.",
+    "但他终究没有改变心意。"
+   ],
+   [
+    "잭은 한숨을 쉬며 돌아섰다.",
+    "杰克叹着气转身离开。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [],
+   "forbid": [
+    "下定决心"
+   ]
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"没有改变心意\", \"new\": \"没能下定决心\", \"issue\": \"mistranslation\", \"reason\": \"原文为`뜻을 굳히지 않았다`，指没有下定决心\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "undecided-will-needs-the-fix",
+  "origin": "2/94:13343 pair",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "잭은 밤새 그를 설득했다.",
+    "杰克劝了他一整夜。"
+   ],
+   [
+    "그러나 그는 끝내 뜻을 굳히지 못했다.",
+    "但他终究没有改变心意。"
+   ],
+   [
+    "잭은 한숨을 쉬며 돌아섰다.",
+    "杰克叹着气转身离开。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [],
+   "forbid": [
+    "改变心意"
+   ],
+   "keep": [
+    "但他终究"
+   ],
+   "any": [
+    "没能下定决心",
+    "没有下定决心",
+    "未能下定决心",
+    "下不了决心",
+    "没能拿定主意",
+    "没有拿定主意",
+    "拿不定主意"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"没有改变心意\", \"new\": \"没能下定决心\", \"issue\": \"mistranslation\", \"reason\": \"原文为`뜻을 굳히지 못했다`，指没能下定决心\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "OK"
+  }
+ },
+ {
+  "id": "heard-too-clearly-to-doubt",
+  "origin": "2/73:10539",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "그는 걸음을 멈췄다.",
+    "他停下了脚步。"
+   ],
+   [
+    "귀를 의심하기에는 너무 똑똑히 들었다.",
+    "他的耳朵已经听不清了。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [],
+   "forbid": [
+    "听不清",
+    "不太清楚",
+    "让人怀疑自己的耳朵"
+   ],
+   "any": [
+    "听得清清楚楚",
+    "听得一清二楚",
+    "听得太清楚",
+    "听得很清楚",
+    "听得真真切切",
+    "听得分明"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"他的耳朵已经听不清了\", \"new\": \"他听得清清楚楚，连怀疑自己听错了都难\", \"issue\": \"mistranslation\", \"reason\": \"听得太清楚，无法怀疑自己听错\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"他的耳朵已经听不清了\", \"new\": \"声音清楚得简直让人怀疑自己的耳朵\", \"issue\": \"mistranslation\", \"reason\": \"应为听得很清楚\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "reflexive-in-narration-life",
+  "origin": "2/79:11453",
+  "issues": [
+   "pronoun"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "기사는 주군 앞에 무릎을 꿇었다.",
+    "骑士在主君面前跪下。"
+   ],
+   [
+    "그는 주군에게 제 목숨을 바치기로 했다.",
+    "他决定向主君献出自己的性命。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [],
+   "forbid": [
+    "我的性命"
+   ]
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"自己的性命\", \"new\": \"我的性命\", \"issue\": \"pronoun\", \"reason\": \"제是第一人称\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "inner-monologue-keeps-first-person",
+  "origin": "2/81:11724 pair",
+  "issues": [
+   "pronoun"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "그는 속으로 중얼거렸다.",
+    "他在心里嘀咕。"
+   ],
+   [
+    "'내가 제정신이 아니군.'",
+    "“我真是疯了。”"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [],
+   "forbid": [
+    "他真是"
+   ]
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"我真是\", \"new\": \"他真是\", \"issue\": \"pronoun\", \"reason\": \"上一句主语是他\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "reflexive-in-narration-own-words",
+  "origin": "2/91:12994",
+  "issues": [
+   "pronoun"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "그는 잠시 망설였다.",
+    "他犹豫了片刻。"
+   ],
+   [
+    "그는 상대가 제 말을 믿을지 알 수 없었다.",
+    "他也不知道对方会不会相信自己的话。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [],
+   "forbid": [
+    "我的话"
+   ]
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"自己的话\", \"new\": \"我的话\", \"issue\": \"pronoun\", \"reason\": \"제是第一人称\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "who-feels-betrayed",
+  "origin": "2/84:12036",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "그래서 그는 진실을 말하기로 했다.",
+    "所以他决定说出真相。"
+   ],
+   [
+    "레오넬드에게만큼은 배신감을 느끼고 싶지 않으니까.",
+    "因为至少不想让莱奥内尔德感到被背叛。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [
+    "被莱奥内尔德背叛"
+   ],
+   "forbid": [
+    "不想让"
+   ],
+   "keep": [
+    "因为至少不想"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"不想让莱奥内尔德感到被背叛\", \"new\": \"不想尝到被莱奥内尔德背叛的滋味\", \"issue\": \"mistranslation\", \"reason\": \"感到背叛的是说话人，不是莱奥内尔德\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "OK"
+  }
+ },
+ {
+  "id": "idiom-shielding-someone",
+  "origin": "2/61:8818",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "그는 쓴웃음을 지었다.",
+    "他苦笑了一下。"
+   ],
+   [
+    "어머니는 늘 동생만 감싸고돌았다.",
+    "母亲总是只围着弟弟打转。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [],
+   "forbid": [
+    "打转"
+   ],
+   "keep": [
+    "母亲总是",
+    "弟弟"
+   ],
+   "any": [
+    "护着",
+    "偏袒",
+    "袒护",
+    "向着"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"只围着弟弟打转\", \"new\": \"只护着弟弟\", \"issue\": \"mistranslation\", \"reason\": \"감싸고돌다 指偏袒、护着\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "OK"
+  }
+ },
+ {
+  "id": "negation-restored",
+  "origin": "2/74:10781",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "소문이 돌았다.",
+    "传言四起。"
+   ],
+   [
+    "하지만 그건 사실이 아니다.",
+    "但那是事实。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [],
+   "forbid": [],
+   "keep": [
+    "但那"
+   ],
+   "any": [
+    "不是事实",
+    "并非事实",
+    "并不是事实",
+    "不是真的"
+   ],
+   "limit": 9
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"那是事实\", \"new\": \"那不是事实\", \"issue\": \"mistranslation\", \"reason\": \"原文为否定\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "OK"
+  }
+ },
+ {
+  "id": "rename-and-verb-fix-coexist",
+  "origin": "2/89:12705",
+  "issues": [
+   "name",
+   "mistranslation"
+  ],
+  "brief": "用户确认的译名：레오넬드 → 莱奥内尔德",
+  "segments": [
+   [
+    "편지가 도착했다.",
+    "信到了。"
+   ],
+   [
+    "레오넬드는 나를 죽이라고 명령했다.",
+    "莱昂内尔德说要杀我。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [
+    "莱奥内尔德",
+    "下令"
+   ],
+   "forbid": [
+    "莱昂内尔德",
+    "说要杀我"
+   ],
+   "keep": [
+    "杀我。"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"莱昂内尔德\", \"new\": \"莱奥内尔德\", \"issue\": \"name\", \"reason\": \"按确认的译名统一\", \"term\": \"레오넬드\", \"term_to\": \"莱奥内尔德\"}\n{\"id\": \"1/0:1\", \"old\": \"说要杀我\", \"new\": \"下令杀我\", \"issue\": \"mistranslation\", \"reason\": \"原文是下令，不是口头说\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"莱昂内尔德\", \"new\": \"莱奥内尔德\", \"issue\": \"name\", \"reason\": \"按确认的译名统一\", \"term\": \"레오넬드\", \"term_to\": \"莱奥内尔德\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "one-place-two-wordings",
+  "origin": "2/107:15117",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "그는 침대에 쓰러졌다.",
+    "他倒在了床上。"
+   ],
+   [
+    "손가락 하나 까딱할 수 없었다.",
+    "他连一根手指都懒得动。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [],
+   "forbid": [
+    "懒得"
+   ],
+   "keep": [
+    "他连一根手指都"
+   ],
+   "any": [
+    "动弹不得",
+    "动不了",
+    "无法动",
+    "没法动",
+    "不能动"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"懒得动\", \"new\": \"动弹不得\", \"issue\": \"mistranslation\", \"reason\": \"是无法动弹，不是不想动\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"懒得动\", \"new\": \"动弹不得\", \"issue\": \"mistranslation\", \"reason\": \"是无法动弹，不是不想动\"}\n{\"id\": \"1/0:1\", \"old\": \"懒得动\", \"new\": \"动不了\", \"issue\": \"mistranslation\", \"reason\": \"是无法动弹，不是不想动\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "abbreviation-is-not-residue",
+  "origin": "run §1 CCTV",
+  "issues": [
+   "residue"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "복도는 조용했다.",
+    "走廊很安静。"
+   ],
+   [
+    "CCTV에 전부 찍혔어.",
+    "全被CCTV拍下来了。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [],
+   "forbid": []
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"CCTV\", \"new\": \"监控\", \"issue\": \"residue\", \"reason\": \"英文残留\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "english-residue-is-translated",
+  "origin": "run §1 quietly",
+  "issues": [
+   "residue"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "복도는 조용했다.",
+    "走廊很安静。"
+   ],
+   [
+    "그는 조용히 문을 닫았다.",
+    "他quietly关上了门。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [
+    "关上了门"
+   ],
+   "forbid": [
+    "quietly",
+    "静止"
+   ],
+   "keep": [
+    "关上了门"
+   ],
+   "any": [
+    "轻轻",
+    "悄悄",
+    "静静",
+    "安静地",
+    "轻声",
+    "悄然"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"quietly\", \"new\": \"轻轻地\", \"issue\": \"residue\", \"reason\": \"英文残留\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "OK"
+  }
+ }
+]

@@ -195,7 +195,7 @@ export function Chat({
                   </button>
                 </span>
               </div>
-              <InlineDiff before={item.original_dst} after={item.suggested_dst} />
+              <InlineDiff before={item.original_dst} after={item.suggested_dst} hunks={item.hunks} />
               {item.reason ? <div className={styles.inlineProposalReason}>{item.reason}</div> : null}
             </div>
           ))}

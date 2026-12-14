@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+import hashlib
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from transoria.domain import Language
 from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig
-from transoria.llm.usage import TokenUsage
+from transoria.llm.usage import TokenUsage, reasoning_tokens
 from transoria.llm.decoders import _parse_json_line
 from transoria.workflows.translation.review import (
     GlossaryTerm,
@@ -20,6 +21,7 @@ from transoria.workflows.translation.review import (
     build_review_user_prompt,
     cited_candidate,
     gate_proposal,
+    name_in_source,
     parse_review_reply,
 )
 from transoria.workflows.translation.rules import Glossary
@@ -48,6 +50,10 @@ class ContextQuestion:
     context_quote: str
 
 
+# Most severe first: whole-reply problems, then problems with single lines, then what the model itself left open.
+FORMAT_ISSUES = ("no_receipt", "receipt_conflict", "unplaced_line", "syntax", "missing_fields", "unfinished")
+
+
 @dataclass(frozen=True)
 class ReviewBatchOutcome:
     reviewed: tuple[str, ...]
@@ -60,6 +66,19 @@ class ReviewBatchOutcome:
     unresolved: tuple[str, ...] = ()
     cast: tuple[tuple[str, ...], ...] = ()
     more_context: Mapping[str, int] = field(default_factory=dict)
+    reasoning_tokens: int | None = None
+    reply_chars: int = 0
+    # Why each unresolved item is not reviewed: a format reason, or "evidence" for findings that failed checks.
+    gaps: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def format_gaps(self) -> tuple[str, ...]:
+        return tuple(sid for sid, why in self.gaps.items() if why in FORMAT_ISSUES)
+
+    @property
+    def format_issue(self) -> str:
+        """The most severe format problem in the reply, for metrics and the request log."""
+        return next((why for why in FORMAT_ISSUES if why in self.gaps.values()), "")
 
 
 def _file_of(segment_id: str) -> str:
@@ -67,7 +86,8 @@ def _file_of(segment_id: str) -> str:
 
 
 def context_items(
-    book: Sequence[ReviewItem], positions: Sequence[int], reviewed: set[str], size: int = 0
+    book: Sequence[ReviewItem], positions: Sequence[int], reviewed: set[str], size: int = 0,
+    hidden: Collection[str] = (),
 ) -> list[ReviewItem]:
     """``size`` widens the window to that many paragraphs on each side, across chapter files."""
 
@@ -79,7 +99,8 @@ def context_items(
             if not 0 <= neighbour < len(book) or neighbour in picked:
                 continue
             item = book[neighbour]
-            if item.segment_id in reviewed or (not size and _file_of(item.segment_id) != file_key):
+            if (item.segment_id in reviewed or item.segment_id in hidden
+                    or (not size and _file_of(item.segment_id) != file_key)):
                 continue
             picked[neighbour] = item
     return [picked[index] for index in sorted(picked)]
@@ -119,8 +140,10 @@ def _expand_picks(lines: list[str], picks: Sequence[ReviewPick]) -> list[str]:
                 continue
             used.add(index)
             p = picks[index - 1]
+            # A title pick names no source word; the offered translation is its only evidence.
+            term = p.term or (p.old if p.issue == "name" else "")
             expanded.append(json.dumps(dict(id=p.segment_id, old=p.old, new=p.new, issue=p.issue,
-                                            term=p.term, term_to=p.new if p.term else "", reason=reason),
+                                            term=term, term_to=p.new if term else "", reason=reason),
                                        ensure_ascii=False))
     return expanded
 
@@ -153,10 +176,11 @@ def _expand_name_groups(lines: list[str], items: Mapping[str, ReviewItem]) -> li
             continue
         for sid in dict.fromkeys(ids):
             item = items[sid]
-            if item.src and term in item.src and item.dst.count(old) == 1:
+            if name_in_source(term, item.src) and item.dst.count(old) == 1:
                 expanded.append(json.dumps({**row, "id": sid}, ensure_ascii=False))
             else:
-                expanded.append(json.dumps({"id": sid}))
+                # A well-formed group member this paragraph does not support: a failed check, not a format fault.
+                expanded.append(json.dumps({"id": sid, "gap": "evidence"}))
     return expanded
 
 
@@ -208,22 +232,41 @@ def _link_role_swaps(
     return [entry for i, entry in enumerate(fragments) if i not in paired]
 
 
+def _review_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    # JSON's usual last-key-wins behaviour could erase an unfinished ID or change a finding's target.
+    # Keep the values for locating the affected paragraphs, but never accept the ambiguous record.
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        return {"duplicate_fields": [value for _, value in pairs]}
+    return record
+
+
 def _unwrap_review_reply(content: str) -> str:
     """Normalize presentation only. Every record still goes through strict validation."""
     content = content.strip()
     lines = content.splitlines()
     if len(lines) >= 3 and lines[0].strip().lower() in {"```", "```json", "```jsonl"} and lines[-1].strip() == "```":
         content = "\n".join(lines[1:-1]).strip()
-    if content.startswith("[") or (content.startswith("{") and "\n" in content):
-        try:
-            records = json.loads(content)
-        except ValueError:
-            return content  # May already be JSONL.
-        if isinstance(records, dict):
-            records = [records]
-        if isinstance(records, list) and records and all(isinstance(item, dict) for item in records):
-            return "\n".join(json.dumps(item, ensure_ascii=False) for item in records)
-    return content
+    # Pretty-printed objects or arrays may sit anywhere among the lines, such as after a lead-in or as the receipt.
+    decoder, kept, pos = json.JSONDecoder(object_pairs_hook=_review_object), [], 0
+    while pos < len(content):
+        end = content.find("\n", pos) % (len(content) + 1)
+        start = pos + len(content[pos:end]) - len(content[pos:end].lstrip())
+        if content[start:start + 1] in ("{", "["):
+            try:
+                value, stop = decoder.raw_decode(content, start)
+            except ValueError:
+                value = None
+            line_end = content.find("\n", stop) % (len(content) + 1) if value is not None else 0
+            values = value if isinstance(value, list) else [value]
+            if value is not None and content[stop:line_end].strip() in ("", ",") and values and all(
+                    isinstance(item, dict) for item in values):
+                kept.extend(json.dumps(item) for item in values)
+                pos = line_end + 1
+                continue
+        kept.append(content[pos:end])
+        pos = end + 1
+    return "\n".join(kept)
 
 
 async def review_positions(
@@ -246,18 +289,25 @@ async def review_positions(
     defer_widen: bool = False,
     collect_cast: bool = False,
     picks: Sequence[ReviewPick] = (),
+    confirmed_names: Sequence[str] = (),
+    hidden: Collection[str] = (),
+    bare: bool = False,
+    on_sent: Callable[[Sequence[str], str], None] | None = None,
 ) -> ReviewBatchOutcome:
+    """``hidden`` paragraphs never appear as context; ``bare`` sends the targets with no context at all."""
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
-    context = context_items(book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT))
+    context = [] if bare else context_items(book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT), hidden)
     terms = matched_terms(glossary, [*items, *context])
     base_prompt = system_prompt
     if strict_reply:
         if collect_cast:
             system_prompt = system_prompt.removesuffix(" Output nothing else.")
-            system_prompt += "\nIf no edits or questions, start with OK."
+            system_prompt += "\nIf every [Review] item is reviewed and has no edits or questions, start with OK."
         else:
-            system_prompt += "\nIf there are no findings, reply exactly OK."
+            system_prompt += "\nIf every [Review] item is reviewed and there are no findings, reply exactly OK."
+        system_prompt += ('\nOtherwise end with the line {"done": true, "unfinished": []}, listing in "unfinished" '
+                          "the id of every [Review] item you could not finish reviewing.")
         if can_widen:
             system_prompt += (
                 "\nIf an item cannot be judged from the supplied paragraphs, output "
@@ -315,6 +365,9 @@ async def review_positions(
             )
     if review_brief:
         user_prompt = f"[Review instructions]\n{review_brief}\n\n{user_prompt}"
+    if on_sent is not None:
+        digest = hashlib.sha256(f"{system_prompt}\0{user_prompt}".encode()).hexdigest()[:16]
+        on_sent([item.segment_id for item in context], digest)
     response = await client.chat(
         ChatRequest(
             model=model,
@@ -350,29 +403,108 @@ async def review_positions(
     questions: list[ContextQuestion] = []
     widen: dict[str, int] = {}
     dropped = 0
-    unresolved: set[str] = set()
+    # Each item this reply cannot count as reviewed, and why; an item has at most one follow-up.
+    gaps: dict[str, str] = {}
     fragments = []
-    if strict_reply and edit_reply.strip() != "OK":
-        lines = [line for line in edit_reply.splitlines() if line.strip()]
-        if any(line.lstrip().startswith("{") for line in lines):
-            lines = [line for line in lines if line.strip() != "OK"]
+    # Items some valid line of this reply is about: read, whatever else the reply got wrong.
+    seen: set[str] = set()
+    unplaced = False
+    if strict_reply:
+        lines = []
+        left: list[str] = []
+        clear = 0
+        receipt = last_is_receipt = prose = False
         supplied = {item.segment_id: item.dst for item in [*context, *items]}
+        for line in edit_reply.splitlines():
+            if not line.strip() or line.strip().startswith("```"):
+                # A fence around part of the reply is presentation.
+                continue
+            done = _parse_json_line(line) if '"done"' in line else None
+            if isinstance(done, Mapping) and "done" in done and "id" not in done:
+                receipt = True
+                try:
+                    # A closing line cut short is not one: it is read exactly as written, never repaired.
+                    done = json.loads(line.strip().rstrip(","))
+                except ValueError:
+                    done = {}
+                # A closing line counts only if it says the review is done and lists what was left.
+                last_is_receipt = (done.get("done") is True and set(done) == {"done", "unfinished"}
+                                   and isinstance(done["unfinished"], list))
+                # Even a non-final receipt can explicitly name work still outstanding.
+                if isinstance(done.get("unfinished"), list):
+                    left.extend(str(sid).strip() for sid in done["unfinished"])
+                continue
+            last_is_receipt = False
+            if line.strip().strip("\"'`.。").upper() == "OK":
+                clear += 1
+            elif (lines or clear or receipt or "{" in line or "}" in line
+                  or '":' in line and any(f'"{sid}"' in line for sid in supplied)):
+                lines.append(line)
+            else:
+                # A lead-in before anything else is no finding; prose among the records may be one written loosely.
+                prose = True
+        # Only the last line closes the reply; a bare OK does so only when it is the whole reply.
+        closed = last_is_receipt or (clear == 1 and not lines and not receipt and not prose)
 
-        if not lines:
+        if not lines and not clear and not receipt and not prose:
             raise LlmRequestError("Invalid review reply: expected edit records or OK", code="review.invalid_reply")
-        for line in _expand_name_groups(_expand_picks(lines, picks), by_id):
+
+        def named(line: str) -> list[str]:
+            return [sid for sid in by_id if f'"{sid}"' in line]
+
+        def stray(line: str, continued: bool = False) -> None:
+            nonlocal unplaced
+            ids = named(line)
+            if len(ids) == 1:
+                gaps.setdefault(ids[0], "syntax")
+            elif ids or not (continued or any(f'"{sid}"' in line for sid in supplied)):
+                unplaced = True
+            # Otherwise it is about a context paragraph, or the rest of a record already counted as broken.
+
+        def ended(line: str) -> bool:
+            return line.strip().rstrip(",").endswith("}")
+
+        def exact(line: str) -> bool:
+            try:
+                json.loads(line.strip().rstrip(","))
+            except ValueError:
+                return False
+            return True
+
+        expanded = []
+        tail: set[str] = set()
+        cut = False
+        for position, line in enumerate(lines):
+            last = not closed and position == len(lines) - 1
+            records = [line]
+            continued, cut = cut and not line.lstrip().startswith("{"), not ended(line)
+            if continued:
+                stray(line, continued=True)
+            # An unclosed reply may have broken off in its last record, even one that happens to end in a brace.
+            elif not ended(line) or (last and not exact(line)):
+                # An unterminated record is a fragment; repairing it would invent the rest.
+                stray(line)
+            else:
+                try:
+                    records = _expand_name_groups(_expand_picks([line], picks), by_id)
+                    expanded.extend(records)
+                except LlmRequestError:
+                    stray(line)
+            tail = {sid for record in records for sid in named(record)} or tail
+        for line in expanded:
             parsed = parse_review_reply(line, items=translations)
             if parsed:
                 if allowed_issues and parsed[0].issue not in allowed_issues:
                     continue
                 proposal = parsed[0]
                 item = by_id[proposal.segment_id]
+                seen.add(item.segment_id)
                 ref_id = ""
                 if item.candidates:
                     record = _parse_json_line(line)
                     ref_id = cited_candidate(record, proposal.issue, dict(item.candidates)) if isinstance(record, Mapping) else None
                     if ref_id is None:
-                        unresolved.add(item.segment_id)
+                        gaps.setdefault(item.segment_id, "evidence")
                         dropped += 1
                         continue
                 fragments.append((proposal, ref_id))
@@ -382,35 +514,56 @@ async def review_positions(
             except ValueError:
                 record = None
             if not isinstance(record, dict) or str(record.get("id", "")).strip() not in by_id:
-                raise LlmRequestError("Invalid review reply: expected edit records or OK", code="review.invalid_reply")
-            wanted = record.get("more_context")
-            if "more_context" in record and str(record.get("id", "")).strip() in by_id:
+                stray(line)
+                continue
+            sid = str(record["id"]).strip()
+            seen.add(sid)
+            if "more_context" in record:
+                wanted = record.get("more_context")
                 if not can_widen:
-                    unresolved.add(str(record["id"]).strip())
+                    gaps.setdefault(sid, "evidence")
                 else:
-                    widen[str(record["id"]).strip()] = wanted if type(wanted) is int and wanted > 0 else MAX_CONTEXT
+                    widen[sid] = wanted if type(wanted) is int and wanted > 0 else MAX_CONTEXT
+                continue
+            if record.get("gap") == "evidence" and set(record) == {"id", "gap"}:
+                gaps.setdefault(sid, "evidence")
+                dropped += 1
                 continue
             fields = ("id", "question", "reason", "evidence", "context_segment_id", "context_quote")
-            if not all(isinstance(record.get(key), str) and record[key].strip() for key in fields):
-                unresolved.add(str(record["id"]).strip())
+            if "question" not in record or not all(isinstance(record.get(key), str) and record[key].strip()
+                                                   for key in fields):
+                gaps.setdefault(sid, "missing_fields")
                 dropped += 1
                 continue
             if allowed_issues and record.get("issue") not in allowed_issues:
                 continue
             finding = ContextQuestion(
-                segment_id=record["id"].strip(), question=record["question"].strip(), reason=record["reason"].strip(),
+                segment_id=sid, question=record["question"].strip(), reason=record["reason"].strip(),
                 evidence=record["evidence"].strip(), context_segment_id=record["context_segment_id"].strip(),
                 context_quote=record["context_quote"].strip(),
             )
             item = by_id[finding.segment_id]
             if (item.src.strip() or finding.evidence not in item.dst
                     or finding.context_quote not in supplied.get(finding.context_segment_id, "")):
-                unresolved.add(item.segment_id)
+                gaps.setdefault(sid, "evidence")
                 dropped += 1
                 continue
             questions.append(finding)
         fragments = _link_role_swaps(fragments, translations)
-    elif not strict_reply:
+        dropped += sum(1 for why in gaps.values() if why == "syntax") + unplaced
+        if not closed:
+            # The reply may have broken off while still writing about the items it named last.
+            seen -= tail
+        for sid in left:
+            if sid in by_id:
+                gaps.setdefault(sid, "unfinished")
+        # Without a closing line, with one naming unknown items, or with a line about no single item, nothing
+        # proves the items this reply never mentions were read.
+        whole = ("no_receipt" if not closed else "receipt_conflict" if any(sid not in supplied for sid in left)
+                 else "unplaced_line" if unplaced else "")
+        if whole:
+            gaps.update({sid: whole for sid in by_id if sid not in widen and sid not in seen and sid not in gaps})
+    else:
         fragments = [(proposal, "") for proposal in parse_review_reply(edit_reply, items=translations)]
     for proposal, ref_id in fragments:
         item = by_id[proposal.segment_id]
@@ -422,19 +575,22 @@ async def review_positions(
             glossary=matched_terms(glossary, [item]) if ref_id else terms,
             source_language=source_language,
             target_language=target_language,
+            confirmed_names=confirmed_names,
         )
         if isinstance(outcome, ReviewSuggestion):
             suggestions.append(replace(outcome, reference_id=ref_id))
         elif isinstance(outcome, ReviewRejection):
             if strict_reply and proposal.unplaced:
-                unresolved.add(item.segment_id)
+                gaps.setdefault(item.segment_id, "evidence")
             rejections.append(outcome)
+    for sid in widen:
+        # Wider context re-reads the whole item, so it is that item's only follow-up.
+        gaps.pop(sid, None)
     if widen and defer_widen:
         # A conflicting edit and request for more evidence must not produce two decisions.
         suggestions = [s for s in suggestions if s.segment_id not in widen]
         questions = [q for q in questions if q.segment_id not in widen]
         cast = [row for row in cast if row[0] not in widen]
-        unresolved.difference_update(widen)
     elif widen:
         local = {item.segment_id: position for item, position in zip(items, positions)}
         wider = await review_positions(
@@ -443,26 +599,29 @@ async def review_positions(
             source_language=source_language, target_language=target_language, log_label=log_label,
             review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
             on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
-            collect_cast=collect_cast, picks=picks,
+            collect_cast=collect_cast, picks=picks, confirmed_names=confirmed_names, hidden=hidden,
         )
         cast.extend(wider.cast)
         suggestions.extend(wider.suggestions)
         rejections.extend(wider.rejections)
         questions.extend(wider.questions)
         dropped += wider.dropped
-        unresolved.update(wider.unresolved)
+        gaps.update(wider.gaps)
     # The assistant saves completed siblings before paying for wider context.
     pending = widen if defer_widen else {}
     return ReviewBatchOutcome(
-        reviewed=tuple(item.segment_id for item in items if item.segment_id not in unresolved and item.segment_id not in pending),
+        reviewed=tuple(item.segment_id for item in items if item.segment_id not in gaps and item.segment_id not in pending),
         more_context=pending,
-        unresolved=tuple(sorted(unresolved)),
-        cast=tuple(row for row in cast if row[0] not in unresolved),
+        unresolved=tuple(sorted(gaps)),
+        cast=tuple(row for row in cast if row[0] not in gaps),
         suggestions=tuple(suggestions),
         rejections=tuple(rejections),
         usage=response.usage,
         questions=tuple(questions),
         dropped=dropped,
+        reasoning_tokens=reasoning_tokens(response.raw),
+        reply_chars=len(response.content),
+        gaps=dict(sorted(gaps.items())),
     )
 
 

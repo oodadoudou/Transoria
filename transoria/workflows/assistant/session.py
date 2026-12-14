@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
@@ -16,6 +17,8 @@ from transoria.llm.config import ModelConfig, ThinkingLevel
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage, ToolCall
+from transoria.workflows.assistant.holds import decision_lines
+from transoria.workflows.assistant.recheck import RecheckRequest
 from transoria.workflows.assistant.prompt import COMPACT_PROMPT, build_system_prompt
 from transoria.workflows.assistant.tools import (
     MAX_OPTIONS,
@@ -31,7 +34,7 @@ from transoria.workflows.assistant.tools import (
     run_tool,
 )
 from transoria.workflows.assistant.workspace import Workspace
-from transoria.workflows.translation.review import ISSUE_TYPES, ReviewRejection, ReviewSuggestion
+from transoria.workflows.translation.review import ISSUE_TYPES, ReviewRejection, ReviewSuggestion, evidence_failure
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
 
 MAX_STEPS_PER_TURN = 200
@@ -67,8 +70,21 @@ class TurnUsage:
 
 
 Emit = Callable[[str, Mapping[str, object]], None]
-# Returns skipped proposals, including duplicates and superseded edits.
-SaveProposals = Callable[[Sequence[Proposal]], Sequence[Proposal]]
+
+
+@dataclass(frozen=True)
+class Saved:
+    """What the shared save layer actually did with a batch of proposals."""
+
+    pending: tuple[Proposal, ...] = ()
+    # Duplicates, superseded or previously rejected edits, and name conflicts turned into questions.
+    skipped: tuple[Proposal, ...] = ()
+    # Repeated renames waiting for one decision from the user.
+    held: tuple[Proposal, ...] = ()
+    questions: int = 0
+
+
+SaveProposals = Callable[[Sequence[Proposal]], Saved]
 SaveUncertainties = Callable[[Sequence[UncertaintyProposal]], int]
 RecordCoverage = Callable[[str, Sequence[str], str], None]
 
@@ -106,6 +122,12 @@ class ReviewPool:
 
 
 @dataclass(frozen=True)
+class RecheckHooks:
+    request: Callable[[Sequence[str]], RecheckRequest]
+    settle: Callable[[RecheckRequest, Sequence[str], Sequence[str], TokenUsage], None]
+
+
+@dataclass(frozen=True)
 class TurnContext:
     client: LlmClient
     model: ModelConfig
@@ -122,7 +144,6 @@ class TurnContext:
     check_name: str = "proofread"
     review_brief: str = ""
     issues: tuple[str, ...] = ()
-    known_renames: Callable[[str], Sequence[str]] = lambda book_id: ()
     refresh: Callable[[], None] = lambda: None
     # Successful batch receipts belong to one user turn and one set of instructions.
     receipts: dict[tuple[tuple[str, ...], str, Steering], set[str]] = field(default_factory=dict)
@@ -138,6 +159,19 @@ class TurnContext:
     newer_instructions: Callable[[], bool] = lambda: False
     max_duplicate_calls: int = 3
     max_no_progress_steps: int = 12
+    # Paragraphs a provider refused; shared with the job and never sent again as context.
+    refused: set[str] = field(default_factory=set)
+    on_refused: Callable[[str], None] | None = None
+    on_context_unavailable: Callable[[str], None] | None = None
+    # Refused paragraphs the user asked to retry. Sent alone so they cannot take neighbours down with them.
+    isolated: frozenset[str] = frozenset()
+    usage_phase: str = "review"
+    # Scattered paragraphs share requests instead of one request per gap.
+    scattered: bool = False
+    # Paragraphs whose review began before a name decision the user has made since.
+    on_decisions_changed: Callable[[Sequence[str], tuple[Mapping[str, object], ...]], None] | None = None
+    # A name recheck: each request reads what its paragraphs owe once, and its judgments are recorded at once.
+    recheck: RecheckHooks | None = None
 
 
 async def _chat(context: TurnContext, request: ChatRequest) -> ChatResponse:
@@ -562,7 +596,7 @@ async def _run_calls(
                     outcome = replace(outcome, proposals=proposals, uncertainties=doubts,
                                       text=outcome.text + "\nEntries outside the current unit were skipped.")
             if outcome.proposals:
-                outcome = _without_rejected(outcome, context.save(outcome.proposals))
+                outcome = _as_saved(outcome, context.save(outcome.proposals))
             if outcome.uncertainties and context.save_uncertainties is not None:
                 new_doubts = context.save_uncertainties(tuple(replace(item, model_reply=model_reply) for item in outcome.uncertainties))
         fragment_advanced = False
@@ -631,14 +665,30 @@ async def run_batch_unit(context: TurnContext, start: str, end: str, call_id: st
     return TurnResult(stopped=context.should_stop(), steps=1)
 
 
-def _without_rejected(outcome: ToolOutcome, skipped: Sequence[Proposal]) -> ToolOutcome:
-    if not skipped:
-        return outcome
-    return replace(
-        outcome,
-        text=f"{outcome.text}\nSkipped (duplicate, superseded or previously rejected): {len(skipped)}",
-        proposals=tuple(item for item in outcome.proposals if item not in skipped),
-    )
+def recheck_focus(names: Sequence[str]) -> str:
+    return (f"用户已确认译名：{'；'.join(names)}。只核对这些原文名所指人物在本段的译名：确为同一人物而译名不同时改为确认的译名；"
+            "同名异人、别名、称谓、身份变化和合理省略保持原样。")
+
+
+async def run_recheck(context: TurnContext, ids: Sequence[str], call_id: str) -> None:
+    """Judge paragraphs again against names the user confirmed after they were reviewed."""
+    updates = context.steering()
+    active = replace(context, review_brief="\n".join(t for _, t in updates), issues=("name",), usage_phase="recheck",
+                     scattered=True, newer_instructions=lambda: context.steering() != updates)
+    call = ToolCall(id=call_id, name="batch_review", arguments={"segment_ids": list(ids)})
+    await _run_calls(active, [call], Counter(), set(), set(), {}, set())
+
+
+def _as_saved(outcome: ToolOutcome, saved: Saved) -> ToolOutcome:
+    lines = [f"saved: {len(saved.pending)} shown to the user as edits"]
+    if saved.held:
+        lines.append(f"{len(saved.held)} repeated renames wait for the user's one decision "
+                     f"({saved.questions} new questions); do not propose them again")
+    elif saved.questions:
+        lines.append(f"{saved.questions} name conflicts saved as questions")
+    if saved.skipped:
+        lines.append(f"skipped (duplicate, superseded or previously rejected): {len(saved.skipped)}")
+    return replace(outcome, text="\n".join([outcome.text, *lines]), proposals=saved.pending)
 
 
 def _ask_user(call: ToolCall, emit: Emit) -> ToolOutcome:
@@ -750,6 +800,10 @@ def quota_hint(error: LlmRequestError) -> str:
     return "模型额度已用尽，请在额度恢复或切换模型后继续。"
 
 
+_FORMAT_CORRECTION = ('上一条审校回复格式无效、缺少结束行或留有未审完的段落。请按规定逐行返回 JSON 记录，仅引用待审段落 ID；'
+                      '全部审完且无发现时只返回 OK，否则最后一行写 {"done": true, "unfinished": [未审完的段落 ID]}。')
+
+
 async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRequestError]) -> ToolOutcome:
     reviewer, workspace, emit = context.reviewer, context.workspace, context.emit
     if reviewer is None:
@@ -786,47 +840,74 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     if context.model.thinking_level != ThinkingLevel.OFF:
         # Bound the amount of work per reasoning call independently of its output length.
         size = min(size, 8)
-    groups = _review_groups(workspace, positions, size, contiguous=context.review_scope is not None)
+    groups = _review_groups(workspace, positions, size, contiguous=context.review_scope is not None and not context.scattered,
+                            isolated=context.isolated)
     pool = context.review_pool or ReviewPool(asyncio.Semaphore(max(1, reviewer.concurrency)))
     stats: Counter[str] = Counter()
     limit_hit = False
     truncations = truncated_tokens = single_limits = 0
-    truncated_position: int | None = None
+    # One final isolated retry must preserve its evidence window and the follow-up already spent.
+    truncated: tuple[int, str, int, bool, bool] | None = None
     reviewed = doubts = dropped = 0
     failures: list[str] = []
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
     repeated: list[Proposal] = []
+    held: list[Proposal] = []
     unresolved: list[str] = []
     emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": 0, "total": len(positions)})
 
     def record_usage(usage: TokenUsage) -> None:
-        emit("usage", {**TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict(), "phase": "review"})
+        emit("usage", {**TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict(),
+                       "phase": context.usage_phase})
 
     def interrupted() -> bool:
         return limit_hit or pool.halted or context.should_stop() or context.newer_instructions() or context.budget_exhausted()
 
-    async def attempt(group: Sequence[int], brief: str, depth: int = 0, wider: int = 0) -> None:
+    async def attempt(
+        group: Sequence[int], brief: str, depth: int = 0, wider: int = 0, reason: str = "",
+        parent: str = "", bare: bool = False, recheck: RecheckRequest | None = None,
+        *, followup: bool = False,
+    ) -> None:
         nonlocal reviewed, doubts, dropped, limit_hit
-        nonlocal single_limits, truncations, truncated_tokens, truncated_position
+        nonlocal single_limits, truncations, truncated_tokens, truncated
         if interrupted():
             return
-        options = {"context": wider or width, "issues": issues}
-        if wider:
+        request = uuid.uuid4().hex[:12]
+        options = {"context": wider or width, "issues": issues, "reason": reason, "request": request,
+                   "parent": parent, "bare": bare, "hidden": frozenset(context.refused | context.isolated)}
+        if followup:
             options["can_widen"] = False
+        spent: list[TokenUsage] = []
+
+        def charge(usage: TokenUsage) -> None:
+            spent.append(usage)
+            record_usage(usage)
+
         try:
             try:
-                result = await reviewer.review(group, brief, record_usage, **options)
+                result = await reviewer.review(group, brief, charge, **options)
             except LlmRequestError as exc:
-                if exc.code != "review.invalid_reply" or context.review_scope is None or interrupted():
+                # An entirely empty first context response has no usable record at all.
+                # Allow its one targeted repair, but never refresh it on a split or final attempt.
+                if (exc.code != "review.invalid_reply" or context.review_scope is None
+                        or (followup and reason != "context") or interrupted()):
                     raise
                 stats["format_retries"] += 1
-                correction = "上一条审校回复格式无效。请按规定逐行返回 JSON 记录，仅引用待审段落 ID；无发现时只返回 OK。"
-                result = await reviewer.review(group, f"{brief}\n{correction}", record_usage, **options)
+                context.emit("metric", {"review_format_retries": 1, "review_format_empty": 1})
+                followup = True
+                request = uuid.uuid4().hex[:12]
+                result = await reviewer.review(group, f"{brief}\n{_FORMAT_CORRECTION}", charge,
+                                               **{**options, "reason": "format", "request": request, "can_widen": False,
+                                                  "parent": options["request"]})
         except LlmRequestError as exc:
             usage = getattr(exc, "usage", None)
             if usage is not None:
                 record_usage(usage)
+            if recheck is not None and context.recheck is not None:
+                # A failed request still spent tokens; the recheck log must add up to its metrics.
+                context.recheck.settle(recheck, [workspace.segments[pos].segment_id for pos in group], (),
+                                       sum([*spent, *([usage] if usage else [])], TokenUsage()))
             hint = quota_hint(exc)
             if context.review_pool and (hint or auth_error(exc)):
                 pool.halted = True
@@ -844,20 +925,37 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                     stats["length_splits"] += 1
                     async with pool.retries if depth == 0 else nullcontext():
                         for part in (group[:half], group[half:]):
-                            await attempt(part, brief, depth + 1, wider)
+                            await attempt(part, brief, depth + 1, wider, "length_split", request, bare, recheck,
+                                          followup=followup)
                     return
                 single_limits += 1
                 if len(group) == 1:
-                    truncated_position = group[0]
+                    truncated = (group[0], request, wider, bare, followup)
                 if not scoped or (single_limits >= 2 and not reviewed):
                     limit_hit = True
-            if exc.code == "llm.content_filter" and len(group) > 1 and not interrupted():
-                stats["filter_splits"] += 1
-                # Narrow a provider block down to the paragraphs that trigger it.
-                half = len(group) // 2
-                for part in (group[:half], group[half:]):
-                    await attempt(part, brief, depth, wider)
+            if exc.code == "llm.content_filter" and wider:
+                # The paragraphs already had a normal review that asked for this wider context.
+                # Without it they cannot be judged, so they become gaps instead of looping.
+                if context.on_context_unavailable is not None:
+                    for pos in group:
+                        context.on_context_unavailable(workspace.segments[pos].segment_id)
+                    return
+                errors.append(exc)
+                failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
                 return
+            if exc.code == "llm.content_filter" and not interrupted() and (not bare or len(group) > 1):
+                # Context paragraphs can trigger a block too. Narrow without context, and only
+                # attribute a refusal to a paragraph sent entirely on its own.
+                stats["filter_splits"] += 1
+                half = len(group) // 2
+                for part in ((group[:half], group[half:]) if half else (group,)):
+                    await attempt(part, brief, depth, 0, "filter_split", request, True, recheck, followup=followup)
+                return
+            if exc.code == "llm.content_filter" and bare and len(group) == 1:
+                refused_id = workspace.segments[group[0]].segment_id
+                context.refused.add(refused_id)
+                if context.on_refused is not None:
+                    context.on_refused(refused_id)
             errors.append(exc)
             failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
         else:
@@ -874,37 +972,87 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 ))
             reviewed += len(result.reviewed)
             dropped += result.dropped
-            unresolved.extend(result.unresolved)
-            skipped = context.save(result.suggestions) if result.suggestions else ()
-            repeated.extend(skipped)
-            suggestions.extend(item for item in result.suggestions if item not in skipped)
+            scoped = context.review_scope is not None
+            # Retry once, and only the items this reply cannot prove it read; its valid findings are kept.
+            gaps = [pos for pos in group if workspace.segments[pos].segment_id in result.format_gaps]
+            # A length/filter split changes the logged reason, not the item's remaining retry allowance.
+            retry_gaps = bool(gaps) and scoped and not followup and not interrupted()
+            if result.format_issue and scoped:
+                context.emit("metric", {f"review_format_{result.format_issue}": 1,
+                                        **({"review_format_retries": 1} if retry_gaps else {})})
+            unresolved.extend(sid for sid in result.unresolved if not retry_gaps or sid not in result.format_gaps)
+            if result.format_gaps and not retry_gaps:
+                # Unproven items become a failed range for retry_failed rather than extra agent rounds.
+                errors.append(LlmRequestError("Invalid review reply: missing completion receipt", code="review.invalid_reply"))
+                failures.append(f"{result.format_gaps[0]}: invalid review reply ({result.format_issue})")
+            saved = context.save(result.suggestions) if result.suggestions else Saved()
+            repeated.extend(saved.skipped)
+            held.extend(saved.held)
+            doubts += saved.questions
+            suggestions.extend(item for item in saved.pending if isinstance(item, ReviewSuggestion))
             rejections.extend(result.rejections)
+            doubtful = [r for r in result.rejections if evidence_failure(r)]
+            if doubtful and context.save_uncertainties:
+                doubts += context.save_uncertainties(tuple(
+                    UncertaintyProposal(
+                        segment_id=r.segment_id, question=_change_question(r.suggestion), reason=r.suggestion.reason,
+                        missing_evidence=_EVIDENCE_GAPS[next(tag for tag in r.failed if tag in _EVIDENCE_GAPS)],
+                        replacements=(r.suggestion.suggested_dst,), base=r.suggestion.original_dst,
+                    ) for r in doubtful
+                ))
             # Record only after the findings are saved, before a sibling group can be cancelled.
             if context.review_scope is None:
                 receipts.update(result.reviewed)
+            if recheck is not None and context.recheck is not None:
+                context.recheck.settle(recheck, [workspace.segments[pos].segment_id for pos in group], result.reviewed,
+                                       sum(spent, TokenUsage()))
             if result.reviewed and context.on_coverage is not None:
                 context.on_coverage("review", result.reviewed, context.check_name)
-            if result.more_context and not wider and not interrupted():
+            if retry_gaps:
+                stats["format_retries"] += 1
+                await attempt(gaps, f"{brief}\n{_FORMAT_CORRECTION}", depth, wider, "format", request, bare, recheck,
+                              followup=True)
+            if result.more_context and followup:
+                unresolved.extend(result.more_context)
+            elif result.more_context and not interrupted():
                 extra = [pos for pos in group if workspace.segments[pos].segment_id in result.more_context]
                 if extra:
                     stats["context_requests"] += 1
                     stats["context_segments"] += len(extra)
-                    await attempt(extra, brief, depth, max(width, *result.more_context.values()))
+                    await attempt(extra, brief, depth, max(width, *result.more_context.values()), "context", request,
+                                  recheck=recheck, followup=True)
         emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": reviewed, "total": len(positions)})
 
-    async def run(group: Sequence[int]) -> None:
+    async def run(group: Sequence[int], *, parent: str = "", wider: int = 0, bare: bool = False,
+                  followup: bool = False) -> None:
         async with pool.gate:
             if interrupted():
                 return
             context.refresh()
-            # Read at launch so groups queued behind the gate follow names already suggested.
+            # Read at launch so groups queued behind the gate follow names the user has confirmed since; a name
+            # another group only suggested is never passed on as fact.
             book = workspace.books[workspace.segments[group[0]].book]
-            renames = "；".join(context.known_renames(book.id))
+            launched = workspace.decisions
+            recheck = None
+            if context.recheck is not None:
+                # The focus and the confirmed names below come from this one reading of the decisions.
+                recheck = context.recheck.request([workspace.segments[pos].segment_id for pos in group])
+                group = [pos for pos in group if workspace.segments[pos].segment_id in recheck.sent]
+                if not group:
+                    return
+            names = "；".join(decision_lines(launched, book.work))
             relations = "；".join(book.core_relations)
             await attempt(group, "\n".join(filter(None, [
-                base_brief, relations and f"本书用户确认的核心关系：{relations}",
-                renames and f"已建议的译名改法：{renames}", defaults,
-            ])))
+                base_brief, recheck and f"工具专项：{recheck_focus(recheck.names)}",
+                relations and f"本书用户确认的核心关系：{relations}", names and f"用户确认的译名：{names}", defaults,
+                _FORMAT_CORRECTION if followup and not wider else "",
+            ])), reason="single_retry" if parent else "", parent=parent, wider=wider, followup=followup,
+                bare=bare or (len(group) == 1 and workspace.segments[group[0]].segment_id in context.isolated),
+                recheck=recheck)
+            if context.on_decisions_changed is not None:
+                context.refresh()
+                if workspace.decisions != launched:
+                    context.on_decisions_changed([workspace.segments[pos].segment_id for pos in group], launched)
 
     width = call.arguments.get("context")
     width = width if type(width) is int and width > 0 else 0
@@ -918,13 +1066,14 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     await asyncio.gather(*(run(group) for group in groups))
     # A lone truncated passage gets one final attempt after the other receipts
     # are saved. Never replay a completed sibling or loop on a provider limit.
-    if (context.review_scope is not None and truncated_position is not None
+    if (context.review_scope is not None and truncated is not None
             and reviewed == len(positions) - 1 and reviewed > 0
             and len(errors) == 1 and errors[0].code == "llm.length_truncated" and not interrupted()):
         errors.pop()
         failures.pop()
         stats["single_retries"] += 1
-        await run([truncated_position])
+        pos, parent, wider, bare, followup = truncated
+        await run([pos], parent=parent, wider=wider, bare=bare, followup=followup)
     # Route quota and persistent truncation to the job even if a sibling failed first.
     errors.sort(key=lambda error: (not quota_hint(error), not auth_error(error), error.code != "llm.length_truncated"))
     by_issue = Counter(suggestion.issue for suggestion in suggestions)
@@ -938,6 +1087,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         *([f"malformed findings dropped: {dropped}"] if dropped else []),
         *([f"Recheck only these unresolved IDs: {unresolved[:20]}"] if unresolved else []),
         *([f"context questions saved: {doubts}"] if doubts else []),
+        *([f"repeated renames waiting for the user's one decision: {len(held)}; do not propose them again"] if held else []),
         *([f"not shown as edits (duplicates, superseded, rejected, or saved as a question): {len(repeated)}"] if repeated else []),
     ]
     if failures:
@@ -969,13 +1119,38 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     )
 
 
-def _review_groups(workspace: Workspace, positions: Sequence[int], size: int, *, contiguous: bool) -> list[list[int]]:
+_EVIDENCE_GAPS = {
+    "name_unsupported": "本段原文中没有理由所依据的名字",
+    "name_mismatch": "改后的译名与声明的译名不一致",
+    "name_collision": "改后两个人物可能变成同一个名字",
+    "number_unsupported": "新数字在原文中没有对应",
+}
+
+
+def _change_question(suggestion: ReviewSuggestion) -> str:
+    if suggestion.term and suggestion.term_to:
+        return f"{suggestion.term} → {suggestion.term_to}"
+    before, after = suggestion.original_dst, suggestion.suggested_dst
+    start = next((i for i, (a, b) in enumerate(zip(before, after)) if a != b), min(len(before), len(after)))
+    end = 0
+    while end < min(len(before), len(after)) - start and before[-1 - end] == after[-1 - end]:
+        end += 1
+    return f"{before[start:len(before) - end]} → {after[start:len(after) - end]}"
+
+
+def _review_groups(
+    workspace: Workspace, positions: Sequence[int], size: int, *, contiguous: bool, isolated: frozenset[str] = frozenset(),
+) -> list[list[int]]:
     # On resume, distant gaps have different surrounding scenes. Group by actual
     # position rather than numeric IDs, which can be sparse in EPUB files.
     groups: list[list[int]] = []
     latest: dict[str, list[int]] = {}
     for position in positions:
         segment = workspace.segments[position]
+        if segment.segment_id in isolated:
+            groups.append([position])
+            latest.pop(segment.book, None)
+            continue
         group = latest.get(segment.book)
         if not group or len(group) >= size or (contiguous and (
             position != group[-1] + 1 or workspace.segments[group[-1]].chapter != segment.chapter
@@ -1038,6 +1213,7 @@ __all__ = [
     "Reviewer",
     "SaveProposals",
     "SaveUncertainties",
+    "Saved",
     "TurnContext",
     "TurnResult",
     "TurnUsage",

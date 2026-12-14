@@ -1,5 +1,5 @@
 import { BookOpen } from "lucide-react";
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useState, type MouseEvent, type ReactNode } from "react";
 import type { AssistantProposal, OpProposal, RowProposal } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, CloseIcon, EditIcon, UndoIcon } from "@/components/Icon";
 import { format, useMessages } from "@/locales";
@@ -31,7 +31,27 @@ export function localId(segmentId: string): string {
   return segmentId.slice(segmentId.indexOf("/") + 1);
 }
 
-export function InlineDiff({ before, after }: { before: string; after: string }) {
+export function InlineDiff({ before, after, hunks }: { before: string; after: string; hunks?: [number, number, string][] }) {
+  if (hunks && hunks.length > 1) {
+    // Offsets count code points, as the backend does.
+    const chars = Array.from(before);
+    const cut = (start: number, end?: number) => chars.slice(start, end).join("");
+    const head = cut(0, hunks[0][0]);
+    const tail = cut(hunks[hunks.length - 1][1]);
+    return (
+      <p className={styles.inlineDiff} title={after}>
+        {head.length > CONTEXT_CHARS ? `…${head.slice(-CONTEXT_CHARS)}` : head}
+        {hunks.map(([start, end, text], index) => (
+          <Fragment key={start}>
+            {index > 0 ? cut(hunks[index - 1][1], start) : null}
+            {end > start ? <del>{cut(start, end)}</del> : null}
+            {text ? <ins>{text}</ins> : null}
+          </Fragment>
+        ))}
+        {tail.length > CONTEXT_CHARS ? `${tail.slice(0, CONTEXT_CHARS)}…` : tail}
+      </p>
+    );
+  }
   const parts = splitDiff(before, after);
   const head = parts.before[0];
   const tail = parts.before[2];
@@ -124,7 +144,7 @@ function Body({ item, draft, onDraft }: { item: AssistantProposal; draft: string
       />
     );
   }
-  return <InlineDiff before={item.original_dst} after={item.suggested_dst} />;
+  return <InlineDiff before={item.original_dst} after={item.suggested_dst} hunks={item.hunks} />;
 }
 
 export function OpBody({ item }: { item: Pick<OpProposal, "files" | "options" | "count"> }) {
@@ -166,6 +186,12 @@ export function ProposalCard({
       <div className={styles.cardHead}>
         {item.kind !== "text" && <span className={styles.cardTitle}>{headline(item, m)}</span>}
         {item.kind === "text" && !item.src?.trim() && <span className={styles.targetMeta}>{m.contextOnly}</span>}
+        {item.kind === "text" && item.basis && (
+          <span className={styles.confirmedTag} title={m.confirmedBy[item.basis]}>
+            <CheckIcon size={11} />
+            {m.confirmed}
+          </span>
+        )}
         {item.source_label ? (
           <span className={styles.targetMeta} title={item.source_label}>
             {item.source_label}
@@ -175,6 +201,7 @@ export function ProposalCard({
         <span className={styles.cardActions}>
           {onLocate && <Action label={m.locate} onClick={onLocate}><BookOpen size={14} /></Action>}
           {item.kind === "text" && item.already_current ? <span className={styles.targetMeta}>{m.alreadyCurrent}</span> :
+           item.kind === "text" && item.superseded_by ? <span className={styles.targetMeta}>{m.otherVersionTaken}</span> :
            item.status === "rejected" ? null : accepted ? (
             <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", ids)}>
               <UndoIcon size={14} />
@@ -220,7 +247,7 @@ export function ProposalCard({
         {item.core_conflict && <p><strong>{m.core.relations}</strong> {item.term && item.term !== item.core_conflict && item.term + " → "}{item.core_conflict}</p>}
         <p><strong>{m.currentTranslation}</strong>{current ?? m.changedPassage}</p>
         <p><strong>{m.originalSuggestion}</strong></p>
-        <InlineDiff before={item.original_dst} after={item.suggested_dst} />
+        <InlineDiff before={item.original_dst} after={item.suggested_dst} hunks={item.hunks} />
       </div>}
       {(!conflict || draft !== null) && <Body item={item} draft={draft} onDraft={setDraft} />}
       {item.kind === "text" && item.src ? (
@@ -254,6 +281,9 @@ export function BatchCard({
   const pending = items.filter((item) => item.status === "pending").map((item) => item.id);
   const done = items.length - pending.length;
   const first = items[0];
+  const bases = items.every((item) => item.kind === "text" && item.basis)
+    ? [...new Set(items.map((item) => (item.kind === "text" ? item.basis! : "decision")))]
+    : [];
 
   return (
     <article className={cardClass(selected, pending.length === 0)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
@@ -262,6 +292,12 @@ export function BatchCard({
           <ChevronDownIcon size={13} className={expanded ? styles.chevronOpen : styles.chevronRight} />
           <span>{name}</span>
           <span className={styles.count}>{done > 0 ? `${done}/${items.length}` : items.length}</span>
+          {bases.length > 0 && (
+            <span className={styles.confirmedTag} title={bases.map((basis) => m.confirmedBy[basis]).join(" · ")}>
+              <CheckIcon size={11} />
+              {m.confirmed}
+            </span>
+          )}
         </button>
         <span className={styles.cardActions}>
           {pending.length > 0 ? (

@@ -29,7 +29,7 @@ from transoria.model_profiles import ModelProfileStore
 from transoria.runtime.cache import TaskCache
 from transoria.workflows.assistant.align import align_books
 from transoria.workflows.assistant.books import BookText, load_book, write_book_edits
-from transoria.workflows.assistant.job import _applicable_term_decisions
+from transoria.workflows.assistant.holds import decision_lines
 from transoria.workflows.assistant.tools import batch_positions, run_tool
 from transoria.workflows.assistant.workspace import BookInfo, Workspace
 
@@ -322,7 +322,7 @@ def test_adversarial_unattended_job_ch1_skips_ch2_loops_same_seg_ch3_succeeds_an
             # Review sub-model request (no tools passed) during batch_review!
             if not payload.get("tools"):
                 return _text_reply(
-                    '{"id": "' + f'{target_id}/2:3' + '", "old": "李智雄", "new": "李治雄", "issue": "name", "reason": "人名统一"}'
+                    '{"id": "' + f'{target_id}/2:3' + '", "old": "李智雄", "new": "李治雄", "issue": "name", "term": "이치웅", "term_to": "李治雄", "reason": "人名统一"}\n{"done": true, "unfinished": []}'
                 )
             user_msg = next((m["content"] for m in payload["messages"] if m["role"] == "user"), "")
             has_tool_result = any(m["role"] == "tool" for m in payload["messages"])
@@ -456,10 +456,9 @@ def test_work_scoped_term_decisions_and_alignment_gaps_are_not_findings(tmp_path
         {"src": "최유경", "dst": "崔宥景", "note": "乙书译名", "work": "作品乙", "scope": "work"},
         {"src": "선배", "dst": "前辈", "note": "通用", "work": "", "scope": "global"},
     ]
-    for_a = _applicable_term_decisions(decisions, "作品甲")
-    for_b = _applicable_term_decisions(decisions, "作品乙")
-    assert {d["dst"] for d in for_a} == {"崔有京", "前辈"}
-    assert {d["dst"] for d in for_b} == {"崔宥景", "前辈"}
+    assert decision_lines(decisions, "作品甲") == ["최유경 → 崔有京（甲书译名）", "선배 → 前辈（通用）"]
+    assert decision_lines(decisions, "作品乙") == ["최유경 → 崔宥景（乙书译名）", "선배 → 前辈（通用）"]
+    assert decision_lines([*decisions, {"src": "", "dst": "空", "scope": "global"}], "作品甲")[-1] == "선배 → 前辈（通用）"
 
     # 2. >50 scattered unreliable segments (60 isolated unreliable paragraphs separated by 60 matching anchors -> 60 spans!).
     bi_blocks = []
@@ -506,7 +505,8 @@ def test_unattended_restart_recovery_resumes_only_pending_units_without_duplicat
                 ("read", {"segment_id": "1/0:0", "before": 0, "after": 0}),
                 (
                     "propose_edits",
-                    {"edits": [{"segment_id": "1/0:0", "old": "李智雄", "new": "李治雄", "issue": "name", "reason": "人名统一"}]},
+                    {"edits": [{"segment_id": "1/0:0", "old": "李智雄", "new": "李治雄", "issue": "name", "reason": "人名统一",
+                                "term": "李智雄", "term_to": "李治雄"}]},
                 ),
             ),
             _text_reply("第一章审校完成，已提出人名修改。\nREVIEWED"),
@@ -609,7 +609,8 @@ def test_accept_during_partial_chapter_resumes_remaining_passage(tmp_path: Path)
     transport = QueuedTransport(responses=[
         _tool_reply(("read", {"segment_id": "1/0:0", "after": 0, "before": 0}),
                     ("propose_edits", {"edits": [{"segment_id": "1/0:0", "old": "李智雄", "new": "李治雄",
-                                                  "issue": "name", "reason": "人名统一"}]})),
+                                                  "issue": "name", "reason": "人名统一",
+                                                  "term": "李智雄", "term_to": "李治雄"}]})),
         _text_reply("已审第一段。\nREVIEWED"),
         _tool_reply(("read", {"segment_id": "1/0:1", "after": 0, "before": 0})),
         _text_reply("已审第二段。\nREVIEWED"),
@@ -750,7 +751,7 @@ def test_failed_batch_keeps_sibling_coverage_and_retries_only_missing_segments(t
     call = _tool_reply(("batch_review", {"segment_ids": ids}))
     bad = _text_reply('{"id":"unknown"}')
     filtered = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
-    transport = QueuedTransport(responses=[call, _text_reply("OK"), *([bad, bad] if failure == "invalid" else [filtered])])
+    transport = QueuedTransport(responses=[call, _text_reply("OK"), *([bad, bad] if failure == "invalid" else [filtered, filtered])])
     env = _env(tmp_path, transport)
     ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": 1})
     sid = env.send_with("校对全书", sources=sources, mode="job")
@@ -763,7 +764,8 @@ def test_failed_batch_keeps_sibling_coverage_and_retries_only_missing_segments(t
     missing = [{"start_id": ids[1], "end_id": ids[1], "count": 1}]
     assert gap["remaining_count"] == 1 and gap["uncovered_ranges"] == missing
     assert state["job"]["units"][0]["uncovered_ranges"] == missing
-    assert len(transport.captured) == (4 if failure == "invalid" else 3)
+    # A refusal with context is confirmed by sending the paragraph alone.
+    assert len(transport.captured) == 4
     if failure == "invalid":
         assert "上一条审校回复格式无效" in str(transport.captured[-1]["payload"]["messages"])
     transport.responses.extend([call, _text_reply("OK"), _text_reply("结束")])
@@ -790,8 +792,10 @@ def test_wrapped_review_reply_preserves_evidence_checks(tmp_path, wrapper):
     sources, _ = resolve_paths([str(path)])
     record = {"id": "1/0:0", "old": "一", "new": "二", "issue": "other", "reason": "上下文为第二段。"}
     formatted = json.dumps(record, ensure_ascii=False, indent=2)
-    replies = {"fenced": f"```json\n{formatted}\n```", "array": json.dumps([record]), "object": formatted,
-               "fenced_ok": "```\nOK\n```", "mixed": json.dumps([record, {"id": "missing"}]),
+    done = '{"done": true, "unfinished": []}'
+    replies = {"fenced": f"```json\n{formatted}\n{done}\n```", "array": json.dumps([record, {"done": True, "unfinished": []}]),
+               "object": f"{formatted}\n{done}", "fenced_ok": "```\nOK\n```",
+               "mixed": json.dumps([record, {"id": "missing"}]),
                "empty": "[]", "trailing": f"```json\n{formatted}\n```\nunfinished"}
     valid = wrapper in {"fenced", "array", "object", "fenced_ok"}
     reply = _text_reply(replies[wrapper])
@@ -800,8 +804,9 @@ def test_wrapped_review_reply_preserves_evidence_checks(tmp_path, wrapper):
     env = _env(tmp_path, transport)
     session_id = env.send_with("校对全书", sources=sources, mode="job")
     state = env.wait(session_id)
+    # A reply that cannot prove it was complete never counts as a review, but its verified findings stay.
     assert state["job"]["coverage"]["reviewed_total"] == int(valid)
-    assert len(env.proposals(session_id)) == int(valid and wrapper != "fenced_ok")
+    assert len(env.proposals(session_id)) == int(wrapper not in {"fenced_ok", "empty"})
     requests = [r for r in transport.captured if not r["payload"].get("tools")]
     assert len(requests) == (1 if valid else 2)
 
@@ -878,6 +883,7 @@ def test_model_starts_scoped_job_and_only_requested_issue_kinds_are_kept(tmp_pat
             return _text_reply("\n".join([
                 json.dumps({"id": first, "old": f"第{n1}段", "new": f"第{n1}节", "issue": "address", "reason": "称呼"}),
                 json.dumps({"id": second, "old": "这是", "new": "此乃", "issue": "style", "reason": "润色"}),
+                json.dumps({"done": True, "unfinished": []}),
             ]))
 
     transport = Transport()
@@ -892,7 +898,7 @@ def test_model_starts_scoped_job_and_only_requested_issue_kinds_are_kept(tmp_pat
     assert all("只保留的问题类别：address" in brief for brief in transport.briefs)
 
 
-def test_conflicting_name_change_becomes_one_question_and_later_groups_see_known_names(tmp_path, monkeypatch):
+def test_conflicting_name_change_becomes_one_question_and_unconfirmed_names_stay_out_of_prompts(tmp_path, monkeypatch):
     monkeypatch.setattr("transoria.workflows.assistant.session.REVIEW_GROUP", 1)
     path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>莱德允来了。</p>", "<p>莱德允走了。</p>"])])
     sources, _ = resolve_paths([str(path)])
@@ -913,7 +919,7 @@ def test_conflicting_name_change_becomes_one_question_and_later_groups_see_known
             sid = json.loads(text.split("[Review]\n", 1)[1].splitlines()[0])["id"]
             name = next(new_names)
             return _text_reply(json.dumps({"id": sid, "old": "莱德允", "new": name, "issue": "name", "reason": "译名",
-                                           "term": "레드윤", "term_to": name}))
+                                           "term": "莱德允", "term_to": name}) + '\n{"done": true, "unfinished": []}')
 
     transport = Transport()
     env = _env(tmp_path, transport)
@@ -925,7 +931,11 @@ def test_conflicting_name_change_becomes_one_question_and_later_groups_see_known
     assert kept["suggested_dst"] == "雷德润来了。"
     assert question["segment_id"] == ids[1] and question["candidates"] == ["雷德润", "莱德润"]
     assert question["replacements"] == ["雷德润走了。", "莱德润走了。"]
-    assert "已建议的译名改法：레드윤 → 雷德润" in transport.briefs[1]
+    assert "雷德润" not in transport.briefs[1]
+    log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    assert [(r["event"], r.get("targets") or r.get("reviewed")) for r in log] == [
+        ("sent", [ids[0]]), ("done", [ids[0]]), ("sent", [ids[1]]), ("done", [ids[1]])]
+    assert log[1]["id"] == log[0]["id"] and log[1]["reasoning_tokens"] is None and log[1]["suggestions"] == 1
 
 
 def test_monolingual_scan_and_excluded_replacement():
@@ -1236,14 +1246,20 @@ def test_wider_context_invalid_reply_does_not_repeat_the_other_targets(tmp_path)
     ids = [f"1/0:{i}" for i in range(8)]
     transport = QueuedTransport([
         _tool_reply(("review_job", {"issues": ["gender"]})),
-        _text_reply(json.dumps({"id": ids[4], "more_context": 6})),
+        _text_reply(json.dumps({"id": ids[4], "more_context": 6}) + '\n{"done": true, "unfinished": []}'),
         _text_reply("invalid reply"), _text_reply("OK"),
     ])
     env = _env(tmp_path, transport)
     job = env.wait(env.send("只查性别", sources=sources))["job"]
-    assert [_review_ids(r) for r in transport.captured[1:]] == [ids, [ids[4]], [ids[4]]]
-    assert job["coverage"]["reviewed_total"] == 8 and job["status"] == "completed"
-    assert job["metrics"]["review_context_segments"] == job["metrics"]["review_format_retries"] == 1
+    # The wider-context request is that paragraph's one follow-up; its broken reply leaves a retryable gap.
+    assert [_review_ids(r) for r in transport.captured[1:3]] == [ids, [ids[4]]]
+    assert job["coverage"]["reviewed_total"] == 7 and job["status"] == "partial" and len(transport.captured) == 3
+    assert job["metrics"]["review_context_segments"] == 1 and "review_format_retries" not in job["metrics"]
+    log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    first, wider = [r for r in log if r["event"] == "sent"][:2]
+    assert (wider["reason"], wider["parent"]) == ("context", first["id"])
+    assert wider["context"] == [i for i in ids if i != ids[4]] and first["prompt"] != wider["prompt"]
+    assert not [r for r in log if r["event"] == "sent" and r["reason"] == "format"]
 
 
 def test_invalid_name_group_only_rechecks_identifiable_members(tmp_path):
@@ -1253,7 +1269,7 @@ def test_invalid_name_group_only_rechecks_identifiable_members(tmp_path):
     malformed = dict(issue="name", ids=ids[1:3], old="小陈", new="陈某", reason="缺少原文词条")
     transport = QueuedTransport([
         _tool_reply(("review_job", {"issues": ["name"]})),
-        _text_reply(json.dumps(malformed)), _text_reply("OK"),
+        _text_reply(json.dumps(malformed) + '\n{"done": true, "unfinished": []}'), _text_reply("OK"),
     ])
     env = _env(tmp_path, transport)
     sid = env.send("只查名字", sources=sources)
@@ -1261,3 +1277,252 @@ def test_invalid_name_group_only_rechecks_identifiable_members(tmp_path):
     assert [_review_ids(r) for r in transport.captured[1:]] == [ids, ids[1:3]]
     assert job["coverage"]["reviewed_total"] == 8 and job["status"] == "completed"
     assert env.proposals(sid) == []
+
+
+def test_refused_paragraph_never_rides_along_as_context(tmp_path):
+    texts = [f"第{i}段。" for i in range(16)]
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", [f"<p>{t}</p>" for t in texts])])
+    sources, _ = resolve_paths([str(path)])
+    blocked = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+
+    class Transport:
+        def __init__(self):
+            self.requests = []
+            self.steps = 0
+
+        async def execute(self, url, headers, payload, timeout):
+            if payload.get("tools"):
+                self.steps += 1
+                ids = [f"1/0:{i}" for i in range(16)]
+                return _tool_reply(("batch_review", {"segment_ids": ids})) if self.steps == 1 else _text_reply("结束")
+            text = payload["messages"][-1]["content"]
+            self.requests.append(text)
+            return blocked if texts[5] in text else _text_reply("OK")
+
+    transport = Transport()
+    env = _env(tmp_path, transport)
+    sid = env.send_with("校对全书", sources=sources, mode="job")
+    job = env.wait(sid)["job"]
+    assert job["status"] == "partial" and job["coverage"]["reviewed_total"] == 15
+    assert job["units"][0]["uncovered_ranges"] == [{"start_id": "1/0:5", "end_id": "1/0:5", "count": 1}]
+    with_trigger = [r for r in transport.requests if texts[5] in r]
+    # Halving 16 targets reaches the paragraph in five requests; no unrelated request carries it.
+    assert [r.split("[Review]\n", 1)[1].count('"id"') for r in with_trigger] == [16, 8, 4, 2, 1]
+    assert "[Context] read-only" not in with_trigger[-1]
+
+    transport.requests.clear()
+    transport.steps = 0
+    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    env.wait(sid)
+    assert len(transport.requests) == 1 and "[Context] read-only" not in transport.requests[0]
+    log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    sent = [r for r in log if r["event"] == "sent"]
+    assert all(r["parent"] for r in sent if r["reason"] == "filter_split")
+    assert all("1/0:5" not in r["context"] for r in sent[-1:])
+
+
+def test_name_fix_with_unverifiable_evidence_becomes_a_question(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>海德来了。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    claim = {"id": "1/0:0", "old": "海德", "new": "哈罗德", "issue": "name", "term": "헤럴드", "term_to": "哈罗德", "reason": "译名表已定"}
+    transport = QueuedTransport(responses=[_tool_reply(("batch_review", {"segment_ids": ["1/0:0"]})),
+                                           _text_reply(json.dumps(claim, ensure_ascii=False)), _text_reply("完成")])
+    env = _env(tmp_path, transport)
+    sid = env.send_with("检查人名", sources=sources, mode="job")
+    assert env.proposals(sid) == []
+    [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert question["question"] == "헤럴드 → 哈罗德" and question["replacements"] == ["哈罗德来了。"]
+    assert question["missing_evidence"] and question["reason"] == "译名表已定"
+
+
+def test_refused_wider_context_becomes_a_gap_instead_of_a_loop(tmp_path):
+    texts = ["禁区段落。", *[f"第{i}段。" for i in range(1, 12)]]
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", [f"<p>{t}</p>" for t in texts])])
+    sources, _ = resolve_paths([str(path)])
+    blocked = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+    targets = ["1/0:10", "1/0:11"]
+
+    class Transport:
+        def __init__(self):
+            self.reviews = 0
+            self.steps = 0
+
+        async def execute(self, url, headers, payload, timeout):
+            if payload.get("tools"):
+                self.steps += 1
+                return _tool_reply(("batch_review", {"segment_ids": targets})) if self.steps == 1 else _text_reply("好")
+            self.reviews += 1
+            if self.reviews > 10:
+                return _text_reply("OK")
+            text = payload["messages"][-1]["content"]
+            if texts[0] in text:
+                return blocked
+            return _text_reply(json.dumps({"id": targets[1], "more_context": 12}))
+
+    transport = Transport()
+    env = _env(tmp_path, transport)
+    env.wait(env.send("检查这两段", sources=sources))
+    assert transport.reviews == 2
+
+
+def test_late_question_keeps_an_edit_the_translator_accepted_meanwhile(tmp_path):
+    from transoria.bridge.handlers.assistant_apply import rebase_edit
+
+    assert rebase_edit("海德来了三次。", "哈罗德来了三次。", "海德来过三次。") == "哈罗德来过三次。"
+    assert rebase_edit("海德来了三次。", "海德来过三次。", "海德来回三次。") is None
+    assert rebase_edit("甲乙丙", "甲乙丁", "甲乙丙") == "甲乙丁"
+
+    target = tmp_path / "星光.txt"
+    target.write_text("海德来了三次。\n")
+    env_box = {}
+
+    class Transport:
+        def __init__(self):
+            self.steps = 0
+
+        async def execute(self, url, headers, payload, timeout):
+            if payload.get("tools"):
+                self.steps += 1
+                if self.steps == 1:
+                    edit = {"segment_id": "1/0:0", "old": "来了", "new": "来过", "issue": "mistranslation", "reason": "时态"}
+                    return _tool_reply(("propose_edits", {"edits": [edit]}))
+                if self.steps == 3:
+                    return _tool_reply(("batch_review", {"segment_ids": ["1/0:0"]}))
+                return _text_reply("好")
+            env, sid = env_box["env"], env_box["sid"]
+            [pending] = env.proposals(sid)
+            env.call("resolve", {"session_id": sid, "action": "accept", "ids": [pending["id"]]})
+            claim = {"id": "1/0:0", "old": "海德", "new": "哈罗德", "issue": "name", "term": "헤럴드", "term_to": "哈罗德", "reason": "译名"}
+            return _text_reply(json.dumps(claim, ensure_ascii=False))
+
+    env = _env(tmp_path, Transport())
+    ws = env.call("create_workspace", {"paths": [str(target)]})
+    sid = env_box["sid"] = ws["session_id"]
+    env_box["env"] = env
+    env.wait(env.call("send", {"session_id": sid, "message": "改时态"})["session_id"])
+    env.wait(env.call("send", {"session_id": sid, "message": "查人名"})["session_id"])
+    assert target.read_text() == "海德来过三次。\n"
+    [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert question["dst"] == "海德来过三次。" and question["replacements"] == ["哈罗德来过三次。"]
+    env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "edit",
+                                     "dst": question["replacements"][0]})
+    assert target.read_text() == "哈罗德来过三次。\n"
+
+
+def test_question_fix_chosen_after_another_accepted_edit_keeps_that_edit(tmp_path):
+    target = tmp_path / "星光.txt"
+    target.write_text("海德来了三次。\n")
+    question = {"segment_id": "1/0:0", "question": "谁？", "reason": "名字前后不一。", "evidence": "海德",
+                "confidence": "medium", "replacements": [{"old": "海德", "new": "哈罗德"}]}
+    edit = {"segment_id": "1/0:0", "old": "来了", "new": "来过", "issue": "mistranslation", "reason": "时态"}
+    env = _env(tmp_path, QueuedTransport(responses=[_tool_reply(("record_uncertainty", question)), _text_reply("好")]))
+    sid = env.call("create_workspace", {"paths": [str(target)]})["session_id"]
+    env.wait(env.call("send", {"session_id": sid, "message": "检查"})["session_id"])
+    env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": [edit]}})
+    [pending] = env.proposals(sid)
+    env.call("resolve", {"session_id": sid, "action": "accept", "ids": [pending["id"]]})
+    [item] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    result = env.call("resolve_uncertainty", {"session_id": sid, "id": item["id"], "action": "edit",
+                                              "dst": item["replacements"][0]})
+    assert target.read_text() == "哈罗德来过三次。\n" and result["uncertainties"][0]["status"] == "edited"
+
+
+def test_format_recovery_keeps_valid_findings_and_resends_only_unproven_paragraphs(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>她第{i}次回家。</p>" for i in range(4)])])
+    sources, _ = resolve_paths([str(path)])
+    ids = [f"1/0:{i}" for i in range(4)]
+    fix = json.dumps({"id": ids[0], "old": "她", "new": "他", "issue": "gender", "reason": "男性"}, ensure_ascii=False)
+    transport = QueuedTransport([
+        _tool_reply(("review_job", {"issues": ["gender"]})),
+        _text_reply(fix + '\n{"id": "1/0:2", "old": "她"\n{"done": true, "unfinished": []}'), _text_reply('{"done": true, "unfinished": []}'),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("只查性别", sources=sources)
+    job = env.wait(sid)["job"]
+    assert [_review_ids(r) for r in transport.captured[1:]] == [ids, [ids[2]]]
+    assert job["coverage"]["reviewed_total"] == 4 and job["status"] == "completed"
+    assert [p["segment_id"] for p in env.proposals(sid)] == [ids[0]]
+    assert job["metrics"]["review_format_retries"] == job["metrics"]["review_format_syntax"] == 1
+    log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    first, retry = [r for r in log if r["event"] == "sent"]
+    assert (retry["reason"], retry["parent"]) == ("format", first["id"])
+    assert [(r.get("format"), r.get("gaps")) for r in log if r["event"] == "done"] == [("syntax", {ids[2]: "syntax"}),
+                                                                                         (None, None)]
+
+
+def test_a_reply_that_stays_unproven_becomes_a_gap_without_extra_rounds(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>她第{i}次回家。</p>" for i in range(2)])])
+    sources, _ = resolve_paths([str(path)])
+    fix = json.dumps({"id": "1/0:0", "old": "她", "new": "他", "issue": "gender", "reason": "男性"}, ensure_ascii=False)
+    transport = QueuedTransport([
+        _tool_reply(("review_job", {"issues": ["gender"]})), _text_reply(fix), _text_reply(fix),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("只查性别", sources=sources)
+    job = env.wait(sid)["job"]
+    # Two replies without a closing line: the finding is kept once, neither paragraph is proven finished, and no
+    # third request is made.
+    assert len(transport.captured) == 3 and not transport.responses
+    assert job["coverage"]["reviewed_total"] == 0 and job["status"] == "partial"
+    assert [p["segment_id"] for p in env.proposals(sid)] == ["1/0:0"]
+    log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    assert [r["targets"] for r in log if r["event"] == "sent"] == [["1/0:0", "1/0:1"], ["1/0:0", "1/0:1"]]
+    assert job["metrics"]["review_format_no_receipt"] == 2 and job["metrics"]["review_format_retries"] == 1
+
+
+@pytest.mark.parametrize("reply, followups", [
+    ('{"id": "1/0:1", "more_context": 5}', [("format", [0, 2, 3]), ("context", [1])]),
+    ('{"done": 4}', [("format", [0, 1, 2, 3])]),
+    ('{"id": "1/0:2", "old": "她"', [("format", [0, 1, 2, 3])]),
+    ('{"done": true, "unfinished": ["1/0:1", "1/0:3"]}', [("format", [1, 3])]),
+    ('{"id": "1/0:1", "old": "她"}\n{"done": true, "unfinished": []}', [("format", [1])]),
+    ('{"id": "1/0:1", "more_context": 5}\n{"done": true, "unfinished": []}', [("context", [1])]),
+])
+def test_each_paragraph_gets_one_follow_up_for_what_its_reply_left_open(tmp_path, reply, followups):
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>她第{i}次回家。</p>" for i in range(4)])])
+    sources, _ = resolve_paths([str(path)])
+    ids = [f"1/0:{i}" for i in range(4)]
+    transport = QueuedTransport([_tool_reply(("review_job", {"issues": ["gender"]})), _text_reply(reply),
+                                 *[_text_reply("OK") for _ in followups]])
+    env = _env(tmp_path, transport)
+    job = env.wait(env.send("只查性别", sources=sources))["job"]
+    assert not transport.responses and job["status"] == "completed" and job["coverage"]["reviewed_total"] == 4
+    log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    sent = [(r["reason"], r["targets"]) for r in log if r["event"] == "sent"][1:]
+    assert sent == [(reason, [ids[i] for i in which]) for reason, which in followups]
+
+
+def test_a_split_of_a_format_retry_does_not_grant_another_format_retry(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    transport = QueuedTransport([
+        _tool_reply(("review_job", {"issues": ["gender"]})),
+        _text_reply("没有回执"), _truncated_reply(), _text_reply("没有回执"), _text_reply("OK"), _text_reply("OK"),
+    ])
+    env = _env(tmp_path, transport)
+    sid = env.send("只查性别", sources=sources)
+    job = env.wait(sid)["job"]
+    ids = ["1/0:0", "1/0:1"]
+    assert [_review_ids(r) for r in transport.captured[1:]] == [ids, ids, ids[:1], ids[1:]]
+    assert job["coverage"]["reviewed_total"] == 1 and job["metrics"]["review_format_retries"] == 1
+    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    assert env.wait(sid)["job"]["status"] == "completed"
+    assert [_review_ids(r) for r in transport.captured[5:]] == [ids[:1]]
+
+
+def test_last_length_retry_preserves_context_and_cannot_restart_followups(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("chapter.xhtml", [f"<p>第{i}段。</p>" for i in range(8)])])
+    sources, _ = resolve_paths([str(path)])
+    transport = QueuedTransport([
+        _tool_reply(("review_job", {"issues": ["gender"]})),
+        _text_reply('{"id":"1/0:0","more_context":7}\n{"done":true,"unfinished":[]}'),
+        _truncated_reply(), _text_reply("没有回执"), _text_reply("OK"),
+    ])
+    env = _env(tmp_path, transport)
+    job = env.wait(env.send("只查性别", sources=sources))["job"]
+    log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    sent = [r for r in log if r["event"] == "sent"]
+    assert [r["reason"] for r in sent[1:]] == ["context", "single_retry"]
+    assert sent[2]["parent"] == sent[1]["id"]
+    assert len(sent[2]["context"]) == 7 and sent[2]["context"] == sent[1]["context"]
+    assert job["coverage"]["reviewed_total"] == 7 and job["status"] == "partial"

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+
 import asyncio
 import threading
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -20,18 +23,23 @@ from transoria.bridge.handlers.assistant_apply import (
     ApplyResult,
     TaskAccess,
     alternatives,
+    follow_texts,
     language,
     load_workspace,
     mark_alternatives,
     operation_detail,
+    rebase_edit,
     reconcile_pending,
+    restore_superseded,
+    undone_texts,
 )
-from transoria.bridge.handlers.assistant_store import Session, SessionStore, now, visible_uncertainties
+from transoria.bridge.handlers.assistant_store import RECHECKS_FILE, Session, SessionStore, now, visible_uncertainties
 from transoria.llm.client import LlmRequestError
 from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW, known_context_window
 from transoria.llm.tools import ChatMessage, ToolCall
+from transoria.llm.usage import TokenUsage
 from transoria.prompts import PromptKind
 from transoria.settings import AssistantSettings
 from transoria.workflows.assistant.align import (
@@ -43,17 +51,24 @@ from transoria.workflows.assistant.align import (
 from transoria.workflows.assistant.books import BOOK_SUFFIXES
 from transoria.workflows.assistant.job import (
     JobState,
+    changed_versions,
     build_job,
     run_job,
 )
+from transoria.workflows.assistant.holds import (
+    BULK, card_olds, confirms, decided, decision_for, introduced, makes, name_variants, narrows, old_name, redirect,
+    rename_key, supports,
+)
+from transoria.workflows.assistant.recheck import Rechecks
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
 from transoria.workflows.assistant.relations import draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines
 from transoria.workflows.assistant.recurring import RecurringEdits
-from transoria.workflows.assistant.renames import describe_renames, name_conflict, name_renames, title_change
+from transoria.workflows.assistant.renames import is_rename, name_conflict, name_renames, title_change
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     SUMMARY_LEAD,
     Reviewer,
+    Saved,
     TurnContext,
     TurnUsage,
     compact_messages,
@@ -67,7 +82,8 @@ from transoria.workflows.assistant.tools import (
     WORKSPACE_TOOL_SPECS, OpProposal, Proposal, RowProposal, UncertaintyProposal, run_tool, describe_arguments,
 )
 from transoria.workflows.assistant.workspace import Workspace
-from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion
+from transoria.workflows.assistant.merge import Edit, marks, merge, quoted, rivals
+from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, duplicates_translated_sentence
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions, role_swap_parts
 
 if TYPE_CHECKING:
@@ -165,6 +181,9 @@ def _proposal_entry(proposal: Proposal, workspace: Workspace) -> dict[str, objec
             "src": reference.dst if reference else (segment.src if segment else ""),
             **({"reference_kind": "candidate"} if reference else {}),
             **proposal.to_dict(),
+            **({"basis": basis} if (basis := workspace.name_basis(book, proposal.term, proposal.term_to, old_name({
+                "term_to": proposal.term_to, "original_dst": proposal.original_dst,
+                "suggested_dst": proposal.suggested_dst}))) else {}),
         }
     if isinstance(proposal, RowProposal):
         table = workspace.tables.get(proposal.table)
@@ -204,9 +223,18 @@ def _same_change(entry: Mapping[str, object], other: Mapping[str, object]) -> bo
     if entry.get("kind") != other.get("kind") or entry.get("source") != other.get("source"):
         return False
     if entry.get("kind") == "text":
-        if entry.get("segment_id") != other.get("segment_id") or entry.get("original_dst") != other.get("original_dst"):
+        if entry.get("segment_id") != other.get("segment_id"):
             return False
         new, prior = entry.get("suggested_dst"), other.get("suggested_dst")
+        if entry.get("original_dst") != other.get("original_dst"):
+            # Only a change the user turned down is looked for on later text; one they took is in that text already.
+            if other.get("status") != "rejected" or not all(
+                    isinstance(text, str) for text in (new, prior, entry.get("original_dst"), other.get("original_dst"))):
+                return False
+            # The paragraph moved on; a version the user passed over is still that version over the one they took.
+            retired = bool(other.get("superseded_by"))
+            mine = marks(entry["original_dst"], new, results=retired)
+            return bool(mine) and mine == marks(other["original_dst"], prior, results=retired)
         if new == prior:
             return True
         # A previous decision on either half must also protect against a later linked swap.
@@ -219,6 +247,74 @@ def _same_change(entry: Mapping[str, object], other: Mapping[str, object]) -> bo
     if entry.get("kind") == "row":
         return entry.get("before") == other.get("before") and entry.get("after") == other.get("after")
     return entry.get("operation") == other.get("operation") and entry.get("options") == other.get("options")
+
+
+def _steps(entry: Mapping[str, object], ledger: Sequence[Mapping[str, object]]) -> dict[str, Mapping[str, object]]:
+    local = str(entry["segment_id"]).split("/", 1)[-1]
+    return {str(item["before"]): item for change in ledger
+            if change.get("kind") == "text" and change.get("source") == entry.get("source")
+            for item in change["items"] if item.get("local_id") == local and not item.get("undone")}
+
+
+def _settled(entry: Mapping[str, object], ledger: Sequence[Mapping[str, object]]) -> str:
+    """What the suggestion's paragraph reads after the edits accepted in this session since its text."""
+    steps, latest, seen = _steps(entry, ledger), str(entry["original_dst"]), set()
+    while latest in steps and latest not in seen:
+        seen.add(latest)
+        latest = str(steps[latest]["after"])
+    return latest
+
+
+def _stuck(entry: dict[str, object], ledger: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """Moved as far as it can go; left beside an accepted edit, it is shown against the text for the user to redo."""
+    moved = _advance(entry, ledger)[0]
+    latest = _settled(moved, ledger)
+    return moved if latest == moved["original_dst"] else {**moved, "conflict_dst": latest}
+
+
+def _advance(entry: dict[str, object], ledger: Sequence[Mapping[str, object]]) -> tuple[dict[str, object], str]:
+    """The suggestion moved along the edits accepted in this session, as far as its own place stays free.
+
+    Also returns the id of the accepted suggestion that rewrote its place, if one did.
+    """
+    steps = _steps(entry, ledger)
+    base, wanted, seen, winner = str(entry["original_dst"]), str(entry["suggested_dst"]), set(), ""
+    while base in steps and base not in seen:
+        seen.add(base)
+        after, by = str(steps[base]["after"]), str(steps[base].get("proposal") or "")
+        if rivals(base, after, wanted):
+            winner = by
+            break
+        moved = merge(base, [Edit(after, tuple(steps[base].get("quotes") or ())), quoted(entry, wanted)])
+        if moved is None:
+            # Beside what the user accepted: it may be the same word, so it is not moved over unseen.
+            break
+        base, wanted = after, moved
+    if base == entry["original_dst"]:
+        return entry, winner
+    return {**entry, "original_dst": base, "suggested_dst": wanted}, winner
+
+
+def _carried(entry: dict[str, object], proposal: Proposal, live: str, ledger: Sequence[Mapping[str, object]]):
+    """A finding that arrives after edits the user accepted here, moved onto the text they left.
+
+    Returns (entry, proposal, winner): unchanged when the paragraph moved any other way, and with the accepted
+    suggestion's id as ``winner`` when the finding rewrites the place that suggestion rewrote.
+    One left beside an accepted edit comes back with ``conflict_dst``; the caller never saves an unchanged finding
+    as pending, since that would bring the old text back.
+    """
+    moved, winner = _advance(entry, ledger)
+    if winner:
+        return moved, proposal, winner
+    wanted = str(moved["suggested_dst"])
+    if moved["original_dst"] != live and _settled(moved, ledger) == live:
+        return {**moved, "conflict_dst": live}, proposal, ""
+    if (moved is entry or moved["original_dst"] != live or wanted == live
+            or duplicates_translated_sentence(live, wanted, str(entry.get("src") or ""))):
+        return entry, proposal, ""
+    if isinstance(proposal, ReviewSuggestion):
+        proposal = replace(proposal, original_dst=live, suggested_dst=wanted)
+    return moved, proposal, ""
 
 
 def _replaces(entry: Mapping[str, object], pending: Mapping[str, object]) -> bool:
@@ -238,7 +334,7 @@ _CONTINUE_REQUESTS = {"继续", "续查", "继续检查", "接着查", "resume",
 def _name_conflict(
     proposal: Proposal, entry: Mapping[str, object], known: dict[tuple[str, str], str]
 ) -> UncertaintyProposal | None:
-    if not isinstance(proposal, ReviewSuggestion) or not (proposal.term and proposal.term_to):
+    if not isinstance(proposal, ReviewSuggestion) or not is_rename(entry):
         return None
     if title_change(proposal.original_dst, proposal.suggested_dst) and (entry.get("work"), proposal.term) not in known:
         return None
@@ -252,7 +348,161 @@ def _name_conflict(
         reason=proposal.reason,
         candidates=(settled, proposal.term_to),
         replacements=tuple(text for text in (aligned, proposal.suggested_dst) if text),
+        base=proposal.original_dst,
+        term=proposal.term,
     )
+
+
+def _recheckable(job: JobState | None) -> set[str]:
+    """Only the job's own reviewed paragraphs are judged again; the rest get a decision in their normal review."""
+    if job is None or (job.issues and "name" not in job.issues):
+        return set()
+    return {sid for books in job.coverage.reviewed_by_check.values() for ids in books.values() for sid in ids}
+
+
+def _recheck_held(job: JobState | None) -> bool:
+    # A paused job or a spent budget waits for the user and never starts model calls on its own.
+    return job is not None and (job.status == "paused" or 0 < job.budget_tokens <= job.tokens_used)
+
+
+def _rechecks(session: Session, store: SessionStore) -> Rechecks:
+    def covered() -> set[tuple[str, str, str]]:
+        with session.store_lock:
+            proposals = store.read_proposals(session)[0]
+        return {(str(p["segment_id"]), str(p["term"]), str(p.get("term_to") or "")) for p in proposals
+                if p.get("status") == "pending" and not p.get("stale") and p.get("term")}
+
+    return Rechecks(session.directory / RECHECKS_FILE, session.recheck_lock, covered)
+
+
+def _settled_name(
+    entry: dict[str, object], proposal: Proposal, found: tuple[str, str, str], workspace: Workspace,
+) -> tuple[dict[str, object], Proposal | None]:
+    """Write the confirmed form of a name an edit adds; else ask the user."""
+    term, name, _old = found
+    before, after = str(entry["original_dst"]), str(entry["suggested_dst"])
+    # An unconfirmed rename's old spelling may belong to someone else; it is never written into another paragraph.
+    target = workspace.confirmed_name(str(entry.get("source") or ""), term)
+    if target == name:
+        return entry, proposal
+    rewritten = after.replace(name, target) if target and name not in before else ""
+    if rewritten and rewritten != before and isinstance(proposal, ReviewSuggestion):
+        return {**entry, "suggested_dst": rewritten}, replace(proposal, suggested_dst=rewritten)
+    question = UncertaintyProposal(
+        segment_id=str(entry["segment_id"]), question=f"{term}：未确认的译名「{name}」",
+        reason=str(entry.get("reason") or ""), candidates=tuple(dict.fromkeys(filter(None, (target, name)))),
+        replacements=(after,), base=before, term=term,
+    )
+    return {"proposal": proposal, "question": question}, None
+
+
+def _settle_renames(
+    proposals: list[dict[str, object]], questions: list[dict[str, object]], decisions: Sequence[Mapping[str, object]],
+    *, answered: dict[str, object], chosen: str, rejected: Sequence[Mapping[str, object]], warnings: list[str],
+    ledger: Sequence[Mapping[str, object]] = (),
+) -> int:
+    """Bring pending and held renames in line with the user's latest name decisions."""
+    def release(question: dict[str, object], choice: str) -> int:
+        """Release the positions whose own paragraph still shows the decided source word."""
+        unsupported = []
+        released = 0
+        for row in question.pop("held", []):
+            moved = redirect(row, choice) if supports(row, str(row.get("term") or "")) else None
+            if moved is not None:
+                # Edits accepted while it was held changed its paragraph.
+                moved = _stuck(moved, ledger)
+            if moved is None:
+                unsupported.append(row)
+            elif not any(_same_change(moved, old) for old in [*rejected, *(
+                    old for old in proposals if old.get("status") in {"pending", "accepted"})]):
+                proposals.append({**moved, "status": "pending", "basis": "decision"})
+                released += 1
+        if unsupported:
+            _refocus(question, unsupported)
+        return released
+
+    outdated = 0
+    redundant: list[dict[str, object]] = []
+    for item in proposals:
+        if item.get("status") != "pending" or item.get("basis") not in (None, "decision") or not (key := rename_key(item)):
+            continue
+        choice = decided(decisions, key[0], key[1])
+        if not choice:
+            continue
+        moved = redirect(item, choice) if choice != key[2] else dict(item)
+        if moved is None:
+            # The earlier suggestion can no longer follow the user's choice; never apply it silently.
+            item["stale"] = True
+            outdated += 1
+        elif any(_same_change(moved, old) for old in [*rejected, *(
+                old for old in proposals if old is not item and old.get("status") in {"pending", "accepted"})]):
+            redundant.append(item)
+        else:
+            # Only the spelling follows the decision; the claim about who is meant stays the model's until confirmed.
+            item.update(moved, basis="decision" if confirms(decisions, key) else item.get("basis"))
+    proposals[:] = [item for item in proposals if not any(item is old for old in redundant)]
+    if outdated:
+        warnings.append(f"{outdated} 条待审改名无法按新译名改写，已标为过期。")
+    released = release(answered, chosen)
+    for question in questions:
+        key = question.get("hold")
+        if question is answered or question.get("status") != "open" or not key:
+            continue
+        if confirms(decisions, key) and (choice := decided(decisions, key[0], key[1])):
+            released += release(question, choice)
+            if not question.get("held"):
+                question["status"] = "term_decided"
+                question["resolution"] = f"{key[1]} → {choice}"
+    return released
+
+
+def _refocus(question: dict[str, object], rows: list[dict[str, object]]) -> None:
+    """Point a hold question at the positions it still holds, so a manual edit lands on one of them."""
+    first = rows[0]
+    question.update(
+        held=rows, segment_id=first["segment_id"], src=first.get("src", ""), dst=first.get("original_dst", ""),
+        source=first.get("source"), source_label=first.get("source_label", ""), reason=first.get("reason", ""),
+        missing_evidence=f"{len({row['segment_id'] for row in rows})} 段相同改名，译名对应关系尚未确认。",
+    )
+
+
+def _hold_repeated_renames(
+    items: list[dict[str, object]], questions: list[dict[str, object]], workspace: Workspace,
+) -> tuple[list[dict[str, object]], set[str], int]:
+    """Move pending renames the user has not confirmed, once repeated, into one open question per rename."""
+    groups: dict[tuple[str, str, str, str], list[dict[str, object]]] = {}
+    for item in items:
+        if item.get("status") == "pending" and not item.get("basis") and (key := rename_key(item)):
+            groups.setdefault(key, []).append(item)
+    open_holds = {tuple(q["hold"]): q for q in questions if q.get("status") == "open" and q.get("hold")}
+    moved: set[str] = set()
+    asked = 0
+    for key, rows in groups.items():
+        question = open_holds.get(key)
+        if question is None and len({row["segment_id"] for row in rows}) < BULK:
+            continue
+        if question is None:
+            first = rows[0]
+            segment = workspace.get(str(first["segment_id"]))
+            question = {
+                "id": uuid.uuid4().hex[:12], "status": "open", "at": now(),
+                "source": first.get("source"), "source_label": first.get("source_label", ""),
+                "work": first.get("work", ""), "segment_id": first["segment_id"],
+                "src": segment.src if segment else "", "dst": first.get("original_dst", ""),
+                "question": f"{key[1]}：{key[3]} → {key[2]}" if key[3] else f"{key[1]} → {key[2]}",
+                "reason": first.get("reason", ""),
+                "candidates": [key[2]], "term": key[1], "hold": list(key), "held": [],
+            }
+            questions.append(question)
+            open_holds[key] = question
+            asked += 1
+        held = question["held"]
+        for row in rows:
+            if not any(_same_change(row, old) for old in held):
+                held.append(row)
+            moved.add(str(row["id"]))
+        question["missing_evidence"] = f"{len({row['segment_id'] for row in held})} 段相同改名，译名对应关系尚未确认。"
+    return [item for item in items if item.get("id") not in moved], moved, asked
 
 
 def _effective_identity(settings: AssistantSettings, session: Session | None = None) -> str:
@@ -340,6 +590,8 @@ def build_assistant_handlers(
     def refresh(session: Session, workspace: Workspace) -> None:
         with session.store_lock:
             sync_edits(session, workspace)
+            # Every request states the user's latest decisions, including ones made during a run.
+            workspace.decisions = tuple(store.read_uncertainties(session)[1])
 
     def save(
         session: Session, workspace: Workspace, proposals: Sequence[Proposal], *, worker: bool = True,
@@ -347,18 +599,41 @@ def build_assistant_handlers(
         conflicts: list[UncertaintyProposal] = []
         with session.store_lock:
             sync_edits(session, workspace, consume=worker)
+            questions, decisions = store.read_uncertainties(session)
+            # A decision made while this turn runs must already count for its later batches.
+            workspace.decisions = tuple(decisions)
             items, rejected = store.read_proposals(session)
-            known = name_renames(items)
             skipped: list[Proposal] = []
+            entry_of: dict[str, Proposal] = {}
+            waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
+            # Held renames are still the current claim for their name; a rival one must conflict.
+            known = name_renames([*items, *waiting])
+            variants = name_variants([row for row in [*items, *waiting] if row.get("status") in {"pending", "accepted"}])
             for proposal in proposals:
                 entry = _proposal_entry(proposal, workspace)
+                if found := introduced(entry, variants):
+                    # Fixing an omission or pronoun must not spread a spelling the user has not confirmed.
+                    entry, proposal = _settled_name(entry, proposal, found, workspace)
+                    if proposal is None:
+                        skipped.append(entry["proposal"])
+                        conflicts.append(entry["question"])
+                        continue
                 if any(_same_change(entry, old) for old in rejected):
                     skipped.append(proposal)
                     continue
                 if entry["kind"] == "text":
                     segment = workspace.get(entry["segment_id"])
-                    if (not segment or segment.dst != entry["original_dst"]
-                            or any(_same_change(entry, old) for old in items if old.get("status") in {"accepted", "pending"})):
+                    if segment and segment.dst != entry["original_dst"]:
+                        entry, proposal, winner = _carried(entry, proposal, segment.dst, store.read_changes(session))
+                        if winner and any(old.get("id") == winner and old.get("status") == "accepted" for old in items):
+                            # A late version of a place the user already settled: kept as history, back on undo.
+                            if not any(_same_change(entry, old) for old in rejected):
+                                rejected.append({**entry, "status": "rejected", "superseded_by": winner, "reported": True})
+                            skipped.append(proposal)
+                            continue
+                    if (not segment or segment.dst != entry.get("conflict_dst", entry["original_dst"])
+                            or any(_same_change(entry, old) for old in items if old.get("status") in {"accepted", "pending"})
+                            or any(_same_change(entry, old) for old in waiting)):
                         # A response can arrive after the translator applied an edit.
                         skipped.append(proposal)
                         continue
@@ -369,32 +644,41 @@ def build_assistant_handlers(
                     if forms:
                         # Two confirmed variants may be intentional. Never choose by insertion order.
                         scoped = {(book.work, proposal.term): next(iter(forms))} if len(forms) == 1 else {}
-                conflict = _name_conflict(proposal, entry, scoped)
+                if (entry.get("basis") in (None, "decision") and (key := rename_key(entry))
+                        and (choice := decided(decisions, key[0], key[1]))):
+                    if choice != key[2]:
+                        # The user already chose another name for this source word; never offer a rival one.
+                        moved = redirect(entry, choice)
+                        if moved is None or any(_same_change(moved, old) for old in [*items, *rejected]):
+                            skipped.append(proposal)
+                            continue
+                        entry = moved
+                        if isinstance(proposal, ReviewSuggestion):
+                            proposal = replace(proposal, suggested_dst=moved["suggested_dst"], term_to=choice,
+                                               group=str(moved.get("group") or proposal.group))
+                    # Whether this old spelling is the decided role is the user's call, not the model's.
+                    entry = {**entry, "basis": "decision" if confirms(decisions, key) else None}
+                # A user decision outranks any pending or held claim for the same name.
+                conflict = None if entry.get("basis") == "decision" else _name_conflict(proposal, entry, scoped)
                 if conflict:
                     skipped.append(proposal)
                     conflicts.append(conflict)
                     continue
                 items = [item for item in items if not (item.get("status") == "pending" and _replaces(entry, item))]
                 items.append(entry)
+                entry_of[str(entry["id"])] = proposal
+            items, moved, asked = _hold_repeated_renames(items, questions, workspace)
+            if moved:
+                store.write_uncertainties(session, questions, decisions)
             store.write_proposals(session, items, rejected)
         if conflicts:
-            save_uncertainties(session, workspace, conflicts)
-        emit(session, "proposals", {"count": len(proposals) - len(skipped)})
-        return skipped
-
-    def known_renames(
-        session: Session, workspace: Workspace, book_id: str, recurring: RecurringEdits | None = None,
-    ) -> list[str]:
-        with session.store_lock:
-            items, rejected = store.read_proposals(session)
-        if recurring:
-            items = mark_alternatives(items)
-            recurring.refresh(book_id, items, rejected)
-        book = workspace.books[book_id]
-        known = name_renames(items)
-        for term, _ in book.core_names:
-            known.pop((book.work, term), None)
-        return describe_renames(known, book.work)
+            asked += save_uncertainties(session, workspace, conflicts)
+        held = tuple(proposal for eid, proposal in entry_of.items() if eid in moved)
+        pending = tuple(proposal for eid, proposal in entry_of.items() if eid not in moved)
+        if moved:
+            emit(session, "uncertainties", {"count": len(moved)})
+        emit(session, "proposals", {"count": len(pending)})
+        return Saved(pending=pending, skipped=tuple(skipped), held=held, questions=asked)
 
     def save_uncertainties(
         session: Session, workspace: Workspace, uncertainties: Sequence[UncertaintyProposal]
@@ -414,6 +698,12 @@ def build_assistant_handlers(
                     if (not segment or (item.evidence not in segment.dst and item.evidence not in segment.src)
                             or not neighbor or item.context_quote not in neighbor.dst):
                         continue
+                replacements = list(item.replacements)
+                if segment and item.base and segment.dst != item.base:
+                    # The translator changed this paragraph while the review ran. Carry each option
+                    # onto the current text, and drop any that touches what the translator changed.
+                    replacements = [text for option in replacements
+                                    if (text := rebase_edit(item.base, option, segment.dst)) is not None]
                 existing_keys.add(key)
                 book = item.segment_id.split("/", 1)[0]
                 info = workspace.books.get(book)
@@ -433,12 +723,13 @@ def build_assistant_handlers(
                         "context_segment_id": item.context_segment_id,
                         "context_quote": item.context_quote,
                         "model_reply": item.model_reply,
-                        "replacements": list(item.replacements),
+                        "replacements": replacements,
                         "evidence": item.evidence,
                         "question": item.question,
                         "reason": item.reason,
                         "missing_evidence": item.missing_evidence,
                         "candidates": list(item.candidates),
+                        **({"term": item.term} if item.term else {}),
                     }
                 )
                 added += 1
@@ -464,6 +755,7 @@ def build_assistant_handlers(
             candidates = tuple((key, ref.dst[:500]) for key in segment.source_candidates if (ref := workspace.get(key)))
             book_items.append(ReviewItem(segment.segment_id, segment.src, segment.dst, candidates))
         indexed = workspace.segments
+        recurring_versions: dict[str, tuple[object, ...]] = {}
         snapshots = {book: tuple(rows) for book, rows in by_book.items()}
         prompts: dict[tuple[object, object], str] = {}
 
@@ -506,7 +798,8 @@ def build_assistant_handlers(
 
         async def review_group(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0,
-            can_widen: bool = True,
+            can_widen: bool = True, reason: str = "", request: str = "", parent: str = "", bare: bool = False,
+            hidden: frozenset[str] = frozenset(),
         ) -> ReviewBatchOutcome:
             nonlocal indexed
             if indexed is not workspace.segments:
@@ -519,6 +812,7 @@ def build_assistant_handlers(
                         changed.add(segment.book)
                 for book in changed:
                     snapshots[book] = tuple(by_book[book])
+                    recurring_versions.pop(book, None)
                 indexed = workspace.segments
             first = workspace.segments[positions[0]]
             source_language, target_language = workspace.languages(first)
@@ -538,24 +832,67 @@ def build_assistant_handlers(
                             and (row["name"] in text or row["related"] in text)]
                 if relevant:
                     brief += "\n未确认关系线索，仅供核对，勿据此改名或判断性别：" + "；".join(relation_lines(relevant[:4]))
-            return await review_positions(
-                client=client,
-                model=model,
-                system_prompt=prompts[key],
-                review_brief=brief,
-                allowed_issues=tuple(issues),
-                context_size=context, can_widen=can_widen, defer_widen=True,
-                strict_reply=True,
-                collect_cast=collect,
-                picks=recurring.picks(positions, issues) if recurring else (),
-                on_usage=on_usage,
-                book=snapshots[first.book],
-                positions=[local_positions[position] for position in positions],
-                glossary=workspace.glossary_for(first.book),
-                source_language=source_language,
-                target_language=target_language,
-                log_label="assistant review",
-            )
+            request, started, spent = request or uuid.uuid4().hex[:12], time.monotonic(), []
+            if recurring:
+                with session.store_lock:
+                    version = store.proposal_version(session, first.book)
+                    rebuild = recurring_versions.get(first.book) != version
+                    if rebuild:
+                        items, rejected = store.read_proposals(session)
+                if rebuild:
+                    recurring.refresh(first.book, mark_alternatives(items, include_hunks=False), rejected)
+                    recurring_versions[first.book] = version
+
+            def sent(context_ids: Sequence[str], digest: str) -> None:
+                store.log_review(session, {
+                    "id": request, "parent": parent, "event": "sent", "job": session.activity.get("job_id", ""),
+                    "reason": reason, "targets": [workspace.segments[pos].segment_id for pos in positions],
+                    "context": list(context_ids), "issues": list(issues), "prompt": digest,
+                })
+
+            def counted(usage: TokenUsage) -> None:
+                spent.append(usage)
+                on_usage(usage)
+            try:
+                outcome = await review_positions(
+                    client=client,
+                    model=model,
+                    system_prompt=prompts[key],
+                    review_brief=brief,
+                    allowed_issues=tuple(issues),
+                    context_size=context, can_widen=can_widen, defer_widen=True,
+                    strict_reply=True,
+                    collect_cast=collect,
+                    picks=recurring.picks(positions, issues) if recurring else (),
+                    on_usage=counted, on_sent=sent, hidden=hidden, bare=bare,
+                    book=snapshots[first.book],
+                    positions=[local_positions[position] for position in positions],
+                    glossary=workspace.glossary_for(first.book),
+                    source_language=source_language,
+                    target_language=target_language,
+                    confirmed_names=[name for name, _ in workspace.books[first.book].core_names],
+                    log_label="assistant review",
+                )
+            except BaseException as exc:
+                failed = getattr(exc, "usage", None)
+                # A reply that fails validation was already counted through on_usage.
+                usage = sum(spent, TokenUsage()) if spent else failed if isinstance(failed, TokenUsage) else TokenUsage()
+                store.log_review(session, {
+                    "id": request, "event": "failed", "seconds": round(time.monotonic() - started, 1),
+                    "code": getattr(exc, "code", "") or type(exc).__name__, **usage.to_dict(),
+                })
+                raise
+            store.log_review(session, {
+                "id": request, "event": "done", "seconds": round(time.monotonic() - started, 1),
+                "reviewed": list(outcome.reviewed), "unresolved": list(outcome.unresolved),
+                "more_context": list(outcome.more_context), "suggestions": len(outcome.suggestions),
+                "rejected": len(outcome.rejections), "questions": len(outcome.questions), "dropped": outcome.dropped,
+                **sum(spent, TokenUsage()).to_dict(), "reasoning_tokens": outcome.reasoning_tokens,
+                "reply_chars": outcome.reply_chars,
+                **({"format": outcome.format_issue} if outcome.format_issue else {}),
+                **({"gaps": dict(outcome.gaps)} if outcome.gaps else {}),
+            })
+            return outcome
 
         return Reviewer(review=review_group, concurrency=effective_concurrency_limit(model), save_cast=save_cast)
 
@@ -609,6 +946,7 @@ def build_assistant_handlers(
             if session.running:
                 raise BridgeError.invalid_argument("this session is still working.", field="session_id")
             session.running = True
+            session.recheck_due = False
             if job_id:
                 session.bind_job(job_id)
             elif compacting:
@@ -650,6 +988,9 @@ def build_assistant_handlers(
                         with session.store_lock:
                             saved = store.read_job(session)
                         follow_up = saved is not None and saved.status in {"completed", "partial"}
+                    if job_run and not follow_up:
+                        with session.store_lock:
+                            store.recover_job(session)
                     with session.lock:
                         if follow_up:
                             follow_text = "\n".join(text for _, text in pending)
@@ -668,6 +1009,7 @@ def build_assistant_handlers(
                         session.updated_at = now()
                     store.persist(session)
                 if not follow_up:
+                    resume_for_rechecks(session)
                     return
 
         threading.Thread(target=run, name=f"assistant-{session.id}", daemon=True).start()
@@ -711,12 +1053,13 @@ def build_assistant_handlers(
         with session.store_lock:
             if prepared is None:
                 workspace, errors = load_workspace(service, sources, tasks)
+                workspace.decisions = tuple(store.read_uncertainties(session)[1])
                 session.text_updates.clear()
             else:
                 workspace, errors = prepared, []
                 sync_edits(session, workspace)
             store.reconcile_text_revisions(session, job, workspace)
-            _unc, decisions = store.read_uncertainties(session)
+            workspace.decisions = tuple(store.read_uncertainties(session)[1])
         if errors:
             emit(session, "warning", {"messages": errors})
         client = service.llm_client_factory()
@@ -730,9 +1073,15 @@ def build_assistant_handlers(
                 store.write_job(session, state)
 
         def job_event(kind: str, data: Mapping[str, object]) -> None:
+            if kind == "metric":
+                # Counted when they happen, so a paused batch cannot lose them.
+                for key, value in data.items():
+                    job.metrics[key] = job.metrics.get(key, 0) + int(value)
+                persist_job(job)
+                return
             emit(session, kind, {**data, "job_id": job.id} if kind == "plan" else data)
-            if kind == "tool" and isinstance(data.get("batch"), Mapping):
-                for key in ("truncations", "truncated_output_tokens", "format_retries", "filter_splits",
+            if kind == "tool" and isinstance(data.get("batch"), Mapping) and not data.get("recheck"):
+                for key in ("truncations", "truncated_output_tokens", "filter_splits",
                             "length_splits", "single_retries", "context_requests", "context_segments"):
                     metric = f"review_{key}"
                     job.metrics[metric] = job.metrics.get(metric, 0) + int(data["batch"].get(key) or 0)
@@ -763,15 +1112,14 @@ def build_assistant_handlers(
                         should_stop=session.stop.is_set,
                         reviewer=reviewer(session, workspace, model, client, recurring),
                         refresh=lambda: refresh(session, workspace),
-                        known_renames=lambda book_id: known_renames(session, workspace, book_id, recurring),
                         steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                         instructions=settings.assistant.instructions,
                         identity=identity,
                         context_window=window,
                     ),
                     persist_job=persist_job,
-                    term_decisions=decisions,
                     get_tokens_used=lambda: job.tokens_used,
+                    rechecks=_rechecks(session, store),
                     pending_counts=lambda: _pending_counts(session),
                     backoff_base=backoff_base,
                 )
@@ -850,6 +1198,7 @@ def build_assistant_handlers(
         emit(session, "doing", {"what": "loading"})
         with session.store_lock:
             workspace, errors = load_workspace(service, sources, tasks)
+            workspace.decisions = tuple(store.read_uncertainties(session)[1])
             session.text_updates.clear()
         if errors:
             emit(session, "warning", {"messages": errors})
@@ -944,9 +1293,10 @@ def build_assistant_handlers(
                 emit(session, kind, data)
 
             def save_changes(proposals):
-                skipped = save(session, workspace, proposals)
-                counts["proposed"] += len(proposals) - len(skipped)
-                return skipped
+                saved = save(session, workspace, proposals)
+                counts["proposed"] += len(saved.pending)
+                counts["doubts"] += saved.questions
+                return saved
 
             def save_doubts(items):
                 added = save_uncertainties(session, workspace, items)
@@ -958,7 +1308,7 @@ def build_assistant_handlers(
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
                 reviewer=reviewer(session, workspace, model, client),
                 review_brief=brief, receipts=receipts, refresh=lambda: refresh(session, workspace),
-                start_job=request_job, known_renames=lambda book_id: known_renames(session, workspace, book_id),
+                start_job=request_job,
                 steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                 instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
                 budget_exhausted=lambda: bool(budget_tokens and session.usage.input_tokens - before.input_tokens
@@ -1310,6 +1660,78 @@ def build_assistant_handlers(
             items, decisions = store.read_uncertainties(session)
         return {"uncertainties": visible_uncertainties(items), "term_decisions": decisions}
 
+    def recheck_decision(session: Session, decision: Mapping[str, object]) -> list[str]:
+        """Bring the rest of the book in line with a new name decision: certain places now, ambiguous ones by the model."""
+        with session.lock:
+            sources = [dict(source) for source in session.sources]
+        workspace, _ = load_workspace(service, sources, tasks)
+        queue = _rechecks(session, store)
+        with session.store_lock:
+            workspace.decisions = tuple(store.read_uncertainties(session)[1])
+            job = store.read_job(session)
+        # Only the job's own reviewed paragraphs are judged again; the rest get the decision in their normal review.
+        plan, queued = queue.decide(workspace, decision, _recheckable(job))
+        fresh = {edit.segment_id for edit in plan.edits}
+        with session.store_lock:
+            proposals, rejected = store.read_proposals(session)
+            kept = []
+            for item in proposals:
+                segment = workspace.get(str(item.get("segment_id") or ""))
+                if (item.get("status") == "pending" and item.get("term") == decision["src"]
+                        and segment is not None and segment.dst != item.get("original_dst")):
+                    # Written against text that has changed since; the plan's edit for the current text replaces it.
+                    if item["segment_id"] in fresh:
+                        continue
+                    item["stale"] = True
+                kept.append(item)
+            store.write_proposals(session, kept, rejected)
+        saved = save(session, workspace, plan.edits, worker=False) if plan.edits else Saved()
+        notes = [f"已按新译名生成 {len(saved.pending)} 条统一建议。"] if saved.pending else []
+        if queued:
+            with session.lock:
+                idle = not session.running
+                # The running job may already be past its last look at the queue.
+                session.recheck_due = session.recheck_due or not idle
+            # Waits for the user: a paused job or a spent budget never starts model calls on its own.
+            held = _recheck_held(job)
+            moved = job is not None and _moved_outside(session, job, workspace)
+            notes.append(f"{queued} 段已审段落需结合上下文判断，已加入专项回查" + (
+                "，任务继续后处理。" if held else "；目标文本在任务外有改动，确认版本变化后处理。" if moved else "。"))
+            if job and idle and not held and not moved and job.status in {"completed", "partial"}:
+                try:
+                    job_action({"session_id": session.id, "action": "resume", "job_id": job.id})
+                except BridgeError as exc:
+                    notes.append(f"专项回查未能启动：{exc}")
+        return notes
+
+    def _moved_outside(session: Session, job: JobState, workspace: Workspace) -> bool:
+        """Whether resuming would stop at a version change, after counting the assistant's own published edits."""
+        probe = JobState.from_dict(job.to_dict())
+        with session.store_lock:
+            store.reconcile_text_revisions(session, probe, workspace)
+        return bool(changed_versions(probe, workspace))
+
+    def resume_for_rechecks(session: Session) -> None:
+        """Called once the worker has closed: run rechecks a decision queued after the job last looked."""
+        with session.lock:
+            due, session.recheck_due = session.recheck_due, False
+        if not due:
+            return
+        with session.store_lock:
+            job = store.read_job(session)
+        if job is None or _recheck_held(job) or job.status not in {"completed", "partial"}:
+            return
+        if not set(_rechecks(session, store).pending()) & _recheckable(job):
+            return
+        with session.lock:
+            sources = [dict(source) for source in session.sources]
+        if _moved_outside(session, job, load_workspace(service, sources, tasks)[0]):
+            return
+        try:
+            job_action({"session_id": session.id, "action": "resume", "job_id": job.id})
+        except BridgeError as exc:
+            emit(session, "warning", {"message": f"专项回查未能启动：{exc}"})
+
     def resolve_uncertainty(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         uid = expect_string(payload, "id")
@@ -1317,6 +1739,7 @@ def build_assistant_handlers(
         if action not in {"keep", "edit", "decide_term"}:
             raise BridgeError.invalid_argument("action must be keep, edit or decide_term.", field="action")
         result = ApplyResult()
+        released = 0
         with session.store_lock:
             items, decisions = store.read_uncertainties(session)
             target_item = next((item for item in items if item.get("id") == uid), None)
@@ -1348,6 +1771,8 @@ def build_assistant_handlers(
                     "suggested_dst": new_dst,
                     "issue": "other",
                     "reason": target_item.get("question", ""),
+                    # The question may be older than an edit accepted since; keep that edit.
+                    "rebase": True,
                 }
                 with session.lock:
                     seq = len(session.events)
@@ -1361,14 +1786,26 @@ def build_assistant_handlers(
                     ledger.extend(result.changes)
                     store.write_changes(session, ledger)
                     proposals, rejected = store.read_proposals(session)
-                    reconcile_pending(proposals, result.changes)
+                    proposals = reconcile_pending(proposals, result.changes, rejected)
                     store.write_proposals(session, proposals, rejected)
             else:
                 term_src = str(payload.get("term_src") or "").strip()
                 term_dst = str(payload.get("term_dst") or "").strip()
                 if not term_dst:
                     raise BridgeError.invalid_argument("term_dst is required for decide_term.", field="term_dst")
+                if not term_src:
+                    # A name decision without its source word could never be matched or checked.
+                    raise BridgeError.invalid_argument("原文不能为空。", field="term_src")
+                held = target_item.get("held") or []
+                matching = [row for row in held if supports(row, term_src) and not narrows(row, term_src)
+                            and redirect(row, term_dst) is not None]
+                if target_item.get("hold") and not matching:
+                    # Validate before saving anything: a decision no held paragraph supports changes nothing.
+                    raise BridgeError.invalid_argument(
+                        f"这 {len(held)} 段都无法按「{term_src} → {term_dst}」改写：原文不含该词，或段落已有该译名。",
+                        field="term_src")
                 note = str(payload.get("note") or "").strip()
+                previous = decisions
                 scope = "global" if (payload.get("scope") == "global" or payload.get("global") is True) else "work"
                 work = "" if scope == "global" else str(payload.get("work") or target_item.get("work") or "").strip()
                 decisions = [
@@ -1380,20 +1817,59 @@ def build_assistant_handlers(
                         and str(d.get("src") or "") == term_src
                     )
                 ]
-                decisions.append(
-                    {
-                        "src": term_src,
-                        "dst": term_dst,
-                        "note": note,
-                        "work": work,
-                        "scope": scope,
-                        "decided_at": now(),
-                    }
-                )
+                earlier = decision_for(previous, work, term_src)
+                vouched = payload.get("same_person") is True
+                if vouched and (scope == "global" or term_src != str(target_item.get("term") or "")):
+                    # The card's old spelling was seen only for its own word in its own work.
+                    raise BridgeError.invalid_argument("「该旧译名都指此人」只适用于本卡的原文和本作品。", field="same_person")
+                # The role's confirmed spellings: this card's old group plus earlier choices, never other cards'.
+                former = sorted({*((earlier or {}).get("former") or ()), *([str(earlier["dst"])] if earlier else [])}
+                                - {term_dst, ""})
+                aliases = sorted({*((earlier or {}).get("aliases") or ()), *(card_olds(target_item) if vouched else ())}
+                                 - {term_dst, ""})
+                olds = sorted({*((earlier or {}).get("olds") or ()), *former, *card_olds(target_item)} - {term_dst, ""})
+                decision = {"src": term_src, "dst": term_dst, "note": note, "work": work, "scope": scope,
+                            "olds": olds, "former": former, "aliases": aliases, "decided_at": now()}
+                decisions.append(decision)
+                card_work = str(target_item.get("work") or "")
+                if (overriding := decision_for(decisions, card_work, term_src)) is not decision and overriding:
+                    # The card's own work keeps its decision, so a global one would change nothing the user sees.
+                    raise BridgeError.invalid_argument(
+                        f"本作品已确认「{term_src} → {overriding['dst']}」，全局译名在本作品不生效。", field="scope")
                 target_item["status"] = "term_decided"
-                target_item["resolution"] = f"{term_src} → {term_dst}" if term_src else term_dst
+                target_item["resolution"] = f"{term_src} → {term_dst}"
+                rest = [row for row in held if row not in matching]
+                target_item["held"] = [{**row, "term": term_src} for row in matching]
+                proposals, rejected = store.read_proposals(session)
+                released = _settle_renames(proposals, items, decisions, answered=target_item, chosen=term_dst,
+                                           rejected=rejected, warnings=result.warnings,
+                                           ledger=store.read_changes(session))
+                store.write_proposals(session, proposals, rejected)
+                if rest:
+                    # Positions the decided source word does not reach stay open, pointed at themselves.
+                    _refocus(target_item, [*rest, *(target_item.get("held") or [])])
+                    target_item["status"] = "open"
+                    target_item.pop("resolution", None)
+                    result.warnings.append(f"{len(rest)} 段无法按「{term_src} → {term_dst}」改写，仍待确认。")
+                elif target_item.get("held"):
+                    _refocus(target_item, target_item["held"])
+                    target_item["status"] = "open"
+                    target_item.pop("resolution", None)
+            if action != "decide_term" and target_item.get("held") and target_item["status"] != "open":
+                # Keeping the translation, or editing this paragraph by hand, declines the repeated rename.
+                proposals, rejected = store.read_proposals(session)
+                rejected.extend({**row, "status": "rejected"} for row in target_item.pop("held"))
+                store.write_proposals(session, proposals, rejected)
             store.write_uncertainties(session, items, decisions)
         store.persist(session)
+        if action == "decide_term":
+            try:
+                result.warnings.extend(recheck_decision(session, decision))
+            except Exception as exc:  # The decision is saved; a failed follow-up must not hide that.
+                logging.getLogger(__name__).exception("recheck after a name decision failed")
+                result.warnings.append(f"译名已确认，但统一检查未完成：{str(exc)[:160]}")
+        if released:
+            emit(session, "proposals", {"count": released})
         return {
             "uncertainties": visible_uncertainties(items),
             "term_decisions": decisions,
@@ -1527,6 +2003,7 @@ def build_assistant_handlers(
                 for bid in {unit.book_id for unit in job.units if unit.status == "failed" and not unit.start_id}:
                     if bid in workspace.books:
                         job.invalidate_book(bid, workspace.books[bid].content_hash, workspace)
+                job.retrying, job.refused, job.context_unavailable = [*job.retrying, *job.refused], [], []
                 for unit in job.units:
                     if unit.status == "failed" and unit.start_id:
                         unit.status = "pending"
@@ -1557,7 +2034,7 @@ def build_assistant_handlers(
         session = session_of(payload)
         with session.store_lock:
             items, rejected = store.read_proposals(session)
-        return {"proposals": alternatives(items), "rejected": rejected}
+        return {"proposals": alternatives(items), "rejected": mark_alternatives(rejected)}
 
     def changes(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -1601,6 +2078,8 @@ def build_assistant_handlers(
             elif action == "accept":
                 picked = [item for item in items if item.get("id") in wanted and item.get("status") == "pending"]
                 missing = wanted.difference(item["id"] for item in items)
+                # The cards as listed: their sibling versions are told apart against these.
+                listed = [dict(item) for item in picked]
                 if isinstance(edited, str) and picked and picked[0].get("kind") == "text":
                     entry = picked[0]
                     if "conflict_dst" in entry:
@@ -1612,9 +2091,22 @@ def build_assistant_handlers(
                         del picked[0]["conflict_dst"]
                     else:
                         picked = [{**entry, "suggested_dst": edited}]
+                _questions, decisions = store.read_uncertainties(session)
+                outdated = [item for item in picked if item.get("basis") and (
+                    not makes(item, str(item.get("term_to") or ""))
+                    or (item["basis"] == "decision"
+                        and decided(decisions, str(item.get("work") or ""), str(item.get("term") or "")) != item.get("term_to")))]
+                if outdated:
+                    result.warnings.append(f"{len(outdated)} 条改名与已确认的译名不一致，未采纳。")
+                    result.skipped.extend(str(item["id"]) for item in outdated)
+                    picked = [item for item in picked if item not in outdated]
                 with session.lock:
                     seq = len(session.events)
+                held_back = result
+                taken = [dict(item) for item in picked] + [item for item in listed if "conflict_dst" in item]
                 result = applier.accept(picked, seq, allow_merge=edited is None)
+                result.skipped.extend(held_back.skipped)
+                result.warnings.extend(held_back.warnings)
                 result.skipped.extend(sorted(missing))
                 change_of = {
                     str(item["proposal"]): str(change["id"]) for change in result.changes for item in change["items"]
@@ -1633,13 +2125,14 @@ def build_assistant_handlers(
                             item["change"] = change_of[proposal["id"]]
                     elif "conflict_dst" in proposal:
                         item["conflict_dst"] = proposal["conflict_dst"]
-                reconcile_pending(items, result.changes)
+                items = reconcile_pending(items, result.changes, rejected, taken)
                 ledger.extend(result.changes)
             else:
                 targets: dict[str, set[str]] = {}
                 for item in items:
                     if item.get("id") in wanted and item.get("status") == "accepted" and item.get("change"):
                         targets.setdefault(str(item["change"]), set()).add(str(item["id"]))
+                texts = {}
                 for change in reversed(ledger):
                     if str(change.get("id")) in targets:
                         reverted, conflicts = applier.undo(change, targets[str(change["id"])], result)
@@ -1648,12 +2141,15 @@ def build_assistant_handlers(
                             if item.get("id") in reverted:
                                 item["status"] = "pending"
                                 item.pop("change", None)
+                        items, rejected = restore_superseded(items, rejected, reverted)
+                        texts.update(undone_texts(change, reverted))
+                items = follow_texts(items, texts)
             store.write_proposals(session, items, rejected)
             store.write_changes(session, ledger)
         store.persist(session)
         return {
             "proposals": alternatives(items),
-            "rejected": rejected,
+            "rejected": mark_alternatives(rejected),
             "skipped": result.skipped,
             "warnings": result.warnings,
             "glossary_changed": result.glossary_changed,
@@ -1678,11 +2174,13 @@ def build_assistant_handlers(
                 raise BridgeError.invalid_argument("give change_ids or after_seq.", field="change_ids")
             reverted_all: list[str] = []
             restored_doubts: dict[str, str] = {}
+            texts = {}
             for change in reversed(targets):
                 if change.get("undone"):
                     continue
                 reverted, conflicts = applier.undo(change, None, result)
                 reverted_all.extend(reverted)
+                texts.update(undone_texts(change, reverted))
                 for entry in change.get("items", []):
                     pid = str(entry.get("proposal", ""))
                     if pid.startswith("unc-") and pid in reverted:
@@ -1700,13 +2198,15 @@ def build_assistant_handlers(
                 if item.get("id") in reverted_all:
                     item["status"] = "pending"
                     item.pop("change", None)
+            items, rejected = restore_superseded(items, rejected, reverted_all)
+            items = follow_texts(items, texts)
             store.write_proposals(session, items, rejected)
             store.write_changes(session, ledger)
         store.persist(session)
         return {
             "changes": ledger,
             "proposals": alternatives(items),
-            "rejected": rejected,
+            "rejected": mark_alternatives(rejected),
             "skipped": result.skipped,
             "warnings": result.warnings,
             "glossary_changed": result.glossary_changed,
@@ -1785,16 +2285,17 @@ def build_assistant_handlers(
         with session.lock:
             sources = [dict(source) for source in session.sources]
         workspace, warnings = load_workspace(service, sources, tasks)
+        workspace.decisions = tuple(store.read_uncertainties(session)[1])
         call = ToolCall(id=uuid.uuid4().hex[:12], name=name, arguments=dict(arguments))
         outcome = run_tool(workspace, call)
-        skipped = save(session, workspace, outcome.proposals, worker=False) if outcome.proposals else []
-        proposed = len(outcome.proposals) - len(skipped)
+        saved = save(session, workspace, outcome.proposals, worker=False) if outcome.proposals else Saved()
         doubts = save_uncertainties(session, workspace, outcome.uncertainties) if outcome.uncertainties else 0
         data = {"call_id": call.id, "tool": name, "ok": outcome.ok, "summary": outcome.summary,
-                "arguments": describe_arguments(call), "proposed": proposed,
+                "arguments": describe_arguments(call), "proposed": len(saved.pending),
+                "held": len(saved.held), "duplicates": len(saved.skipped), "rejected_count": len(outcome.rejections),
                 "evidence": outcome.text[:1600], "rejected": [r.to_dict() for r in outcome.rejections[:MAX_REPORTED]]}
         emit(session, "tool", data)
-        return {**data, "text": outcome.text, "uncertainties": doubts, "warnings": warnings}
+        return {**data, "text": outcome.text, "uncertainties": doubts + saved.questions, "warnings": warnings}
 
     def generate_relations(payload: Mapping[str, object]) -> dict[str, object]:
         source = payload.get("source")

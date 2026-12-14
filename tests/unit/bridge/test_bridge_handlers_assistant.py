@@ -112,7 +112,7 @@ class Env:
         return self.call("proposals", {"session_id": session_id})["proposals"]
 
 
-def _env(tmp_path: Path, transport) -> Env:
+def _env(tmp_path: Path, transport, segments: list[tuple[str, str, str]] | None = None) -> Env:
     cache_root = tmp_path / "cache"
     cache_root.mkdir()
     profile_store = ModelProfileStore.from_cache_root(cache_root)
@@ -151,7 +151,7 @@ def _env(tmp_path: Path, transport) -> Env:
         task_id=TASK,
         input_dir=input_dir,
         output_dir=tmp_path / "out",
-        file_segments=[("0:0", "민지가 들어왔다.", "敏智进来了。"), ("0:1", "그녀가 웃었다.", "他笑了。")],
+        file_segments=segments or [("0:0", "민지가 들어왔다.", "敏智进来了。"), ("0:1", "그녀가 웃었다.", "他笑了。")],
         metadata_overrides={"glossary": [{"src": "민지", "dst": "敏智", "info": "female"}]},
     )
     return Env(router=router, settings=settings_store, root=tmp_path)
@@ -330,7 +330,7 @@ def test_model_errors_and_unreadable_sources_are_reported(tmp_path: Path) -> Non
 def test_batch_review_uses_the_assistant_profile_even_with_a_different_translation_review_selection(tmp_path: Path) -> None:
     review_line = json.dumps({"id": "1/0:1", "old": "他", "new": "她", "issue": "gender", "reason": "敏智是女性"}, ensure_ascii=False)
     transport = QueuedTransport(
-        responses=[_tool_reply(("batch_review", {"start_id": "1/0:0", "end_id": "1/0:1"})), _text_reply(review_line), _text_reply("查完了。")]
+        responses=[_tool_reply(("batch_review", {"start_id": "1/0:0", "end_id": "1/0:1"})), _text_reply(review_line + '\n{"done": true, "unfinished": []}'), _text_reply("查完了。")]
     )
     env = _env(tmp_path, transport)
 

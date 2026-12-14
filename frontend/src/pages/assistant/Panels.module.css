@@ -583,6 +583,17 @@
   font-weight: 600;
 }
 
+.confirmedTag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
 .targetMeta {
   overflow: hidden;
   color: var(--muted);
@@ -709,6 +720,19 @@
 .uncertaintyActions {
   display: flex;
   flex-wrap: wrap;
+  gap: 4px;
+}
+
+.termChecks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-right: auto;
+}
+
+.termChecks label {
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
 }
 

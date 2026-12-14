@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from transoria.workflows.assistant.renames import title_change
 from transoria.workflows.assistant.workspace import Workspace
+from transoria.workflows.translation.review import name_in_source
 from transoria.workflows.translation.review_batch import ReviewPick
 
 _PRONOUNS = {"他", "她", "它", "祂", "他们", "她们", "它们", "祂们"}
@@ -55,7 +56,8 @@ def correction(row: Mapping[str, object]) -> Correction | None:
     if issue == "name" and term and term not in (row.get("src") or before):
         return None
     if issue in {"name", "address", "mistranslation"} and (title := title_change(before, after)):
-        return Correction(*title)
+        # Keep the cited source word so later hits are checked against their own source.
+        return Correction(*title, term if issue == "name" else "")
     new = str(row.get("term_to") or "")
     if issue == "name" and term and new:
         if after.count(new) != 1 or new in before:
@@ -79,6 +81,11 @@ def correction(row: Mapping[str, object]) -> Correction | None:
     return Correction(old, new, term)
 
 
+def _shared(change: Correction) -> Correction:
+    """A title edit is one decision whichever source word or label the model cited."""
+    return Correction(change.old, change.new) if title_change(change.old, change.new) else change
+
+
 def _category(change: Correction, issue: str) -> str:
     if title_change(change.old, change.new):
         return "address"
@@ -97,7 +104,7 @@ def group_pending(items: Sequence[dict]) -> list[dict]:
                 labels[row["id"]] = dict(context_sensitive=True)
                 continue
             category = _category(change, row["issue"])
-            groups[row["source"], category, change].append(row)
+            groups[row["source"], category, _shared(change)].append(row)
     for (_, category, change), rows in groups.items():
         if len({(r["segment_id"], r["suggested_dst"]) for r in rows}) < 2:
             continue
@@ -136,6 +143,7 @@ class RecurringEdits:
             self.snapshot = segments
 
         examples = defaultdict(dict)
+        terms = defaultdict(set)
         destinations = defaultdict(set)
         excluded = defaultdict(set)
         for row in rejected:
@@ -156,7 +164,9 @@ class RecurringEdits:
                 continue
             if row["status"] == "accepted" and change.new not in seg.dst:
                 continue
-            examples[change, _category(change, row["issue"])][sid] = row["issue"]
+            examples[_shared(change), _category(change, row["issue"])][sid] = row["issue"]
+            if change.term:
+                terms[_shared(change)].add(change.term)
             destinations[change.old].add(change.new)
 
         rules = []
@@ -168,6 +178,9 @@ class RecurringEdits:
                 self.hits[key] = {p for p in self.scope if segments[p].book == book and change.old in segments[p].dst}
             counts = Counter(evidence.values())
             choices = tuple(dict.fromkeys([category, *(issue for issue, _ in counts.most_common())]))
+            cited = terms[change]
+            if not change.term and len(cited) == 1:
+                change = Correction(change.old, change.new, next(iter(cited)))
             rules.append((change, choices, excluded[change.old]))
         self.rules[book] = sorted(rules, key=lambda rule: (-len(rule[0].old), -len(rule[0].term)))
 
@@ -186,9 +199,11 @@ class RecurringEdits:
                     continue
                 if _role_ambiguous(change, seg.src, seg.dst):
                     continue
-                if change.term and (change.term not in (seg.src or seg.dst)
+                if issue == "name" and change.term and (not (name_in_source(change.term, seg.src) if seg.src else change.term in seg.dst)
                                     or any(t == change.term and v != change.new for t, v in info.core_names)):
                     continue
+                if issue == "name" and not change.term and seg.src:
+                    continue  # Nothing would tie this rename to the paragraph's source.
                 start = seg.dst.index(change.old)
                 end = start + len(change.old)
                 if change.old in _PRONOUNS and (

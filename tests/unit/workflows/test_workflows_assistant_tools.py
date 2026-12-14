@@ -79,8 +79,10 @@ def test_propose_edits_gates_each_edit() -> None:
         _call(
             "propose_edits",
             edits=[
-                {"segment_id": "1/0:1", "old": "民智", "new": "敏智", "issue": "name", "reason": "术语表"},
-                {"segment_id": "1/0:0", "old": "敏智", "new": "민지", "issue": "name", "reason": "x"},
+                {"segment_id": "1/0:1", "old": "民智", "new": "敏智", "issue": "name", "reason": "术语表",
+                 "term": "민지", "term_to": "敏智"},
+                {"segment_id": "1/0:0", "old": "敏智", "new": "민지", "issue": "name", "reason": "x",
+                 "term": "민지", "term_to": "민지"},
                 {"segment_id": "1/0:2", "old": "离开", "new": "离开", "issue": "other", "reason": "same"},
                 {"segment_id": "1/0:2", "old": "不在", "new": "x", "issue": "other", "reason": "x"},
                 {"segment_id": "1/9:9", "old": "x", "new": "y", "issue": "other", "reason": "x"},
@@ -262,3 +264,25 @@ def test_scan_pages_and_term_variants_reuse_only_the_current_revision():
     workspace.apply_revision("1", "", "after", {"0:1": "敏智笑了。"})
     assert not workspace.scan_cache and not workspace.term_cache
     assert "'敏智': 3" in run_tool(workspace, term).text
+
+
+def test_replace_text_needs_real_name_evidence_and_states_its_mapping() -> None:
+    items = [{"segment_id": f"1/0:{i}", "src": "헤이드가 말했다.", "dst": "海德说。"} for i in range(100)]
+    index = _workspace(items, [])
+
+    def rename(issue="name", **scope):
+        return run_tool(index, _call("replace_text", find="海德", replace="哈罗德", issue=issue, reason="统一", **scope))
+
+    for blind in (rename(), rename(src_contains=".")):
+        assert not blind.proposals and len(blind.rejections) == 100
+        assert {r.failed for r in blind.rejections} == {("name_unsupported",)}
+    # Mapping confirmation happens where every entry point saves its proposals.
+    for outcome in (rename(src_contains="헤이드"), rename(issue="mistranslation")):
+        assert len(outcome.proposals) == 100
+        assert {(item.term, item.term_to) for item in outcome.proposals} <= {("헤이드", "哈罗德"), ("海德", "哈罗德")}
+
+
+def test_model_name_edit_must_cite_its_source_name() -> None:
+    edit = {"segment_id": "1/0:1", "old": "民智", "new": "敏智", "issue": "name", "reason": "术语表"}
+    outcome = run_tool(_index(), _call("propose_edits", edits=[edit]))
+    assert not outcome.proposals and [r.failed for r in outcome.rejections] == [("name_unsupported",)]

@@ -19,6 +19,7 @@ from transoria.llm.tools import ChatMessage
 from transoria.workflows.translation.review import duplicates_translated_sentence
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.books import matches_previous_edition
+from transoria.workflows.assistant.holds import card_olds
 from transoria.workflows.assistant.job import JobState
 from transoria.workflows.assistant.relations import pending_cast, relation_rows
 from transoria.workflows.assistant.workspace import Workspace
@@ -32,6 +33,10 @@ CHANGES_FILE = "changes.json"
 JOB_FILE = "job.json"
 TEXT_REVISIONS_FILE = "text-revisions.json"
 UNCERTAINTIES_FILE = "uncertainties.json"
+RECHECKS_FILE = "rechecks.json"
+# One line when a review request is sent and one when it ends, without paragraph text.
+REVIEW_LOG_FILE = "review-requests.jsonl"
+_REVIEW_LOG_LOCK = threading.Lock()
 BLOBS_DIRNAME = "blobs"
 
 
@@ -61,16 +66,41 @@ def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, 
             if end:
                 item = {**item, "reason": "扫描时未找到能可靠对应的参考段落。", "missing_evidence": ""}
         if not end:
-            if item.get("status") == "open" and (
+            if item.get("status") == "open" and not item.get("hold") and (
                 item.get("confidence") == "low" or generic_uncertainty_reason(str(item.get("reason") or ""))
             ):
                 continue
-            model_items.append({**item, "origin": "model"})
+            olds = sorted(card_olds(item)) if item.get("status") == "open" and item.get("term") else []
+            model_items.append({**{k: v for k, v in item.items() if k != "held"}, "origin": "model",
+                                **({"olds": olds} if olds else {})})
             continue
         if item.get("status") == "open":
             continue
         alignment_items.append({**item, "origin": "alignment", "alignment_end_id": end})
     return model_items + alignment_items
+
+
+def _alive_elsewhere(pid: object) -> bool:
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        # Signal 0 is CTRL_C_EVENT on Windows; ask for a handle instead.
+        import ctypes
+
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return code.value == 259
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def now() -> str:
@@ -122,6 +152,9 @@ class Session:
     persist_lock: threading.Lock = field(default_factory=threading.Lock)
     # Proposals and changes are written by the agent thread and by the user's actions.
     store_lock: threading.Lock = field(default_factory=threading.Lock)
+    recheck_lock: threading.Lock = field(default_factory=threading.Lock)
+    # A name decision queued rechecks while a worker ran; the worker resumes its job once when it closes.
+    recheck_due: bool = False
 
     # Published text changes since the active worker loaded its workspace, under store_lock.
     text_updates: list[tuple[str, str, str, dict[str, str]]] = field(default_factory=list)
@@ -311,6 +344,8 @@ class SessionStore:
             if not data:
                 raise BridgeError.not_found("session does not exist.", details={"session_id": session_id})
             session = Session.from_dict(directory, data)
+            # This process now owns the session; a job left running belonged to a process that has ended.
+            self.recover_job(session)
             self._live[session_id] = session
             return session
 
@@ -343,6 +378,17 @@ class SessionStore:
             self._live.pop(session_id, None)
         shutil.rmtree(self.directory(session_id), ignore_errors=True)
 
+    def proposal_version(self, session: Session, book: str) -> tuple[object, ...]:
+        """Inputs to read_proposals for one book, including live protection of aliases and core names."""
+        try:
+            info = (session.directory / PROPOSALS_FILE).stat()
+            stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        except FileNotFoundError:
+            stamp = None
+        relations = [(source.get("core_relations"), source.get("relation_drafts"))
+                     for source in session.sources if str(source["id"]) == book]
+        return stamp, json.dumps(relations, ensure_ascii=False)
+
     def read_proposals(self, session: Session) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         data = _read_json(session.directory / PROPOSALS_FILE)
         items = [dict(item) for item in data.get("items") or [] if isinstance(item, Mapping)]
@@ -353,6 +399,10 @@ class SessionStore:
             and duplicates_translated_sentence(str(item.get("original_dst") or ""),
                                                str(item.get("suggested_dst") or ""), str(item.get("src") or ""))
         )]
+        for item in items:
+            if "conflict_dst" in item and item["conflict_dst"] == item.get("original_dst"):
+                # Set against the very text it was made on, as earlier versions could leave it: an ordinary card.
+                del item["conflict_dst"]
         # A newly confirmed name must also protect against older pending edits in "accept all".
         confirmed: dict[tuple[str, str], set[str]] = {}
         protected: dict[str, set[str]] = {}
@@ -461,13 +511,20 @@ class SessionStore:
                 job.changed_sources.remove(book)
 
     def read_job(self, session: Session) -> JobState | None:
+        """Read-only. Another process may be running this job; only its owner recovers it."""
         data = _read_json(session.directory / JOB_FILE)
         if not data or not data.get("id"):
             return None
-        job = JobState.from_dict(data)
-        if session.activity.get("job_id") != job.id and job.recover_after_restart():
+        return JobState.from_dict(data)
+
+    def recover_job(self, session: Session) -> None:
+        """Called by the process that owns the session once no worker of its own runs the job."""
+        data = _read_json(session.directory / JOB_FILE)
+        if _alive_elsewhere(data.get("pid")):
+            return
+        job = self.read_job(session)
+        if job is not None and job.recover_after_restart():
             self.write_job(session, job)
-        return job
 
     def write_job(self, session: Session, job: JobState | None) -> None:
         path = session.directory / JOB_FILE
@@ -475,7 +532,7 @@ class SessionStore:
             if path.exists():
                 path.unlink()
             return
-        _write_json(path, job.to_dict())
+        _write_json(path, {**job.to_dict(), "pid": os.getpid()})
 
     def read_uncertainties(self, session: Session) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         data = _read_json(session.directory / UNCERTAINTIES_FILE)
@@ -493,6 +550,14 @@ class SessionStore:
             session.directory / UNCERTAINTIES_FILE,
             {"items": list(items), "term_decisions": list(term_decisions)},
         )
+
+    def log_review(self, session: Session, record: Mapping[str, object]) -> None:
+        line = json.dumps({"at": now(), **record}, ensure_ascii=False, separators=(",", ":"))
+        try:
+            with _REVIEW_LOG_LOCK, (session.directory / REVIEW_LOG_FILE).open("a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        except OSError:
+            pass  # Diagnostics must never fail a paid request.
 
     def blob(self, session: Session, name: str) -> Path:
         return session.directory / BLOBS_DIRNAME / name

@@ -14,7 +14,7 @@ from transoria.workflows.assistant import session as agent_session
 from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.workflows.assistant.job import JobState, build_job, run_job
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
-from transoria.workflows.assistant.session import Reviewer, TurnContext, compact_tool_results, run_turn
+from transoria.workflows.assistant.session import Reviewer, Saved, TurnContext, compact_tool_results, run_turn
 from transoria.workflows.assistant.workspace import BookInfo, Workspace
 from transoria.workflows.translation.review import ReviewSuggestion, build_review_system_prompt
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
@@ -59,9 +59,10 @@ def _turn(
     saved: list[str] = []
     rewritten: list[list[ChatMessage]] = []
 
-    def save(items: Sequence[ReviewSuggestion]) -> list[ReviewSuggestion]:
+    def save(items: Sequence[ReviewSuggestion]) -> Saved:
         saved.extend(item.segment_id for item in items if item.segment_id not in rejected)
-        return [item for item in items if item.segment_id in rejected]
+        return Saved(pending=tuple(item for item in items if item.segment_id not in rejected),
+                     skipped=tuple(item for item in items if item.segment_id in rejected))
 
     asyncio.run(
         run_turn(
@@ -141,7 +142,7 @@ def test_steering_in_batch_preserves_completed_groups_and_updates_remaining_brie
         return ReviewBatchOutcome((sid,), (suggestion,), (), TokenUsage())
 
     context = TurnContext(ScriptedClient(batch, batch, ChatResponse(content="完成", usage=TokenUsage())),
-                          MODEL, workspace, lambda *_: None, lambda rows: saved.extend(rows) or [],
+                          MODEL, workspace, lambda *_: None, lambda rows: saved.extend(rows) or Saved(pending=tuple(rows)),
                           lambda: False, Reviewer(review, 1), steering=lambda: updates)
     asyncio.run(run_job(job, context, persist_job=lambda _: None))
     assert [(pos, "只查性别" in brief) for pos, brief in requests] == [(0, False), (1, False), (1, True), (2, True)]
@@ -174,7 +175,7 @@ def test_restart_in_parallel_batch_only_reviews_unfinished_segments(monkeypatch)
             return ReviewBatchOutcome(ids, (ReviewSuggestion(ids[0], "旧", "新", "typo", "错字"),), (), TokenUsage())
 
         context = TurnContext(ScriptedClient(batch), MODEL, workspace, lambda *_: None,
-                              lambda rows: saved.extend(rows) or [], lambda: False, Reviewer(review, 2))
+                              lambda rows: saved.extend(rows) or Saved(pending=tuple(rows)), lambda: False, Reviewer(review, 2))
         task = asyncio.create_task(run_job(job, context, persist_job=persist))
         await asyncio.wait_for(blocked.wait(), timeout=2)
         task.cancel()
@@ -262,7 +263,7 @@ def test_job_issue_scope_keeps_only_requested_kinds_from_direct_edits() -> None:
                             ChatResponse(content="完成", usage=TokenUsage()))
     saved, doubts = [], []
     context = TurnContext(client=client, model=MODEL, workspace=index, emit=lambda *_: None,
-                          save=lambda items: saved.extend(items) or [], should_stop=lambda: False,
+                          save=lambda items: saved.extend(items) or Saved(pending=tuple(items)), should_stop=lambda: False,
                           save_uncertainties=lambda items: doubts.extend(items) or len(items), issues=("gender", "pronoun"))
     asyncio.run(run_turn(context, history=(), user_text="只查性别", record=lambda _: None, rewrite=lambda _: None))
     assert [item.segment_id for item in saved] == ["1/0:0"] and not doubts
@@ -316,7 +317,7 @@ def test_edits_rejected_before_are_not_shown_and_the_model_is_told() -> None:
     assert saved == ["1/0:0"]
     tool = next(data for kind, data in events if kind == "tool")
     assert tool["proposed"] == 1
-    assert "Skipped (duplicate, superseded or previously rejected): 1" in client.requests[1].history[-1].content
+    assert "skipped (duplicate, superseded or previously rejected): 1" in client.requests[1].history[-1].content
 
 
 def test_reasoning_is_shown_before_the_answer() -> None:

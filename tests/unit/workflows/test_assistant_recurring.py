@@ -7,11 +7,15 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.helpers.transport import QueuedTransport
-from tests.unit.bridge.test_bridge_handlers_assistant import _env, _text_reply, _tool_reply
+from tests.unit.bridge.test_bridge_handlers_assistant import (
+    _env,
+    _text_reply,
+    _tool_reply,
+)
 from transoria.bridge.handlers.assistant import resolve_paths
 from transoria.bridge.handlers.assistant_apply import alternatives
 from transoria.domain import Language
-from transoria.llm.client import ChatResponse, LlmRequestError
+from transoria.llm.client import ChatResponse
 from transoria.llm.usage import TokenUsage
 from transoria.model_profiles import ModelProfileStore
 from transoria.workflows.assistant.align import align_books
@@ -132,7 +136,10 @@ def test_mixed_titles_protect_glossary_and_core_terms():
     w = Workspace.build([(info, targets)], glossary=[dict(src="선생님", dst="老师", regex=False)])
     index = RecurringEdits(w, [("1/0:0", "1/0:4")], "")
     index.refresh("1", rows, [])
-    assert [p.segment_id for p in index.picks([2, 3, 4], ["name"])] == ["1/0:4"]
+    # 선생 is not the cited 선생님, so no rename is offered there; the address check still sees it.
+    assert index.picks([2, 3, 4], ["name"]) == []
+    assert [p.segment_id for p in index.picks([2, 3, 4], ["address"])] == ["1/0:4"]
+    assert index.rules["1"][0][0].term == "선생님"
 
 
 def test_name_uses_full_form_and_pronouns_keep_exceptions():
@@ -148,13 +155,14 @@ def test_name_uses_full_form_and_pronouns_keep_exceptions():
 @pytest.mark.parametrize("pick", [[1, 2], [0], [True], [], ["1"], [-1]])
 def test_selection_cannot_reach_context_or_unknown_ids(pick):
     client = AsyncMock()
-    client.chat.return_value = ChatResponse(json.dumps({"pick": pick, "reason": "称呼"}), TokenUsage())
-    with pytest.raises(LlmRequestError, match="Invalid recurring"):
-        asyncio.run(review_positions(
-            client=client, model=AsyncMock(), system_prompt="", book=[ReviewItem(str(i), "", "老师") for i in range(2)],
-            positions=[0], glossary=None, source_language=Language.KOREAN, target_language=Language.CHINESE_SIMPLIFIED,
-            strict_reply=True, picks=[ReviewPick(str(i), "老师", "先生", "address") for i in range(2)],
-        ))
+    client.chat.return_value = ChatResponse(json.dumps({"pick": pick, "reason": "称呼"}) + '\n{"done": true, "unfinished": []}', TokenUsage())
+    result = asyncio.run(review_positions(
+        client=client, model=AsyncMock(), system_prompt="", book=[ReviewItem(str(i), "", "老师") for i in range(2)],
+        positions=[0], glossary=None, source_language=Language.KOREAN, target_language=Language.CHINESE_SIMPLIFIED,
+        strict_reply=True, picks=[ReviewPick(str(i), "老师", "先生", "address") for i in range(2)],
+    ))
+    # An invalid selection belongs to no item it could prove: nothing is saved and nothing counts as read.
+    assert result.suggestions == () and result.reviewed == () and result.format_issue == "unplaced_line"
 
 
 def test_whole_job_decides_in_existing_batches_then_accept_and_undo(tmp_path, monkeypatch):
@@ -164,10 +172,10 @@ def test_whole_job_decides_in_existing_batches_then_accept_and_undo(tmp_path, mo
     target.write_text(original)
     sources, _ = resolve_paths([str(target)])
     first = "\n".join(json.dumps(dict(id=f"1/0:{i}", old="老师", new="先生", issue="name", term="老师",
-                                      term_to="先生", reason="对恩人的尊称")) for i in [0, 1])
+                                      term_to="先生", reason="对恩人的尊称")) for i in [0, 1]) + '\n{"done": true, "unfinished": []}'
     transport = QueuedTransport([
         _tool_reply(("review_job", {"issues": ["name"]})), _text_reply(first),
-        _text_reply(json.dumps({"pick": [1], "reason": "仍在称呼恩人俊先生"})),
+        _text_reply(json.dumps({"pick": [1], "reason": "仍在称呼恩人俊先生"}) + '\n{"done": true, "unfinished": []}'),
     ])
     env = _env(tmp_path, transport)
     ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": 1})
@@ -197,7 +205,7 @@ def test_reciprocal_role_changes_are_one_decision_with_undo(tmp_path):
     lines = [json.dumps(dict(id="1/0:0", old=old, new=new, issue="pronoun", reason=reason))
              for old, new, reason in [("我", "他", "扶人的是他"), ("他", "我", "受伤的是我")]]
     transport = QueuedTransport([_tool_reply(("review_job", {"issues": ["pronoun"]})),
-                                 _text_reply("OK\n" + "\n".join(lines))])
+                                 _text_reply("\n".join([*lines, '{"done": true, "unfinished": []}']))])
     env = _env(tmp_path, transport)
     sid = env.send("检查指代", sources=sources)
     assert env.wait(sid)["job"]["status"] == "completed" and len(transport.captured) == 2
@@ -222,3 +230,49 @@ def test_rejected_role_correction_is_not_revived_by_linking():
     assert not role_swap_parts("我回家。他留守。", "他回家。我留守。")
     assert not role_swap_parts("我扶着他们。", "他扶着我们。")
     assert not role_swap_parts("她扶着他。", "他扶着她。")
+
+
+def test_recurring_title_rename_keeps_its_source_word_through_the_pick():
+    rows = [_entry(0), _entry(1)]
+    targets = [{"segment_id": f"0:{i}", "dst": "老师来了。", "src": "선생님이 왔다."} for i in range(3)]
+    w = Workspace.build([(BookInfo("1", "目标", "txt", Language.KOREAN, Language.CHINESE_SIMPLIFIED), targets)])
+    index = RecurringEdits(w, [("1/0:0", "1/0:2")], "")
+    index.refresh("1", rows, [])
+    [pick] = index.picks([2], ["name"])
+    assert pick == ReviewPick("1/0:2", "老师", "先生", "name", "선생님")
+
+    client = AsyncMock()
+    client.chat.return_value = ChatResponse(json.dumps({"pick": [1], "reason": "对恩人的尊称"}), TokenUsage())
+    result = asyncio.run(review_positions(
+        client=client, model=AsyncMock(), system_prompt="", book=[ReviewItem(t["segment_id"], t["src"], t["dst"]) for t in targets],
+        positions=[2], glossary=None, source_language=Language.KOREAN, target_language=Language.CHINESE_SIMPLIFIED,
+        strict_reply=True, picks=[ReviewPick("0:2", "老师", "先生", "name", "선생님")],
+    ))
+    assert [s.suggested_dst for s in result.suggestions] == ["先生来了。"] and not result.rejections
+
+
+def test_repeated_batches_reuse_the_index_until_proposals_change(tmp_path, monkeypatch):
+    monkeypatch.setattr("transoria.workflows.assistant.session.REVIEW_GROUP", 2)
+    builds = []
+    refresh = RecurringEdits.refresh
+
+    def counted(self, book, items, rejected):
+        builds.append(len(items))
+        refresh(self, book, items, rejected)
+
+    monkeypatch.setattr(RecurringEdits, "refresh", counted)
+    target = tmp_path / "译文.txt"
+    target.write_text("".join(f"第{i}天，俊老师来了。\n" for i in range(8)))
+    sources, _ = resolve_paths([str(target)])
+    findings = [json.dumps({"id": f"1/0:{i}", "old": "老师", "new": "先生", "issue": "address", "reason": "尊称"})
+                for i in [2, 3]]
+    transport = QueuedTransport([
+        _tool_reply(("review_job", {"issues": ["address"]})), _text_reply("OK"),
+        _text_reply("\n".join([*findings, '{"done": true, "unfinished": []}'])), _text_reply("OK"), _text_reply("OK"),
+    ])
+    env = _env(tmp_path, transport)
+    ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": 1})
+    sid = env.send("检查全书称谓", sources=sources)
+    assert env.wait(sid)["job"]["coverage"]["reviewed_total"] == 8
+    assert ["Optional corrections" in str(r) for r in transport.captured[1:]] == [False, False, True, True]
+    assert builds == [0, 2]

@@ -15,7 +15,10 @@ import styles from "./Panels.module.css";
 export type ResolveUncertainty = (
   id: string,
   action: "keep" | "edit" | "decide_term",
-  extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global" },
+  extra?: {
+    dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global";
+    same_person?: boolean;
+  },
 ) => void;
 
 interface ProposalsProps {
@@ -490,10 +493,11 @@ function UncertaintyCard({
   const m = useMessages().assistant;
   const [mode, setMode] = useState<"none" | "edit" | "term">("none");
   const [draft, setDraft] = useState(item.dst);
-  const [termSrc, setTermSrc] = useState("");
+  const [termSrc, setTermSrc] = useState(item.term ?? "");
   const [termDst, setTermDst] = useState(item.candidates[0] ?? "");
   const [termNote, setTermNote] = useState("");
   const [termGlobal, setTermGlobal] = useState(false);
+  const [samePerson, setSamePerson] = useState(false);
   const alignment = item.origin === "alignment";
   const isRange = item.alignment_end_id && item.alignment_end_id !== item.segment_id;
   const resolved = item.status !== "open";
@@ -611,16 +615,29 @@ function UncertaintyCard({
               />
             </div>
             <div className={styles.uncertaintyActions}>
-              <label className={styles.changeMeta} style={{ display: "inline-flex", alignItems: "center", gap: 4, marginRight: "auto" }}>
-                <input type="checkbox" checked={termGlobal} onChange={(event) => setTermGlobal(event.target.checked)} />
-                <span>{m.termGlobal}</span>
-              </label>
+              <div className={styles.termChecks}>
+                {item.olds?.length ? (
+                  <label className={styles.changeMeta}>
+                    <input
+                      type="checkbox"
+                      checked={samePerson && !termGlobal}
+                      disabled={termGlobal}
+                      onChange={(event) => setSamePerson(event.target.checked)}
+                    />
+                    <span>{m.termSamePerson}</span>
+                  </label>
+                ) : null}
+                <label className={styles.changeMeta}>
+                  <input type="checkbox" checked={termGlobal} onChange={(event) => setTermGlobal(event.target.checked)} />
+                  <span>{m.termGlobal}</span>
+                </label>
+              </div>
               <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("none")}>
                 {m.cancel}
               </Button>
               <Button
                 size="sm"
-                disabled={busy || !termDst.trim()}
+                disabled={busy || !termDst.trim() || !termSrc.trim()}
                 onClick={() => {
                   onResolve(item.id, "decide_term", {
                     term_src: termSrc,
@@ -628,6 +645,7 @@ function UncertaintyCard({
                     note: termNote,
                     work: item.work,
                     scope: termGlobal ? "global" : "work",
+                    same_person: samePerson && !termGlobal && !!item.olds?.length && termSrc === item.term,
                   });
                   setMode("none");
                 }}

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from transoria.domain import Language
@@ -129,3 +131,349 @@ def test_review_keeps_genuine_omissions_refrains_and_edits_to_existing_repetitio
     ]:
         result = _gate(ReviewProposal("0:5", new, "omission", "对照原文"), ReviewItem("0:5", src, old))
         assert isinstance(result, ReviewSuggestion)
+
+
+def _name(dst: str, suggested: str, term: str, term_to: str) -> ReviewProposal:
+    return ReviewProposal("0:1", suggested, "name", "译名", term=term, term_to=term_to)
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "suggested", "term", "term_to", "failed"),
+    [
+        # The cited spelling is not in this paragraph's source.
+        ("헤이드가 말했다.", "海德说。", "哈罗德说。", "헤럴드", "哈罗德", ("name_unsupported",)),
+        # Without a source, a source-script name cannot be verified.
+        ("", "海德说。", "哈罗德说。", "헤럴드", "哈罗德", ("name_unsupported",)),
+        # Both people are named; the edit merges them into one.
+        ("헤럴드가 떠나고 헤이드가 왔다.", "哈罗德走了，海德来了。", "哈罗德走了，哈罗德来了。", "헤럴드", "哈罗德",
+         ("name_collision",)),
+        ("", "哈罗德走了，海德来了。", "哈罗德走了，哈罗德来了。", "海德", "哈罗德", ("name_collision",)),
+    ],
+)
+def test_name_fix_requires_its_own_source_mention(src, dst, suggested, term, term_to, failed) -> None:
+    outcome = _gate(_name(dst, suggested, term, term_to), ReviewItem("0:1", src, dst))
+
+    assert isinstance(outcome, ReviewRejection)
+    assert outcome.failed == failed
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "suggested", "term", "term_to"),
+    [
+        ("헤럴드가 말했다.", "海德说。", "哈罗德说。", "헤럴드", "哈罗德"),
+        ("선… 생, 님!", "老… 师！", "先… 生！", "선생님", "先生"),
+        ("", "海德说。", "哈罗德说。", "海德", "哈罗德"),
+        ("헤럴드가 떠나고 헤럴드가 왔다.", "哈罗德走了，海德来了。", "哈罗德走了，哈罗德来了。", "헤럴드", "哈罗德"),
+    ],
+)
+def test_name_fix_with_matching_evidence_passes(src, dst, suggested, term, term_to) -> None:
+    outcome = _gate(_name(dst, suggested, term, term_to), ReviewItem("0:1", src, dst))
+
+    assert isinstance(outcome, ReviewSuggestion)
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "suggested", "failed"),
+    [
+        ("체력: ■■■", "体力：■■■", "体力：所剩无几", ("placeholder_filled",)),
+        ("체력: ��", "体力：��", "体力：很低", ("placeholder_filled",)),
+        ("세 명이 왔다.", "来了三个人。", "来了30个人。", ("number_unsupported",)),
+        ("", "来了三个人。", "来了3个人。", ("number_unsupported",)),
+    ],
+)
+def test_edits_cannot_invent_values(src, dst, suggested, failed) -> None:
+    outcome = _gate(ReviewProposal("0:1", suggested, "mistranslation", "补全"), ReviewItem("0:1", src, dst))
+
+    assert isinstance(outcome, ReviewRejection)
+    assert outcome.failed == failed
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "suggested"),
+    [
+        ("30분 뒤에 왔다.", "三分钟后来了。", "30分钟后来了。"),
+        ("세 명이 왔다.", "来了两个人。", "来了三个人。"),
+        ("○○ 씨가 왔다.", "○○来了。", "○○先生来了。"),
+        ("3층에서 만났다.", "在3楼和他见面。", "在3楼和她见面。"),
+    ],
+)
+def test_supported_numbers_and_kept_placeholders_pass(src, dst, suggested) -> None:
+    outcome = _gate(ReviewProposal("0:1", suggested, "mistranslation", "原文"), ReviewItem("0:1", src, dst))
+
+    assert isinstance(outcome, ReviewSuggestion)
+
+
+def test_reasoning_tokens_are_unknown_unless_reported() -> None:
+    from transoria.llm.usage import reasoning_tokens
+
+    assert reasoning_tokens({"usage": {"completion_tokens": 9, "completion_tokens_details": {"reasoning_tokens": 7}}}) == 7
+    assert reasoning_tokens({"usageMetadata": {"thoughtsTokenCount": 0}}) == 0
+    assert reasoning_tokens({"usage": {"completion_tokens": 9}}) is None
+    assert reasoning_tokens(None) is None
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "suggested", "term", "term_to", "failed"),
+    [
+        # A source exists, so the old translation cannot stand in for it.
+        ("헤이드가 말했다.", "海德说。", "哈罗德说。", "海德", "哈罗德", ("name_unsupported",)),
+        # The declared name is not what the edit writes.
+        ("헤럴드가 말했다.", "海德说。", "哈罗德说。", "헤럴드", "哈洛德", ("name_mismatch",)),
+    ],
+)
+def test_name_fix_must_match_its_declared_evidence(src, dst, suggested, term, term_to, failed) -> None:
+    outcome = _gate(_name(dst, suggested, term, term_to), ReviewItem("0:1", src, dst))
+
+    assert isinstance(outcome, ReviewRejection) and outcome.failed == failed
+
+
+def test_a_number_from_the_source_cannot_be_reused_for_another_value() -> None:
+    item = ReviewItem("0:1", "30분 뒤 세 명이 왔다.", "30分钟后来了三个人。")
+    outcome = _gate(ReviewProposal("0:1", "30分钟后来了30个人。", "mistranslation", "人数"), item)
+
+    assert isinstance(outcome, ReviewRejection) and outcome.failed == ("number_unsupported",)
+
+
+def _strict_reply(book, reply):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from transoria.llm.client import ChatResponse
+    from transoria.llm.config import ModelConfig, ProviderFormat
+    from transoria.llm.usage import TokenUsage
+    from transoria.workflows.translation.review_batch import review_positions
+
+    client = AsyncMock()
+    client.chat.return_value = ChatResponse(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in [*reply, {"done": True, "unfinished": []}]), TokenUsage())
+    model = ModelConfig(id="m", display_name="m", provider_format=ProviderFormat.OPENAI, base_url="", model_id="m")
+    return asyncio.run(review_positions(
+        client=client, model=model, system_prompt="", book=book, positions=list(range(len(book))), glossary=None,
+        source_language=_KO, target_language=_ZH, strict_reply=True,
+    ))
+
+
+def test_batch_name_fix_without_its_source_name_is_rejected() -> None:
+    book = [ReviewItem("1/0:0", "헤이드가 말했다.", "海德说。")]
+    result = _strict_reply(book, [{"id": "1/0:0", "old": "海德", "new": "哈罗德", "issue": "name", "reason": "译名"}])
+
+    assert not result.suggestions and result.rejections[0].failed == ("name_unsupported",)
+
+
+def test_grouped_name_fix_accepts_a_paused_source_name() -> None:
+    book = [ReviewItem("1/0:0", "선… 생, 님!", "老师！"), ReviewItem("1/0:1", "선생님이 왔다.", "老师来了。")]
+    reply = [{"ids": ["1/0:0", "1/0:1"], "issue": "name", "old": "老师", "new": "先生", "term": "선생님", "term_to": "先生",
+                  "reason": "敬称"}]
+    result = _strict_reply(book, reply)
+
+    assert [s.segment_id for s in result.suggestions] == ["1/0:0", "1/0:1"] and not result.unresolved
+
+
+def _raw_reply(book, text, **options):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from transoria.llm.client import ChatResponse
+    from transoria.llm.config import ModelConfig, ProviderFormat
+    from transoria.llm.usage import TokenUsage
+    from transoria.workflows.translation.review_batch import review_positions
+
+    client = AsyncMock()
+    client.chat.return_value = ChatResponse(text, TokenUsage())
+    model = ModelConfig(id="m", display_name="m", provider_format=ProviderFormat.OPENAI, base_url="", model_id="m")
+    return asyncio.run(review_positions(
+        client=client, model=model, system_prompt="", book=book, positions=list(range(len(book))), glossary=None,
+        source_language=_KO, target_language=_ZH, strict_reply=True, **options,
+    ))
+
+
+_RECEIPT_BOOK = [ReviewItem("1/0:0", "그가 왔다.", "她来了。"), ReviewItem("1/0:1", "그가 갔다.", "他走了。"),
+                 ReviewItem("1/0:2", "비가 왔다.", "下雨了。")]
+_FIX = '{"id": "1/0:0", "old": "她", "new": "他", "issue": "gender", "reason": "男性"}'
+
+
+_CLOSED = '{"done": true, "unfinished": []}'
+
+
+def test_a_reply_counts_as_complete_only_with_a_closing_line_that_lists_what_was_left() -> None:
+    complete = _raw_reply(_RECEIPT_BOOK, f"{_FIX}\n{_CLOSED}")
+    assert complete.reviewed == ("1/0:0", "1/0:1", "1/0:2") and not complete.format_issue
+    assert _raw_reply(_RECEIPT_BOOK, "OK").reviewed == ("1/0:0", "1/0:1", "1/0:2")
+    for spelling in ("ok", "OK.", '"OK"'):
+        assert _raw_reply(_RECEIPT_BOOK, spelling).reviewed == ("1/0:0", "1/0:1", "1/0:2"), spelling
+    # The marker must say the review is done, be the last line, and carry the list; an OK must stand alone.
+    unfinished = '{"done": true, "unfinished": ["1/0:2"]}'
+    open_ended = [_FIX, _FIX + '\n{"done": 3}', _FIX + '\n{"done": true}', f"OK\n{_FIX}", f"{_FIX}\nOK",
+                  f"{_CLOSED}\n{_FIX}", _FIX + '\n{"done": true, "unfinished": "none"}',
+                  _FIX + '\n{"done": false, "unfinished": []}', _FIX + '\n{"done": "no", "unfinished": []}',
+                  _FIX + '\n{"done": null, "unfinished": []}', _FIX + '\n{"done": 7, "unfinished": []}',
+                  f"{_FIX}\n{_CLOSED}\nOK", f"{_FIX}\n{unfinished}\nOK"]
+    for cut in open_ended:
+        result = _raw_reply(_RECEIPT_BOOK, cut)
+        # The verified finding stays, but nothing proves any paragraph was finished: the reply may have broken
+        # off inside the one it was writing about.
+        assert [s.segment_id for s in result.suggestions] == ["1/0:0"], cut
+        assert result.reviewed == () and set(result.gaps) == {"1/0:0", "1/0:1", "1/0:2"}, cut
+    for silent in ('{"done": 3}', '{"done": true}', '{"done": false, "unfinished": []}', f"{unfinished}\nOK"):
+        assert _raw_reply(_RECEIPT_BOOK, silent).reviewed == (), silent
+    # Paragraphs with findings before the last one written about were finished; the rest are asked again.
+    second = _FIX.replace("1/0:0", "1/0:1").replace('"她"', '"他"').replace('"new": "他"', '"new": "她"')
+    two = _raw_reply(_RECEIPT_BOOK, f"{_FIX}\n{second}")
+    assert two.reviewed == ("1/0:0",) and two.gaps == {"1/0:1": "no_receipt", "1/0:2": "no_receipt"}
+    # A list given in an earlier closing line is not dropped by a later one.
+    twice = _raw_reply(_RECEIPT_BOOK, f"{unfinished}\n{_FIX}\n{_CLOSED}")
+    assert twice.reviewed == ("1/0:0", "1/0:1") and twice.gaps == {"1/0:2": "unfinished"}
+
+
+def test_a_record_cut_off_at_the_end_of_a_reply_is_not_repaired_into_a_finding() -> None:
+    book = [ReviewItem("1/0:0", "그가 왔다.", "她来了。"), ReviewItem("1/0:1", "그는 천천히 웃었다.", "她慢慢地笑了。")]
+    cut = _FIX + '\n{"id":"1/0:1","issue":"gender","reason":"男性","old":"她慢慢地笑了","new":"他'
+    result = _raw_reply(book, cut)
+    assert [(s.segment_id, s.suggested_dst) for s in result.suggestions] == [("1/0:0", "他来了。")]
+    assert result.reviewed == ("1/0:0",) and result.gaps == {"1/0:1": "syntax"}
+    # The same fragment inside a closed reply is still no finding: its paragraph is asked again.
+    inside = _raw_reply(book, f"{cut}\n{_CLOSED}")
+    assert [s.segment_id for s in inside.suggestions] == ["1/0:0"] and inside.gaps == {"1/0:1": "syntax"}
+    # A second finding cut off after a complete first one: the paragraph is asked again.
+    again = _raw_reply(book, _FIX + '\n{"id":"1/0:0","issue":"gender","reason":"男')
+    assert again.reviewed == () and again.gaps["1/0:0"] == "syntax"
+
+
+def test_the_closing_line_names_the_paragraphs_the_model_left_unfinished() -> None:
+    left = _raw_reply(_RECEIPT_BOOK, _FIX + '\n{"done": true, "unfinished": ["1/0:1"]}')
+    assert left.reviewed == ("1/0:0", "1/0:2") and left.gaps == {"1/0:1": "unfinished"}
+    assert left.format_gaps == ("1/0:1",) and left.format_issue == "unfinished"
+    # Its own finding is kept, but a paragraph it calls unfinished is not counted as reviewed.
+    own = _raw_reply(_RECEIPT_BOOK, _FIX + '\n{"done": true, "unfinished": ["1/0:0"]}')
+    assert [s.segment_id for s in own.suggestions] == ["1/0:0"] and own.reviewed == ("1/0:1", "1/0:2")
+    # A closing line about paragraphs that were never sent says nothing reliable about the ones that were.
+    unknown = _raw_reply(_RECEIPT_BOOK, _FIX + '\n{"done": true, "unfinished": ["9/9:9"]}')
+    assert unknown.reviewed == ("1/0:0",) and unknown.format_issue == "receipt_conflict"
+    assert unknown.gaps == {"1/0:1": "receipt_conflict", "1/0:2": "receipt_conflict"}
+
+
+def test_a_bad_line_only_reopens_the_item_it_names() -> None:
+    located = _raw_reply(_RECEIPT_BOOK, _FIX + '\n{"id": "1/0:1", "old": "他"\n{"done": true, "unfinished": []}')
+    assert [s.segment_id for s in located.suggestions] == ["1/0:0"]
+    assert located.reviewed == ("1/0:0", "1/0:2") and located.format_gaps == ("1/0:1",)
+    assert located.format_issue == "syntax"
+    # A readable record that lacks fields is a format gap too, not a failed check.
+    missing = _raw_reply(_RECEIPT_BOOK, _FIX + '\n{"id": "1/0:1", "old": "他"}\n{"done": true, "unfinished": []}')
+    assert missing.gaps == {"1/0:1": "missing_fields"} and missing.reviewed == ("1/0:0", "1/0:2")
+    stray = _raw_reply(_RECEIPT_BOOK, _FIX + '\nI think the third one is fine\n{"done": true, "unfinished": []}')
+    assert [s.segment_id for s in stray.suggestions] == ["1/0:0"]
+    # The line may hide a finding for either paragraph the reply never names; the one it does name was read.
+    assert stray.reviewed == ("1/0:0",) and stray.format_issue == "unplaced_line"
+    assert stray.format_gaps == ("1/0:1", "1/0:2")
+
+
+def test_a_paragraph_asking_for_context_is_followed_up_only_with_context() -> None:
+    ask = '{"id": "1/0:1", "more_context": 5}'
+    alone = _raw_reply(_RECEIPT_BOOK, ask, defer_widen=True)
+    assert dict(alone.more_context) == {"1/0:1": 5} and alone.gaps == {"1/0:0": "no_receipt", "1/0:2": "no_receipt"}
+    with_receipt = _raw_reply(_RECEIPT_BOOK, ask + '\n{"done": true, "unfinished": []}', defer_widen=True)
+    assert dict(with_receipt.more_context) == {"1/0:1": 5} and with_receipt.gaps == {}
+    assert with_receipt.reviewed == ("1/0:0", "1/0:2")
+    broken = _raw_reply(_RECEIPT_BOOK, ask + '\n{"id": "1/0:1", "old": \n{"done": true, "unfinished": []}', defer_widen=True)
+    assert dict(broken.more_context) == {"1/0:1": 5} and broken.gaps == {}
+
+
+def test_a_group_member_without_the_source_word_is_an_evidence_gap_not_a_format_fault() -> None:
+    book = [ReviewItem("1/0:0", "레오넬드가 왔다.", "莱昂内尔德来了。"), ReviewItem("1/0:1", "루시안이 갔다.", "莱昂内尔德走了。"),
+            ReviewItem("1/0:2", "비가 왔다.", "下雨了。")]
+    group = ('{"ids": ["1/0:0", "1/0:1"], "old": "莱昂内尔德", "new": "莱奥内尔德", "issue": "name", "term": "레오넬드", '
+             '"term_to": "莱奥内尔德", "reason": "统一"}')
+    result = _raw_reply(book, group + '\n{"done": true, "unfinished": []}')
+    assert result.gaps == {"1/0:1": "evidence"} and not result.format_issue and result.reviewed == ("1/0:0", "1/0:2")
+
+
+def test_a_closing_line_cut_short_never_closes_the_reply() -> None:
+    for cut in ('{"done": true, "unfinished": [', '{"done": true, "unfinished": ["1/0:1",', '{"done": true, "unfin'):
+        result = _raw_reply(_RECEIPT_BOOK, f"{_FIX}\n{cut}")
+        # The finding stands, but nothing proves where the review stopped.
+        assert [s.segment_id for s in result.suggestions] == ["1/0:0"], cut
+        assert result.reviewed == () and set(result.gaps) == {"1/0:0", "1/0:1", "1/0:2"}, cut
+
+
+def test_an_unclosed_reply_proves_none_of_the_paragraphs_its_last_record_names() -> None:
+    from transoria.workflows.translation.review_batch import ReviewPick
+
+    book = [ReviewItem(f"1/0:{i}", "", text) for i, text in enumerate(["阿利安笑了。", "阿利安走了。", "下雨了。"])]
+    picks = [ReviewPick(f"1/0:{i}", "阿利安", "艾利安", "name") for i in range(2)]
+    group = '{"pick": [1, 2], "reason": "同一人"}'
+    unclosed = _raw_reply(book, group, picks=picks)
+    assert [s.segment_id for s in unclosed.suggestions] == ["1/0:0", "1/0:1"]
+    assert unclosed.reviewed == ()
+    assert _raw_reply(book, f"{group}\n{_CLOSED}", picks=picks).reviewed == ("1/0:0", "1/0:1", "1/0:2")
+    # A record cut short is no record, even when the cut falls just after a brace inside its text.
+    braced = _raw_reply(_RECEIPT_BOOK, _FIX + '\n{"id": "1/0:1", "old": "他", "new": "他}')
+    assert [s.segment_id for s in braced.suggestions] == ["1/0:0"]
+    assert braced.reviewed == ("1/0:0",) and braced.gaps["1/0:1"] == "syntax"
+
+
+def test_harmless_extras_in_a_closed_reply_are_not_reasons_to_ask_again() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from transoria.llm.client import ChatResponse
+    from transoria.llm.config import ModelConfig, ProviderFormat
+    from transoria.llm.usage import TokenUsage
+    from transoria.workflows.translation.review_batch import review_positions
+
+    def reply(text):
+        book = [ReviewItem("1/0:9", "그는 웃었다.", "他笑了。"), *_RECEIPT_BOOK]
+        client = AsyncMock()
+        client.chat.return_value = ChatResponse(text, TokenUsage())
+        model = ModelConfig(id="m", display_name="m", provider_format=ProviderFormat.OPENAI, base_url="", model_id="m")
+        return asyncio.run(review_positions(
+            client=client, model=model, system_prompt="", book=book, positions=[1, 2, 3], glossary=None,
+            source_language=_KO, target_language=_ZH, strict_reply=True, context_size=1))
+
+    context_edit = '{"id": "1/0:9", "old": "他", "new": "她", "issue": "gender", "reason": "r"}'
+    for text in (
+        f"{_FIX}\n{context_edit}\n{_CLOSED}",                        # an edit of a read-only context paragraph
+        f'{_FIX}\n{{"done": true, "unfinished": ["1/0:9"]}}',          # a context paragraph called unfinished
+        f"以下是审校结果：\n{_FIX}\n{_CLOSED}",                        # a lead-in before the records
+        f"说明：\n```jsonl\n{_FIX}\n{_CLOSED}\n```",                    # prose before a fence
+        f"{_FIX}\n{_CLOSED}\n```",                                     # a stray fence after the closing line
+        f"结果如下：\n{json.dumps(json.loads(_FIX), ensure_ascii=False, indent=2)}\n{_CLOSED}",  # a lead-in, then pretty-printed
+        f"结果：\n{_FIX}\n{json.dumps(json.loads(_CLOSED), indent=2)}",   # a pretty-printed closing line
+        f'关于 "1/0:1" 的结论如下：\n{_FIX}\n{_CLOSED}',                # a lead-in naming a paragraph
+    ):
+        result = reply(text)
+        assert result.reviewed == ("1/0:0", "1/0:1", "1/0:2") and not result.gaps, text
+    # A record broken over two lines only reopens its own paragraph.
+    split = _raw_reply(_RECEIPT_BOOK, _FIX + '\n{"id": "1/0:1", "old": "他\n走了", "new": "她走了", "issue": "gender", "reason": "r"}\n'
+                       + _CLOSED)
+    assert split.reviewed == ("1/0:0", "1/0:2") and split.gaps == {"1/0:1": "syntax"}
+    # A remark after the closing line may take it back: everything unproven is asked again.
+    hedged = _raw_reply(_RECEIPT_BOOK, f"{_FIX}\n{_CLOSED}\n第三段我没看完")
+    assert hedged.reviewed == () and hedged.format_issue == "no_receipt"
+    assert [s.segment_id for s in hedged.suggestions] == ["1/0:0"]
+
+
+def test_every_fragment_a_record_quotes_is_kept_with_its_edit() -> None:
+    from transoria.workflows.translation.review import parse_review_reply
+
+    reply = ('{"id": "1/0:0", "old": "莱昂内尔德说", "new": "莱奥内尔德说", "issue": "name", "reason": "r"}\n'
+             '{"id": "1/0:0", "old": "莱昂内尔德", "new": "莱奥内尔德", "issue": "name", "reason": "r"}')
+    [proposal] = parse_review_reply(reply, items={"1/0:0": "莱昂内尔德说她见过莱昂内尔德。"})
+    assert proposal.dst == "莱奥内尔德说她见过莱奥内尔德。" and proposal.quotes == ("莱昂内尔德说", "莱昂内尔德")
+
+
+@pytest.mark.parametrize("reply", [
+    "第三段还没审完\nOK", "OK\nOK",
+    '{"done": false, "done": true, "unfinished": []}',
+    '{"done": true, "unfinished": ["1/0:1"], "unfinished": []}',
+])
+def test_an_ambiguous_all_clear_does_not_close_the_batch(reply):
+    result = _raw_reply(_RECEIPT_BOOK, reply)
+    assert not result.reviewed
+    assert set(result.format_gaps) == {item.segment_id for item in _RECEIPT_BOOK}
+
+
+def test_explicit_gaps_survive_a_later_closing_line_even_if_first_receipt_says_not_done():
+    result = _raw_reply(_RECEIPT_BOOK, '{"done": false, "unfinished": ["1/0:1"]}\n' + _CLOSED)
+    assert result.reviewed == ("1/0:0", "1/0:2")
+    assert result.gaps == {"1/0:1": "unfinished"}

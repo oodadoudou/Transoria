@@ -76,6 +76,10 @@ class UncertaintyProposal:
     model_reply: str = ""
     evidence: str = ""
     replacements: tuple[str, ...] = ()
+    # The translation the replacements were written against.
+    base: str = ""
+    # The source word a name question is about, so the user's answer records it.
+    term: str = ""
 
 
 Proposal = ReviewSuggestion | RowProposal | OpProposal
@@ -259,7 +263,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         description=(
             "Fix the same wrong text in many segments at once, such as a misspelt name. Changes translations "
             "in scope where find matches; book, src_contains (original contains that text) and segment_ids "
-            "narrow the scope. preview returns the match count and samples without proposing. Otherwise every "
+            "narrow the scope; a name fix in books with an original needs src_contains set to the original name. "
+            "A replacement repeated in several segments waits for the user to confirm it once. "
+            "preview returns the match count and samples without proposing. Otherwise every "
             "passing change is proposed and shown to the user as one group."
         ),
         parameters=_object(
@@ -786,7 +792,8 @@ def _term_usage(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
 
 
 def _gated(
-    workspace: Workspace, segment: Segment, dst: str, issue: str, reason: str, term: tuple[str, str] = ("", "")
+    workspace: Workspace, segment: Segment, dst: str, issue: str, reason: str, term: tuple[str, str] = ("", ""),
+    quotes: tuple[str, ...] = (),
 ) -> ReviewSuggestion | ReviewRejection | None:
     source_language, target_language = workspace.languages(segment)
     return gate_proposal(
@@ -797,11 +804,13 @@ def _gated(
             reason=reason,
             term=term[0].strip(),
             term_to=term[1].strip(),
+            quotes=quotes,
         ),
         ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst),
         glossary=workspace.matched_terms(segment.src, segment.book),
         source_language=source_language,
         target_language=target_language,
+        confirmed_names=[name for name, _ in info.core_names] if (info := workspace.books.get(segment.book)) else (),
     )
 
 
@@ -816,7 +825,7 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         raise ValueError("edits must be a non-empty list")
     if len(raw_edits) > MAX_EDITS_PER_CALL:
         raise ValueError(f"at most {MAX_EDITS_PER_CALL} edits per call")
-    drafts: list[tuple[Segment, str, str, str, tuple[str, str]]] = []
+    drafts: list[tuple[Segment, str, str, str, tuple[str, str], tuple[str, ...]]] = []
     lines: list[str] = []
     for raw in raw_edits:
         if not isinstance(raw, Mapping):
@@ -852,12 +861,12 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
             )
             lines.append(f"{segment_id}: {problem}. Current translation: {text}")
             continue
-        drafts.append((segment, text, issue, str(raw.get("reason", "")), term))
+        drafts.append((segment, text, issue, str(raw.get("reason", "")), term, (str(raw.get("old", "")),)))
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
-    for segment, text, issue, reason, term in drafts:
+    for segment, text, issue, reason, term, quotes in drafts:
         segment_id = segment.segment_id
-        outcome = _gated(workspace, segment, text, issue, reason, term)
+        outcome = _gated(workspace, segment, text, issue, reason, term, quotes)
         if outcome is None:
             lines.append(f"{segment_id}: unchanged, dropped")
         elif isinstance(outcome, ReviewRejection):
@@ -948,10 +957,13 @@ def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> Tool
     reason = str(arguments.get("reason", ""))
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
+    # A name fix cites the source word it is based on; without one, the old translation stands in.
+    term = (src_contains or find, substitute)
     for segment, text in changes:
-        outcome = _gated(workspace, segment, text, issue, reason)
+        outcome = _gated(workspace, segment, text, issue, reason, term, () if rule.regex else (find,))
         if isinstance(outcome, ReviewSuggestion):
-            suggestions.append(replace(outcome, group=group))
+            # Every replacement is one stated mapping, whatever issue it is filed under.
+            suggestions.append(replace(outcome, group=group, term=term[0].strip(), term_to=term[1].strip()))
         elif isinstance(outcome, ReviewRejection):
             rejections.append(replace(outcome, suggestion=replace(outcome.suggestion, group=group)))
     failed = Counter(check for rejection in rejections for check in rejection.failed)
@@ -1476,6 +1488,7 @@ def _record_uncertainty(workspace: Workspace, arguments: Mapping[str, object]) -
         candidates=cands,
         evidence=evidence,
         replacements=tuple(replacements),
+        base=segment.dst,
     )
     return ToolOutcome(
         text=f"recorded uncertainty for {segment.segment_id}: {question}",

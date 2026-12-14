@@ -159,9 +159,11 @@ export function AssistantPage() {
     setVersion((value) => value + 1);
     const skipped = new Set(result.skipped);
     const conflicts = result.proposals.filter(item => skipped.has(item.id) && item.kind === "text" && (item.conflict_dst !== undefined || item.core_conflict)).length;
+    // Versions left for the user to choose between already have their own warning.
+    const choices = result.proposals.filter(item => skipped.has(item.id) && item.kind === "text" && item.alternative && item.conflict_dst === undefined).length;
     const lines = [...result.warnings];
     if (conflicts) lines.push(format(m.reviewConflicts, { n: conflicts }));
-    if (skipped.size > conflicts) lines.push(format(m.stale, { n: skipped.size - conflicts }));
+    if (skipped.size > conflicts + choices) lines.push(format(m.stale, { n: skipped.size - conflicts - choices }));
     if (acceptedIds) {
       const requested = new Set(acceptedIds);
       const accepted = result.proposals.filter(item => requested.has(item.id) && item.status === "accepted");
@@ -256,7 +258,10 @@ export function AssistantPage() {
   const resolveUncertainty = async (
     uid: string,
     action: "keep" | "edit" | "decide_term",
-    extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global" },
+    extra?: {
+    dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global";
+    same_person?: boolean;
+  },
     backupChosen = false,
   ) => {
     const id = session.sessionId;
@@ -272,7 +277,8 @@ export function AssistantPage() {
       if (sessionRef.current !== id) return;
       ++uncertaintyRequest.current;
       setUncertainties(result.uncertainties);
-      if (action === "edit") void loadProposals();
+      // Confirming a name can release held renames, and keeping or editing can decline them.
+      void loadProposals();
       void loadUncertainties();
       const warnings = [...result.warnings];
       if (result.skipped.length) warnings.push(format(m.stale, { n: result.skipped.length }));

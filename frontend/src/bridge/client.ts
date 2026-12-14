@@ -626,7 +626,9 @@ export interface AssistantUncertainty {
   reason: string;
   missing_evidence?: string;
   candidates: string[];
+  term?: string;
   resolution?: string;
+  olds?: string[];
 }
 
 export interface AssistantTermDecision {
@@ -792,10 +794,13 @@ export interface TextProposal extends ProposalBase {
   context_sensitive?: boolean;
   term?: string;
   term_to?: string;
+  basis?: "core" | "glossary" | "decision";
   reference_kind?: "candidate";
   core_conflict?: string;
   conflict_dst?: string | null;
   alternative?: boolean;
+  hunks?: [number, number, string][];
+  superseded_by?: string;
   already_current?: boolean;
   stale?: boolean;
   kind: "text";
@@ -946,7 +951,10 @@ export const assistantBridge = {
     sessionId: string,
     id: string,
     action: "keep" | "edit" | "decide_term",
-    extra?: { dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global" },
+    extra?: {
+      dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global";
+      same_person?: boolean;
+    },
   ): Promise<{
     uncertainties: AssistantUncertainty[];
     term_decisions: AssistantTermDecision[];

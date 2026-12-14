@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 import re
 import uuid
@@ -11,9 +12,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from transoria.llm.client import LlmRequestError
+from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage
+from transoria.workflows.assistant.holds import decision_lines
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
+    RecheckHooks,
     ReviewPool,
     TurnContext,
     message_from_dict,
@@ -21,13 +25,15 @@ from transoria.workflows.assistant.session import (
     auth_error,
     quota_hint,
     run_batch_unit,
+    run_recheck,
     run_turn,
 )
-from transoria.workflows.assistant.tools import OpProposal
+from transoria.workflows.assistant.recheck import RecheckRequest, Rechecks
+from transoria.workflows.assistant.tools import MAX_BATCH_REVIEW, OpProposal
 from transoria.workflows.translation.review import ReviewSuggestion
 from transoria.workflows.assistant.workspace import Workspace
 
-MAX_PARALLEL_UNITS = 3
+MAX_PARALLEL_UNITS = 8
 MAX_UNIT_SEGMENTS = 400
 MAX_UNIT_RETRIES = 3
 MAX_RELAYS_PER_UNIT = 4
@@ -206,6 +212,15 @@ class JobState:
     rounds: int = 0
     max_steps_per_round: int = MAX_STEPS_PER_TURN
     pinned_hashes: dict[str, str] = field(default_factory=dict)
+    # Pending targets that had no source at the last start; None in jobs saved before this was recorded.
+    unsourced: list[str] | None = None
+    # Books whose pending targets had any source at the last start.
+    sourced_books: list[str] = field(default_factory=list)
+    # Paragraphs the provider refused in this run are not dispatched again until the user retries them.
+    refused: list[str] = field(default_factory=list)
+    retrying: list[str] = field(default_factory=list)
+    # Paragraphs whose wider context the provider refused; not proof the paragraph itself was blocked.
+    context_unavailable: list[str] = field(default_factory=list)
     changed_sources: list[str] = field(default_factory=list)
     units: list[WorkUnit] = field(default_factory=list)
     coverage: CoverageLedger = field(default_factory=CoverageLedger)
@@ -244,6 +259,13 @@ class JobState:
         if any(u.id == self.pending_turn.get("unit_id") and u.book_id == book_id for u in self.units):
             self.pending_turn.clear()
         self.coverage.clear_book(book_id)
+        # Records about paragraphs of the old edition do not carry over to the new one.
+        prefix = f"{book_id}/"
+        for name in ("refused", "retrying", "context_unavailable"):
+            setattr(self, name, [sid for sid in getattr(self, name) if not sid.startswith(prefix)])
+        if self.unsourced is not None:
+            self.unsourced = [sid for sid in self.unsourced if not sid.startswith(prefix)]
+        self.sourced_books = [book for book in self.sourced_books if book != book_id]
         if new_hash:
             self.pinned_hashes[book_id] = new_hash
         # Chapter boundaries and segment IDs belong to a specific edition.
@@ -315,6 +337,11 @@ class JobState:
             "pending_turn": self.pending_turn,
             "delegated_request": self.delegated_request,
             "pinned_hashes": dict(self.pinned_hashes),
+            "unsourced": self.unsourced,
+            "sourced_books": list(self.sourced_books),
+            "refused": list(self.refused),
+            "retrying": list(self.retrying),
+            "context_unavailable": list(self.context_unavailable),
             "changed_sources": list(self.changed_sources),
             "units": [unit.to_dict() for unit in self.units],
             "coverage": self.coverage.to_dict(),
@@ -340,6 +367,11 @@ class JobState:
             rounds=int(data.get("rounds") or 0),
             max_steps_per_round=int(data.get("max_steps_per_round") or MAX_STEPS_PER_TURN),
             pinned_hashes={str(k): str(v) for k, v in raw_hashes.items()},
+            unsourced=None if data.get("unsourced") is None else [str(item) for item in data["unsourced"]],
+            sourced_books=[str(item) for item in data.get("sourced_books") or []],
+            refused=[str(item) for item in data.get("refused") or []],
+            retrying=[str(item) for item in data.get("retrying") or []],
+            context_unavailable=[str(item) for item in data.get("context_unavailable") or []],
             changed_sources=[str(item) for item in data.get("changed_sources") or []],
             units=[WorkUnit.from_dict(item) for item in data.get("units") or [] if isinstance(item, Mapping)],
             coverage=CoverageLedger.from_dict(data.get("coverage") if isinstance(data.get("coverage"), Mapping) else None),
@@ -451,6 +483,7 @@ def build_job(
         budget_tokens=max(0, budget_tokens),
         ranges=[dict(item) for item in ranges],
         issues=list(issues),
+        unsourced=[],
     )
 
 
@@ -471,6 +504,12 @@ def _unit_segment_ids(unit: WorkUnit, workspace: Workspace) -> list[str]:
         return []
     lo, hi = sorted((start_pos, end_pos))
     return [workspace.segments[pos].segment_id for pos in range(lo, hi + 1)]
+
+
+def _job_scope(job: JobState, workspace: Workspace) -> set[str]:
+    books = {unit.book_id for unit in job.units if not unit.start_id}
+    ids = {sid for unit in job.units if unit.start_id for sid in _unit_segment_ids(unit, workspace)}
+    return ids | {segment.segment_id for segment in workspace.segments if segment.book in books}
 
 
 def _contiguous_ranges(segment_ids: Sequence[str], workspace: Workspace) -> list[dict[str, object]]:
@@ -515,29 +554,10 @@ def _format_ranges(ranges: Sequence[Mapping[str, object]]) -> str:
     return "、".join(parts)
 
 
-def _applicable_term_decisions(
-    term_decisions: Sequence[Mapping[str, object]], work: str
-) -> list[Mapping[str, object]]:
-    """Only injects global decisions or decisions bound to the current work."""
-
-    work_key = work.strip().casefold()
-    out: list[Mapping[str, object]] = []
-    for item in term_decisions:
-        scope = str(item.get("scope") or "work")
-        if scope == "global":
-            out.append(item)
-            continue
-        item_work = str(item.get("work") or "").strip().casefold()
-        if item_work and work_key and item_work == work_key:
-            out.append(item)
-    return out
-
-
 def _unit_prompt(
     job: JobState,
     unit: WorkUnit,
     workspace: Workspace,
-    term_decisions: Sequence[Mapping[str, object]],
     remaining_ranges: Sequence[Mapping[str, object]],
     *,
     relay_note: str = "",
@@ -560,13 +580,8 @@ def _unit_prompt(
         lines.append(pair_line)
     if info and info.core_relations:
         lines.append("本书用户确认的核心关系：" + "；".join(info.core_relations))
-    scoped_decisions = _applicable_term_decisions(term_decisions, unit.work)
-    if scoped_decisions:
-        terms = "；".join(
-            f"{d.get('src', '')}→{d.get('dst', '')}" + (f"({d.get('note')})" if d.get("note") else "")
-            for d in scoped_decisions[:30]
-        )
-        lines.append(f"已确认适用术语决议：{terms}")
+    if names := decision_lines(workspace.decisions, unit.work):
+        lines.append("用户确认的译名：" + "；".join(names[:30]))
     lines.extend([
         f"[整书任务检查点 · 第 {job.rounds + 1} 轮 | 单元 {unit.id}（已完成 {counts['done']}/{counts['total']}）]",
         f"待审剩余区间（共 {remaining_count} 段）：{remaining_text}",
@@ -593,10 +608,48 @@ def _uncovered_ids(job: JobState, unit: WorkUnit, unit_ids: Sequence[str]) -> li
     return [sid for sid in unit_ids if sid not in reviewed]
 
 
+def _evidence_lost(job: JobState, workspace: Workspace) -> bool:
+    """Pause once when paragraphs still to review lose their paired source, so a run never silently
+    becomes translation-only."""
+    pending, unsourced, sourced = 0, [], set()
+    for unit in job.units:
+        # Books without a pairing are checked too: the pairing itself may be what disappeared.
+        for sid in _uncovered_ids(job, unit, _unit_segment_ids(unit, workspace)):
+            pending += 1
+            if (segment := workspace.get(sid)) and segment.src:
+                sourced.add(unit.book_id)
+            else:
+                unsourced.append(sid)
+    known, had = job.unsourced, set(job.sourced_books)
+    if known is None:
+        # Saved before this was recorded; a book that still has source elsewhere had it here too.
+        had = {seg.book for seg in workspace.segments if seg.src}
+    job.unsourced, job.sourced_books = unsourced, sorted(sourced)
+    lost = [sid for sid in unsourced if sid.split("/", 1)[0] in had and sid not in set(known or ())]
+    before = "缺少原文" if known is None else "上次有原文、这次没有"
+    if not lost:
+        return False
+    job.status = "paused"
+    job.pause_reason = "source_lost"
+    job.recovery_hint = (f"待审的 {pending} 段中有 {len(lost)} 段{before}"
+                         f"（{_format_ranges(_contiguous_ranges(lost, workspace))}）。再次继续时，这些段落只按译文检查。")
+    job.updated_at = _now()
+    return True
+
+
 def _check_budget(job: JobState, get_tokens_used: Callable[[], int] | None) -> bool:
     if get_tokens_used is not None:
         job.tokens_used = get_tokens_used()
     return job.budget_tokens > 0 and job.tokens_used >= job.budget_tokens
+
+
+def changed_versions(job: JobState, workspace: Workspace) -> list[str]:
+    """Books the job and its references pinned whose text has since changed outside the job."""
+    target_ids = {unit.book_id for unit in job.units}
+    refs = {book.pair_with for book in workspace.target_books() if book.id in target_ids and book.pair_with}
+    return [book_id for book_id, pinned in job.pinned_hashes.items()
+            if (book_id in target_ids or book_id in refs) and (info := workspace.books.get(book_id))
+            and info.content_hash and pinned and info.content_hash != pinned]
 
 
 async def run_job(
@@ -604,33 +657,30 @@ async def run_job(
     context: TurnContext,
     *,
     persist_job: Callable[[JobState], None],
-    term_decisions: Sequence[Mapping[str, object]] = (),
     get_tokens_used: Callable[[], int] | None = None,
+    rechecks: Rechecks | None = None,
     pending_counts: Callable[[], tuple[int, int]] | None = None,
     backoff_base: float = DEFAULT_BACKOFF_SECONDS,
 ) -> JobState:
     """Executes pending work units with strict coverage verification, bounded auto-relay, retry, and checkpointing."""
 
     # Verify pinned target file versions before resuming/starting.
-    changed_books: list[str] = []
     target_ids = {unit.book_id for unit in job.units}
-    current_refs = {book.pair_with for book in context.workspace.target_books() if book.id in target_ids and book.pair_with}
-    for ref_id in current_refs:
-        ref = context.workspace.books.get(ref_id)
+    for book in context.workspace.target_books():
+        ref = context.workspace.books.get(book.pair_with) if book.id in target_ids and book.pair_with else None
         if ref and ref.content_hash:
-            job.pinned_hashes.setdefault(ref_id, ref.content_hash)
-    for book_id, pinned_hash in job.pinned_hashes.items():
-        if book_id not in target_ids and book_id not in current_refs:
-            continue
-        info = context.workspace.books.get(book_id)
-        if info and info.content_hash and pinned_hash and info.content_hash != pinned_hash:
-            changed_books.append(book_id)
+            job.pinned_hashes.setdefault(ref.id, ref.content_hash)
+    changed_books = changed_versions(job, context.workspace)
     if changed_books:
         job.status = "paused"
         job.pause_reason = "target_changed"
         job.changed_sources = changed_books
         job.recovery_hint = "目标文件内容已发生变化，请确认版本变更后重新核验受影响的章节与建议。"
         job.updated_at = _now()
+        persist_job(job)
+        return job
+
+    if _evidence_lost(job, context.workspace):
         persist_job(job)
         return job
 
@@ -653,6 +703,9 @@ async def run_job(
     persist_job(job)
     context.emit("plan", {"steps": job.plan_steps()})
 
+    refused_ids = set(job.refused)
+    # A name recheck follows the user's task: never when the job excludes name checks.
+    names_in_scope = not job.issues or "name" in job.issues
     concurrency = max(1, context.reviewer.concurrency) if context.reviewer else 1
     pool = ReviewPool(asyncio.Semaphore(concurrency))
     stalled: set[str] = set()
@@ -691,7 +744,19 @@ async def run_job(
         )
 
         unit_id_set = set(unit_ids)
-        pending_ids = set(_uncovered_ids(job, unit, unit_ids))
+        pending_ids = set(_uncovered_ids(job, unit, unit_ids)) - set(job.refused) - set(job.context_unavailable)
+
+        def on_refused(segment_id: str) -> None:
+            pending_ids.discard(segment_id)
+            if segment_id not in job.refused:
+                job.refused.append(segment_id)
+                persist_job(job)
+
+        def on_context_unavailable(segment_id: str) -> None:
+            pending_ids.discard(segment_id)
+            if segment_id not in job.context_unavailable:
+                job.context_unavailable.append(segment_id)
+                persist_job(job)
 
         def on_coverage(kind: str, ids: Sequence[str], check: str) -> None:
             if kind == "review":
@@ -709,11 +774,14 @@ async def run_job(
 
         proposal_targets: set[tuple[str, ...]] = set()
 
+        def on_decisions_changed(ids: Sequence[str], launched: tuple[Mapping[str, object], ...]) -> None:
+            if rechecks is not None and names_in_scope:
+                done = job.coverage.reviewed_for(unit.check, unit.book_id)
+                rechecks.follow(context.workspace, [sid for sid in ids if sid in done], launched)
+
         def save_proposals(proposals):
-            skipped = context.save(proposals)
-            for proposal in proposals:
-                if proposal in skipped:
-                    continue
+            saved = context.save(proposals)
+            for proposal in saved.pending:
                 if isinstance(proposal, ReviewSuggestion):
                     key = ("text", proposal.segment_id)
                 elif isinstance(proposal, OpProposal):
@@ -723,7 +791,7 @@ async def run_job(
                 if key not in proposal_targets:
                     unit.proposals += 1
                     proposal_targets.add(key)
-            return skipped
+            return saved
 
         def save_uncertainties(items):
             added = context.save_uncertainties(items) if context.save_uncertainties is not None else 0
@@ -750,15 +818,16 @@ async def run_job(
             check_name=unit.check,
             review_scope=unit_id_set,
             issues=tuple(job.issues),
-            known_renames=context.known_renames,
             pending_review_ids=pending_ids,
             review_group_limit=2 if unit is resume_small else context.review_group_limit,
-            review_brief="\n".join([job.goal, *[
-                f"术语参考：{item.get('src', '')} → {item.get('dst', '')} {item.get('note', '')}"
-                for item in _applicable_term_decisions(term_decisions, unit.work)
-            ]]),
+            review_brief=job.goal,
             budget_exhausted=lambda: _check_budget(job, get_tokens_used),
             emit_step_limit=False,
+            refused=refused_ids,
+            on_refused=on_refused,
+            on_context_unavailable=on_context_unavailable,
+            isolated=frozenset(job.retrying),
+            on_decisions_changed=on_decisions_changed,
         )
 
         previous_round: list[ChatMessage] = []
@@ -823,6 +892,22 @@ async def run_job(
                 unit_finished = True
                 break
 
+            refused, blind = set(job.refused), set(job.context_unavailable)
+            if all(sid in refused or sid in blind for sid in missing_before):
+                unit.status = "failed"
+                unit.uncovered_ranges = _contiguous_ranges(missing_before, context.workspace)
+                unit.error = "；".join(filter(None, [
+                    (n := sum(sid in refused for sid in missing_before))
+                    and f"服务商拒绝处理 {n} 段，重试失败区间时会逐段重发",
+                    (m := sum(sid in blind for sid in missing_before))
+                    and f"{m} 段需要更多上下文，但带上下文的请求被服务商拒绝，暂时无法判断",
+                ])) + f"（{_format_ranges(unit.uncovered_ranges)}）。"
+                job.updated_at = _now()
+                persist_job(job)
+                context.emit("plan", {"steps": job.plan_steps()})
+                unit_finished = True
+                break
+
             if _check_budget(job, get_tokens_used):
                 unit.status = "pending"
                 job.status = "paused"
@@ -850,7 +935,6 @@ async def run_job(
                         job,
                         unit,
                         context.workspace,
-                        term_decisions,
                         remaining_ranges,
                         relay_note=relay_note,
                     )
@@ -1016,8 +1100,93 @@ async def run_job(
         return all(other.book_id == unit.book_id and pos.get(other.end_id, len(pos)) < pos.get(unit.start_id, -1)
                    for other in active.values())
 
+    recheck_task: asyncio.Task | None = None
+    rechecked = 0
+    job_scope = _job_scope(job, context.workspace) if rechecks is not None else set()
+
+    def recheck_halted() -> bool:
+        return job.status != "running" or context.should_stop() or pool.halted or _check_budget(job, get_tokens_used)
+
+    def recheck_ready() -> bool:
+        return (rechecks is not None and context.reviewer is not None and names_in_scope
+                and not recheck_halted() and rechecks.waiting(job_scope) > 0)
+
+    def pause_for(exc: LlmRequestError) -> None:
+        pool.halted = True
+        job.status = "paused"
+        if quota_hint(exc):
+            job.pause_reason = "quota_exhausted"
+            job.recovery_hint = quota_hint(exc) + "已保留进度，可从未完成区间继续。"
+        else:
+            job.pause_reason = "auth_failed"
+            job.recovery_hint = f"模型凭证或权限失效（{str(exc)[:160]}），修复配置后可从未完成区间继续。"
+        job.updated_at = _now()
+        persist_job(job)
+
+    async def recheck() -> None:
+        nonlocal rechecked
+        context.refresh()
+        ids = rechecks.take(context.workspace, job_scope)
+        if not ids:
+            return
+        checked: list[str] = []
+
+        def emit(kind: str, data: Mapping[str, object]) -> None:
+            if kind == "doing":
+                return  # Progress shows the job's own coverage only.
+            if kind == "metric":
+                data = {key.replace("review_", "recheck_", 1): value for key, value in data.items()}
+            context.emit(kind, {**data, "recheck": True} if kind == "tool" else data)
+
+        def settle(request: RecheckRequest, sent: Sequence[str], judged: Sequence[str], usage: TokenUsage) -> None:
+            checked.extend(judged)
+            # Judge against the decisions as they are now; one changed during the request keeps the paragraph queued.
+            context.refresh()
+            rechecks.settle(context.workspace, request, sent, judged, usage)
+
+        hooks = RecheckHooks(request=lambda group: rechecks.request(context.workspace, group), settle=settle)
+        recheck_context = TurnContext(
+            client=context.client, model=context.model, workspace=context.workspace, emit=emit, save=context.save,
+            should_stop=context.should_stop, reviewer=context.reviewer, refresh=context.refresh,
+            steering=context.steering, steering_seen=context.steering_seen, instructions=context.instructions,
+            identity=context.identity, context_window=context.context_window,
+            save_uncertainties=context.save_uncertainties, review_scope=set(ids), recheck=hooks,
+            review_pool=pool, budget_exhausted=lambda: _check_budget(job, get_tokens_used), emit_step_limit=False,
+        )
+        for start in range(0, len(ids), MAX_BATCH_REVIEW):
+            chunk = ids[start:start + MAX_BATCH_REVIEW]
+            if recheck_halted():
+                break
+            rechecked += 1
+            steering, cancelled = context.steering(), False
+            try:
+                await run_recheck(recheck_context, chunk, f"{job.id}-recheck-{rechecked}")
+            except LlmRequestError as exc:
+                if quota_hint(exc) or auth_error(exc):
+                    pause_for(exc)
+                else:
+                    # A failed recheck never fails the job; the paragraphs get one more attempt later.
+                    context.emit("warning", {"message": f"专项回查未完成：{str(exc)[:200]}"})
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            except Exception as exc:
+                logging.getLogger(__name__).exception("name recheck failed")
+                context.emit("warning", {"message": f"专项回查未完成：{str(exc)[:200]}"})
+            finally:
+                # Judgments were saved per request. A pause, budget stop, cancel or new instruction is not a
+                # failed attempt.
+                if not (cancelled or recheck_halted() or context.steering() != steering):
+                    try:
+                        context.refresh()
+                        rechecks.give_up(context.workspace, [sid for sid in chunk if sid not in checked])
+                    except Exception:
+                        logging.getLogger(__name__).exception("saving recheck results failed")
+
     try:
         while job.status == "running":
+            if recheck_task is None and recheck_ready():
+                recheck_task = asyncio.create_task(recheck())
             unit = job.next_pending()
             if unit is not None and not context.should_stop() and not pool.halted:
                 if len(active) < MAX_PARALLEL_UNITS and can_share(unit):
@@ -1027,20 +1196,26 @@ async def run_job(
                 if not active:
                     await process(unit, False)
                     continue
-            if not active:
+            waiting = {*active, *([recheck_task] if recheck_task else [])}
+            if not waiting:
                 break
-            finished, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+            finished, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
             for task in finished:
-                del active[task]
+                if task is recheck_task:
+                    recheck_task = None
+                else:
+                    del active[task]
                 task.result()
         # A pause stops dispatch. Keep successful replies that are already in flight.
-        if active:
-            await asyncio.gather(*active)
+        if active or recheck_task:
+            await asyncio.gather(*active, *([recheck_task] if recheck_task else []))
+            recheck_task = None
     finally:
-        for task in active:
+        running = [*active, *([recheck_task] if recheck_task else [])]
+        for task in running:
             task.cancel()
-        if active:
-            await asyncio.gather(*active, return_exceptions=True)
+        if running:
+            await asyncio.gather(*running, return_exceptions=True)
 
     if context.should_stop() or job.status == "paused":
         for unit in job.units:
@@ -1057,6 +1232,7 @@ async def run_job(
 
     counts = job.counts()
     job.status = "partial" if counts["failed"] > 0 else "completed"
+    job.retrying = []
     job.updated_at = _now()
     persist_job(job)
     context.emit("plan", {"steps": job.plan_steps()})
