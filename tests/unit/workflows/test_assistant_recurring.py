@@ -59,6 +59,30 @@ def test_group_titles_across_model_labels_but_never_turn_them_into_canonical_nam
     assert all(r["alternative"] for r in view[-2:])
 
 
+def test_do_not_propagate_ordinary_semantic_rewrites_or_mixed_edits():
+    assert not correction(_entry(0, "轻轻", "用力", issue="mistranslation"))
+    assert not correction(_entry(0, original_dst="老师来了。", suggested_dst="先生走了。"))
+    assert not correction(_entry(0, original_dst="老师叫住老师。", suggested_dst="先生叫住先生。"))
+
+
+def test_two_independent_title_edits_in_one_paragraph_can_be_accepted_and_undone(tmp_path):
+    target = tmp_path / "译文.txt"
+    original = "老师来了，老师坐下了。\n"
+    target.write_text(original)
+    env = _env(tmp_path, QueuedTransport([]))
+    sid = env.call("create_workspace", {"paths": [str(target)]})["session_id"]
+    edits = [dict(segment_id="1/0:0", old=fragment, new=fragment.replace("老师", "先生"),
+                  issue="address", reason="对恩人的尊称") for fragment in ("老师来了", "老师坐下")]
+    env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": edits}})
+    pending = env.proposals(sid)
+    assert len(pending) == 2 and all(r["group"] == "老师 → 先生" for r in pending)
+    payload = {"session_id": sid, "ids": [r["id"] for r in pending]}
+    assert not env.call("resolve", {**payload, "action": "accept"})["skipped"]
+    assert target.read_text() == original.replace("老师", "先生")
+    assert not env.call("resolve", {**payload, "action": "undo"})["skipped"]
+    assert target.read_text() == original
+
+
 def _workspace(lines):
     return Workspace.build([
         (BookInfo("1", "目标", "txt", None, None),
@@ -83,6 +107,19 @@ def test_scoped_search_resume_rejections_conflicts_and_revisions():
     workspace.apply_revision("1", "", "new", {"0:4": "先生来了。"})
     index.refresh("1", rows, denied)
     assert not index.picks([4], ["name"])
+
+
+def test_teacher_role_stays_individual_even_when_the_model_calls_the_title_a_name():
+    rows = [_entry(0), _entry(1), _entry(2, src="선생님 수업"), _entry(
+        3, original_dst="请老师上课。", suggested_dst="请先生上课。",
+    )]
+    view = alternatives(rows)
+    assert all(r["group"] == "老师 → 先生" for r in view[:2])
+    assert all(r["context_sensitive"] and "group" not in r for r in view[2:])
+    index = RecurringEdits(_workspace(["老师来了。", "老师来了。", "老师请坐。", "请老师上课。"]),
+                           [("1/0:0", "1/0:3")], "")
+    index.refresh("1", rows[:2], [])
+    assert [p.segment_id for p in index.picks([2, 3], ["name"])] == ["1/0:2"]
 
 
 def test_mixed_titles_protect_glossary_and_core_terms():
@@ -130,7 +167,7 @@ def test_whole_job_decides_in_existing_batches_then_accept_and_undo(tmp_path, mo
                                       term_to="先生", reason="对恩人的尊称")) for i in [0, 1])
     transport = QueuedTransport([
         _tool_reply(("review_job", {"issues": ["name"]})), _text_reply(first),
-        _text_reply(json.dumps({"pick": [2], "reason": "仍在称呼恩人俊先生"})),
+        _text_reply(json.dumps({"pick": [1], "reason": "仍在称呼恩人俊先生"})),
     ])
     env = _env(tmp_path, transport)
     ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": 1})
@@ -139,7 +176,8 @@ def test_whole_job_decides_in_existing_batches_then_accept_and_undo(tmp_path, mo
     assert state["job"]["coverage"]["reviewed_total"] == 4
     assert len(transport.captured) == 3
     assert "Optional corrections" not in str(transport.captured[1])
-    assert "Optional corrections" in str(transport.captured[2])
+    options = transport.captured[2]["payload"]["messages"][-1]["content"].split("Optional corrections")[1]
+    assert "1/0:2" not in options and "1/0:3" in options
     pending = env.proposals(sid)
     assert {row["segment_id"] for row in pending} == {"1/0:0", "1/0:1", "1/0:3"}
     assert all(row["group"] == "老师 → 先生" for row in pending)

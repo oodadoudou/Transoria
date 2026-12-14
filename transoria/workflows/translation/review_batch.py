@@ -255,7 +255,7 @@ async def review_positions(
             user_prompt += (
                 "\n\n[Optional corrections: number,id,old,new,issue] "
                 "Verify speaker, referent and role locally. Preserve aliases and literal titles. Skip doubts. "
-                'For identical verified fixes only: {"pick":[1,2],"reason":"shared evidence"}. Other edits as usual.\n'
+                'Return {"pick":[1],"reason":"local evidence"} with only verified numbers sharing evidence. Other edits as usual.\n'
                 + json.dumps(options, ensure_ascii=False, separators=(",", ":"))
             )
     if review_brief:

@@ -11,12 +11,14 @@ _TITLES = {"老师", "先生", "小姐", "女士", "夫人", "教授", "医生",
 
 
 def title_change(before: str, after: str) -> tuple[str, str] | None:
-    for old in _TITLES:
-        if before.count(old) != 1:
-            continue
-        start = before.index(old)
-        new = after[start:start + len(old) + len(after) - len(before)]
-        if new in _TITLES and old != new and before.replace(old, new) == after:
+    # All titles here have two characters. Match *one* changed occurrence,
+    # including pairs sharing a character (师傅 → 师父).
+    if len(before) != len(after) or before == after:
+        return None
+    diff = next(i for i, (left, right) in enumerate(zip(before, after)) if left != right)
+    for start in range(max(0, diff - 1), diff + 1):
+        old, new = before[start:start + 2], after[start:start + 2]
+        if old in _TITLES and new in _TITLES and before[start + 2:] == after[start + 2:]:
             return old, new
     return None
 

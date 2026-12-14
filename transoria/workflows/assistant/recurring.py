@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -12,6 +13,14 @@ from transoria.workflows.translation.review_batch import ReviewPick
 
 _PRONOUNS = {"他", "她", "它", "祂", "他们", "她们", "它们", "祂们"}
 _ISSUES = {"name", "gender", "pronoun", "address", "mistranslation"}
+
+
+_TEACHING = re.compile(r"家教|教师|教授|教室|学生|师生|授课|讲课|上课|下课|备课|教书|教学|班主任|教员|课时|가정\s*교사|교사|수업|학생|제자|교실|교직")
+
+
+def _role_ambiguous(change: Correction, src: str, dst: str) -> bool:
+    # A title may also identify an actual occupation. Never use the shortcut for those passages.
+    return "老师" in (change.old, change.new) and bool(_TEACHING.search(src) or _TEACHING.search(dst))
 
 
 def changed_span(before: str, after: str) -> tuple[int, int, str]:
@@ -65,7 +74,7 @@ def correction(row: Mapping[str, object]) -> Correction | None:
         return None
     if old in _PRONOUNS and new in _PRONOUNS:
         return Correction(old, new)
-    if issue in {"gender", "pronoun"} or not all(2 <= len(v) <= 16 and v.isalpha() for v in (old, new)):
+    if issue not in {"name", "address"} or not all(2 <= len(v) <= 16 and v.isalpha() for v in (old, new)):
         return None
     return Correction(old, new, term)
 
@@ -81,13 +90,16 @@ def _category(change: Correction, issue: str) -> str:
 def group_pending(items: Sequence[dict]) -> list[dict]:
     """Only group independent model decisions. Keep each id, reason and undo record."""
     groups = defaultdict(list)
+    labels = {}
     for row in items:
         if row.get("status") == "pending" and (change := correction(row)):
+            if _role_ambiguous(change, row.get("src") or "", row["original_dst"]):
+                labels[row["id"]] = dict(context_sensitive=True)
+                continue
             category = _category(change, row["issue"])
             groups[row["source"], category, change].append(row)
-    labels = {}
     for (_, category, change), rows in groups.items():
-        if len({r["segment_id"] for r in rows}) < 2:
+        if len({(r["segment_id"], r["suggested_dst"]) for r in rows}) < 2:
             continue
         label = f"{change.old} → {change.new}"
         for row in rows:
@@ -140,6 +152,8 @@ class RecurringEdits:
             seg = self.workspace.get(sid)
             if not seg or (row["status"] == "pending" and seg.dst != row["original_dst"]):
                 continue
+            if _role_ambiguous(change, seg.src, row["original_dst"]):
+                continue
             if row["status"] == "accepted" and change.new not in seg.dst:
                 continue
             examples[change, _category(change, row["issue"])][sid] = row["issue"]
@@ -169,6 +183,8 @@ class RecurringEdits:
                 issue = next((v for v in choices if not issues or v in issues), None)
                 if (not issue or pos not in self.hits[seg.book, change.old]
                         or seg.segment_id in excluded or seg.dst.count(change.old) != 1):
+                    continue
+                if _role_ambiguous(change, seg.src, seg.dst):
                     continue
                 if change.term and (change.term not in (seg.src or seg.dst)
                                     or any(t == change.term and v != change.new for t, v in info.core_names)):
