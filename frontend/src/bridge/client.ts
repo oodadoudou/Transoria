@@ -586,7 +586,18 @@ export interface AssistantJobCoverage {
   target_totals: Record<string, number>;
 }
 
+export interface RefusedPassage {
+  segment_id: string;
+  book: string;
+  src: string;
+  dst: string;
+  reliable: boolean;
+  status: "skipped" | "edited" | "open";
+}
+
 export interface AssistantJobSnapshot {
+  retryable?: boolean;
+  refusals?: { open: number; skipped: number; edited: number };
   id: string;
   goal: string;
   focus: string;
@@ -677,6 +688,7 @@ export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "plan"; job_id?: string; steps: PlanStep[] }
   | { kind: "proposals"; count: number }
   | { kind: "uncertainties"; count: number }
+  | { kind: "job_notice"; job_id: string; open: number }
   | { kind: "job_checkpoint"; reason: string; message: string; done: number; total: number; reviewed?: number; segments?: number }
   | { kind: "job_confirm"; job_id: string; ambiguous_works: AmbiguousWork[] }
   | {
@@ -999,9 +1011,16 @@ export const assistantBridge = {
   }> {
     return call("assistant.resolve_uncertainty", { session_id: sessionId, id, action, ...(extra ?? {}) });
   },
+  refusals(
+    sessionId: string, jobId: string,
+    action: "refusals" | "skip_refused" | "restore_refused" | "edit_refused" = "refusals",
+    extra?: { segment_id: string; expected_dst: string; dst?: string },
+  ): Promise<{ job: AssistantJobSnapshot; passages: RefusedPassage[]; warnings: string[] }> {
+    return call("assistant.job_action", { session_id: sessionId, job_id: jobId, action, ...extra });
+  },
   jobAction(
     sessionId: string,
-    action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets" | "confirm_version_change",
+    action: "resume" | "pause" | "cancel" | "retry_failed" | "retry_refused" | "confirm_targets" | "confirm_version_change",
     extra?: { target_ids?: string[]; budget_tokens?: number; job_id?: string },
   ): Promise<{ job: AssistantJobSnapshot | null; sources?: AssistantSource[] }> {
     return call("assistant.job_action", { session_id: sessionId, action, ...(extra ?? {}) });

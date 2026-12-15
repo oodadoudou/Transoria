@@ -1490,6 +1490,8 @@
 }
 
 .jobStripActions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
   display: inline-flex;
   align-items: center;
   gap: 6px;

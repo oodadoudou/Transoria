@@ -24,7 +24,7 @@ export function ProgressPlan(props: Props) {
       const title = unit.chapter_title || format(m.jobSection, { n: index + 1 });
       const missing = unit.uncovered_ranges?.reduce((sum, range) => sum + range.count, 0) ?? 0;
       const progress = missing && unit.segment_count >= missing && (unit.status === "failed" || unit.status === "pending")
-        ? format(m.coverageReviewed, { n: `${unit.segment_count - missing}/${unit.segment_count}` }) : "";
+        ? format(m.jobProcessed, { n: `${unit.segment_count - missing}/${unit.segment_count}` }) : "";
       steps.push({
         text: [multiBook && (unit.work || unit.target_label), title, part, progress].filter(Boolean).join(" · "),
         error: unit.status === "failed" ? reviewFailureReason(unit.error, m) || status.failed : undefined,

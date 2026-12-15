@@ -21,7 +21,7 @@ import { discussionTopic } from "./discussionTopic";
 import { Chat } from "./Chat";
 import { ProgressPlan } from "./ProgressPlan";
 import { Composer } from "./Composer";
-import { BackupDialog, ChangesDialog, ContextDialog, compactNumber } from "./Dialogs";
+import { BackupDialog, ChangesDialog, RefusalsDialog, ContextDialog, compactNumber } from "./Dialogs";
 import { localId } from "./ProposalCard";
 import { Proposals } from "./Proposals";
 import { Sessions } from "./Sessions";
@@ -31,7 +31,7 @@ import { errorText, useAssistantSession } from "./useAssistantSession";
 import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
 import styles from "./AssistantPage.module.css";
 
-type Dialog = "proposals" | "changes" | "context" | "instructions" | "identity" | null;
+type Dialog = "refusals" | "proposals" | "changes" | "context" | "instructions" | "identity" | null;
 type Pending =
   | { sessionId: string; action: "questions"; rows: AssistantUncertainty[] }
   | { sessionId: string; action: "accept"; ids: string[]; dst?: string; expectedDst?: string }
@@ -264,13 +264,13 @@ export function AssistantPage() {
 
   const undoChanges = (changeIds: string[]) => {
     const id = session.sessionId;
-    if (id) void act(() => assistantBridge.undo(id, { change_ids: changeIds })).then(loadUncertainties);
+    if (id) void act(() => assistantBridge.undo(id, { change_ids: changeIds })).then(session.catchUp);
   };
 
   const rewind = (seq: number) => {
     const id = session.sessionId;
     if (!id || !window.confirm(m.confirmRewind)) return;
-    void act(() => assistantBridge.undo(id, { after_seq: seq })).then(loadUncertainties);
+    void act(() => assistantBridge.undo(id, { after_seq: seq })).then(session.catchUp);
   };
 
   const locateFor = (item: TextProposal) => {
@@ -411,6 +411,7 @@ export function AssistantPage() {
   const message = session.error ?? notice;
   const success = !session.error && feedback?.success;
   const job = session.job;
+  const refusals = job?.refusals;
   const ownsJob = !!job && session.activity?.kind === "job" && session.activity.job_id === job.id;
   const chatStart = session.activity?.kind === "chat" ? session.activity.from_seq : undefined;
   let jobStatusLabel = job
@@ -536,10 +537,17 @@ export function AssistantPage() {
                   !!job.coverage.scanned_books.length && format(m.coverageScanned, { n: job.coverage.scanned_books.length }),
                   !!job.coverage.read_total && format(m.coverageRead, { n: job.coverage.read_total }),
                   format(m.coverageReviewed, { n: [job.coverage.reviewed_total, job.units.reduce((n, unit) => n + unit.segment_count, 0)].join("/") }),
+                  !!refusals?.edited && format(m.refusedEdited, { n: refusals.edited }),
+                  !!refusals?.skipped && format(m.refusedSkipped, { n: refusals.skipped }),
                 ].filter(Boolean).join(" · ")}
               </span>
             </div>
             <span className={styles.jobStripActions}>
+              {refusals && (refusals.open + refusals.edited + refusals.skipped > 0) && (
+                <button type="button" className={styles.jobBtn} onClick={() => setDialog("refusals")}>
+                  {refusals.open ? format(m.refusedOpen, { n: refusals.open }) : m.refusedHandled}
+                </button>
+              )}
               {ownsJob && job.status === "running" && !session.stopping ? (
                 <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("pause")}>
                   {m.jobPause}
@@ -569,7 +577,7 @@ export function AssistantPage() {
                   {m.jobResume}
                 </button>
               ) : null}
-              {!session.running && job.counts.failed > 0 && (job.status === "partial" || (job.status === "paused" && !job.counts.pending && job.pause_reason === "user_paused")) ? (
+              {!session.running && job.retryable !== false && job.counts.failed > 0 && (job.status === "partial" || (job.status === "paused" && !job.counts.pending && job.pause_reason === "user_paused")) ? (
                 <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("retry_failed")}>
                   {m.jobRetryFailed}
                 </button>
@@ -604,6 +612,7 @@ export function AssistantPage() {
             currentJob={job}
             onResolve={resolve}
             onConfirmTargets={(targetIds) => void session.runJobAction("confirm_targets", { target_ids: targetIds })}
+            onOpenRefusals={() => setDialog("refusals")}
             onRetryFailed={() => void session.runJobAction("retry_failed")}
             onAnswer={(text) => void send(text)}
             noteAdded={hasNote}
@@ -662,6 +671,17 @@ export function AssistantPage() {
           }}
         />
       ) : null}
+      {dialog === "refusals" && job && session.sessionId && (
+        <RefusalsDialog key={job.id} sessionId={session.sessionId} jobId={job.id}
+          running={session.running || job.status === "running"} backup={session.backup} onBackup={session.setBackup}
+          onClose={() => setDialog(null)} onRetry={() => {
+            setDialog(null);
+            void session.runJobAction("retry_refused");
+          }} onChanged={() => {
+            setVersion(v => v + 1);
+            void loadProposals(); void loadUncertainties(); void session.catchUp();
+          }} />
+      )}
       {dialog === "changes" && session.sessionId ? (
         <ChangesDialog sessionId={session.sessionId} version={version} busy={busy} onUndo={undoChanges} onClose={() => setDialog(null)} />
       ) : null}

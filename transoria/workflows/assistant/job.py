@@ -218,6 +218,8 @@ class JobState:
     sourced_books: list[str] = field(default_factory=list)
     # Paragraphs the provider refused in this run are not dispatched again until the user retries them.
     refused: list[str] = field(default_factory=list)
+    # Keep these IDs refused even after local resolution: they must stay out of context and review receipts.
+    refusal_resolutions: dict[str, str] = field(default_factory=dict)
     retrying: list[str] = field(default_factory=list)
     # Paragraphs whose wider context the provider refused; not proof the paragraph itself was blocked.
     context_unavailable: list[str] = field(default_factory=list)
@@ -245,6 +247,63 @@ class JobState:
         pending = sum(1 for unit in self.units if unit.status == "pending")
         return {"done": done, "failed": failed, "running": running, "pending": pending, "total": len(self.units)}
 
+    def open_refusals(self) -> list[str]:
+        return [sid for sid in self.refused if sid not in self.refusal_resolutions]
+
+    def retryable(self) -> bool:
+        failed = [u for u in self.units if u.status == "failed"]
+        if not failed or not self.refused:
+            return bool(failed)
+        if any(not u.start_id or not u.uncovered_ranges for u in failed):
+            return True
+        gaps = sum(int(r.get("count") or 0) for u in failed for r in u.uncovered_ranges)
+        return not gaps or gaps > len(self.open_refusals())
+
+    def prepare_retry(self, workspace: Workspace, *, refused_only: bool = False) -> None:
+        if refused_only:
+            self.retrying = self.open_refusals()
+            self.context_unavailable = [sid for sid in self.context_unavailable if sid not in self.retrying]
+        else:
+            for bid in {unit.book_id for unit in self.units if unit.status == "failed" and not unit.start_id}:
+                if bid in workspace.books:
+                    self.invalidate_book(bid, workspace.books[bid].content_hash, workspace)
+            self.context_unavailable.clear()
+        excluded = set(self.refused)
+        for unit in self.units:
+            if unit.status != "failed" or not unit.start_id:
+                continue
+            ids = _unit_segment_ids(unit, workspace)
+            if not refused_only and ids and excluded and set(_uncovered_ids(self, unit, ids)) <= excluded:
+                continue
+            unit.status = "pending"
+            unit.attempts = unit.relays = 0
+            unit.error = ""
+
+    def update_refusal(self, workspace: Workspace, sid: str, resolution: str) -> None:
+        if resolution:
+            self.refusal_resolutions[sid] = resolution
+        else:
+            self.refusal_resolutions.pop(sid, None)
+        pos = workspace.position.get(sid)
+        for unit in self.units:
+            start = workspace.position.get(unit.start_id)
+            end = workspace.position.get(unit.end_id)
+            if pos is None or start is None or end is None or not start <= pos <= end:
+                continue
+            missing = _uncovered_ids(self, unit, _unit_segment_ids(unit, workspace))
+            unit.uncovered_ranges = _contiguous_ranges(missing, workspace)
+            if not missing:
+                unit.status, unit.error = "done", ""
+                if self.pending_turn.get("unit_id") == unit.id:
+                    self.pending_turn.clear()
+            elif all(key in self.refused for key in missing):
+                unit.status, unit.error = "failed", f"服务商拒绝处理 {len(missing)} 段。"
+        counts = self.counts()
+        if not counts["running"] and not counts["pending"] and self.status in {"partial", "completed", "paused"}:
+            self.status = "partial" if counts["failed"] else "completed"
+            self.pause_reason = self.recovery_hint = ""
+        self.updated_at = _now()
+
     def plan_steps(self) -> list[dict[str, str]]:
         steps: list[dict[str, str]] = []
         for unit in self.units[:30]:
@@ -263,6 +322,8 @@ class JobState:
         prefix = f"{book_id}/"
         for name in ("refused", "retrying", "context_unavailable"):
             setattr(self, name, [sid for sid in getattr(self, name) if not sid.startswith(prefix)])
+        self.refusal_resolutions = {sid: value for sid, value in self.refusal_resolutions.items()
+                                    if not sid.startswith(prefix)}
         if self.unsourced is not None:
             self.unsourced = [sid for sid in self.unsourced if not sid.startswith(prefix)]
         self.sourced_books = [book for book in self.sourced_books if book != book_id]
@@ -313,6 +374,12 @@ class JobState:
             "recovery_hint": self.recovery_hint,
             "rounds": self.rounds,
             "counts": counts,
+            "retryable": self.retryable(),
+            "refusals": {
+                "open": len(self.open_refusals()),
+                "skipped": sum(value == "skipped" for value in self.refusal_resolutions.values()),
+                "edited": sum(value != "skipped" for value in self.refusal_resolutions.values()),
+            },
             "changed_sources": list(self.changed_sources),
             "current_unit": active.to_dict() if active else None,
             "units": [unit.to_dict() for unit in self.units],
@@ -340,6 +407,7 @@ class JobState:
             "unsourced": self.unsourced,
             "sourced_books": list(self.sourced_books),
             "refused": list(self.refused),
+            "refusal_resolutions": dict(self.refusal_resolutions),
             "retrying": list(self.retrying),
             "context_unavailable": list(self.context_unavailable),
             "changed_sources": list(self.changed_sources),
@@ -356,6 +424,7 @@ class JobState:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> "JobState":
+        refused = dict.fromkeys(str(sid) for sid in data.get("refused") or [])
         raw_hashes = data.get("pinned_hashes") if isinstance(data.get("pinned_hashes"), Mapping) else {}
         return cls(
             id=str(data.get("id", "")),
@@ -369,7 +438,9 @@ class JobState:
             pinned_hashes={str(k): str(v) for k, v in raw_hashes.items()},
             unsourced=None if data.get("unsourced") is None else [str(item) for item in data["unsourced"]],
             sourced_books=[str(item) for item in data.get("sourced_books") or []],
-            refused=[str(item) for item in data.get("refused") or []],
+            refused=list(refused),
+            refusal_resolutions={sid: value for sid, value in (data.get("refusal_resolutions") or {}).items()
+                                 if sid in refused and isinstance(value, str) and value},
             retrying=[str(item) for item in data.get("retrying") or []],
             context_unavailable=[str(item) for item in data.get("context_unavailable") or []],
             changed_sources=[str(item) for item in data.get("changed_sources") or []],
@@ -605,7 +676,7 @@ def _unit_prompt(
 
 def _uncovered_ids(job: JobState, unit: WorkUnit, unit_ids: Sequence[str]) -> list[str]:
     reviewed = job.coverage.reviewed_for(unit.check, unit.book_id)
-    return [sid for sid in unit_ids if sid not in reviewed]
+    return [sid for sid in unit_ids if sid not in reviewed and sid not in job.refusal_resolutions]
 
 
 def _evidence_lost(job: JobState, workspace: Workspace) -> bool:
@@ -664,6 +735,9 @@ async def run_job(
 ) -> JobState:
     """Executes pending work units with strict coverage verification, bounded auto-relay, retry, and checkpointing."""
 
+    # Retry permission is for this invocation only. Keep the refusal until a valid receipt arrives.
+    isolated = frozenset(job.retrying)
+    job.retrying.clear()
     # Verify pinned target file versions before resuming/starting.
     target_ids = {unit.book_id for unit in job.units}
     for book in context.workspace.target_books():
@@ -744,10 +818,11 @@ async def run_job(
         )
 
         unit_id_set = set(unit_ids)
-        pending_ids = set(_uncovered_ids(job, unit, unit_ids)) - set(job.refused) - set(job.context_unavailable)
+        pending_ids = set(_uncovered_ids(job, unit, unit_ids)) - (set(job.refused) - isolated) - set(job.context_unavailable)
 
         def on_refused(segment_id: str) -> None:
             pending_ids.discard(segment_id)
+            job_scope.discard(segment_id)
             if segment_id not in job.refused:
                 job.refused.append(segment_id)
                 persist_job(job)
@@ -764,6 +839,9 @@ async def run_job(
                 if not ids:
                     return
                 pending_ids.difference_update(ids)
+                if isolated:
+                    verified = isolated.intersection(ids)
+                    job.refused = [sid for sid in job.refused if sid not in verified]
                 job.pending_turn.clear()
             job.coverage.record(kind, ids, check)
             if kind == "review":
@@ -826,7 +904,7 @@ async def run_job(
             refused=refused_ids,
             on_refused=on_refused,
             on_context_unavailable=on_context_unavailable,
-            isolated=frozenset(job.retrying),
+            isolated=isolated,
             on_decisions_changed=on_decisions_changed,
         )
 
@@ -893,12 +971,12 @@ async def run_job(
                 break
 
             refused, blind = set(job.refused), set(job.context_unavailable)
-            if all(sid in refused or sid in blind for sid in missing_before):
+            if not pending_ids:
                 unit.status = "failed"
                 unit.uncovered_ranges = _contiguous_ranges(missing_before, context.workspace)
                 unit.error = "；".join(filter(None, [
                     (n := sum(sid in refused for sid in missing_before))
-                    and f"服务商拒绝处理 {n} 段，重试失败区间时会逐段重发",
+                    and f"服务商拒绝处理 {n} 段，请手动核对或跳过",
                     (m := sum(sid in blind for sid in missing_before))
                     and f"{m} 段需要更多上下文，但带上下文的请求被服务商拒绝，暂时无法判断",
                 ])) + f"（{_format_ranges(unit.uncovered_ranges)}）。"
@@ -917,7 +995,8 @@ async def run_job(
                 persist_job(job)
                 return
 
-            remaining_ranges = _contiguous_ranges(missing_before, context.workspace)
+            targets = [sid for sid in missing_before if sid in pending_ids]
+            remaining_ranges = _contiguous_ranges(targets, context.workspace)
             reviewed_before = len(unit_ids) - len(missing_before)
             fragment_before = sum(fragments.values())
             read_before = len(job.coverage.read_for(unit.book_id) & unit_id_set)
@@ -928,7 +1007,7 @@ async def run_job(
             try:
                 if parallel or ((job.delegated_request or job.issues) and context.reviewer
                                 and not resume_history and not context.steering()):
-                    result = await run_batch_unit(unit_context, missing_before[0], missing_before[-1],
+                    result = await run_batch_unit(unit_context, targets[0], targets[-1],
                                                   f"{job.id}-{unit.id}-{job.rounds}-{unit.attempts}")
                 else:
                     prompt = _unit_prompt(
@@ -1102,7 +1181,7 @@ async def run_job(
 
     recheck_task: asyncio.Task | None = None
     rechecked = 0
-    job_scope = _job_scope(job, context.workspace) if rechecks is not None else set()
+    job_scope = _job_scope(job, context.workspace) - refused_ids if rechecks is not None else set()
 
     def recheck_halted() -> bool:
         return job.status != "running" or context.should_stop() or pool.halted or _check_budget(job, get_tokens_used)
@@ -1154,7 +1233,7 @@ async def run_job(
             steering=context.steering, steering_seen=context.steering_seen, instructions=context.instructions,
             identity=context.identity, context_window=context.context_window,
             save_uncertainties=context.save_uncertainties, review_scope=set(ids), recheck=hooks,
-            review_pool=pool, budget_exhausted=lambda: _check_budget(job, get_tokens_used), emit_step_limit=False,
+            review_pool=pool, refused=refused_ids, budget_exhausted=lambda: _check_budget(job, get_tokens_used), emit_step_limit=False,
         )
         for start in range(0, len(ids), MAX_BATCH_REVIEW):
             chunk = ids[start:start + MAX_BATCH_REVIEW]
@@ -1242,7 +1321,6 @@ async def run_job(
 
     counts = job.counts()
     job.status = "partial" if counts["failed"] > 0 else "completed"
-    job.retrying = []
     job.updated_at = _now()
     persist_job(job)
     context.emit("plan", {"steps": job.plan_steps()})

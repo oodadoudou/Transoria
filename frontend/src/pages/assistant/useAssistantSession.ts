@@ -271,7 +271,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
 
   const runJobAction = useCallback(
     async (
-      action: "resume" | "pause" | "cancel" | "retry_failed" | "confirm_targets" | "confirm_version_change",
+      action: "resume" | "pause" | "cancel" | "retry_failed" | "retry_refused" | "confirm_targets" | "confirm_version_change",
       extra?: { target_ids?: string[]; budget_tokens?: number },
     ) => {
       if (!sessionId) return;
@@ -281,7 +281,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
       if (result.job !== undefined) setJob(result.job);
       if (
         action === "resume" ||
-        action === "retry_failed" ||
+        action === "retry_failed" || action === "retry_refused" ||
         action === "confirm_targets" ||
         action === "confirm_version_change"
       ) {

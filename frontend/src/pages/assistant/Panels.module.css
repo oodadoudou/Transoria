@@ -878,3 +878,35 @@
 @media (max-width: 600px) {
   .coreGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+.refusedRow {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.refusedRow + .refusedRow {
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.refusedRow > div > span, .refusedRow footer > span {
+  margin-right: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.refusedRow footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+
+.refusedRow footer strong { margin-right: auto; }
+.refusedRow footer:empty { display: none; }

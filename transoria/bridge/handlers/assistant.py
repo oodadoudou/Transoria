@@ -34,6 +34,7 @@ from transoria.bridge.handlers.assistant_apply import (
     undone_texts,
 )
 from transoria.bridge.handlers.assistant_discussion import build_discussion_handler
+from transoria.bridge.handlers.assistant_refusals import handle_refusal, reopen_refusals
 from transoria.bridge.handlers.assistant_store import RECHECKS_FILE, Session, SessionStore, now, visible_uncertainties
 from transoria.llm.client import LlmRequestError
 from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
@@ -1195,15 +1196,25 @@ def build_assistant_handlers(
         if explicit_mode != "chat":
             with session.store_lock:
                 saved = store.read_job(session)
-            if saved and saved.status == "paused":
+            if saved and (saved.status == "paused" or (saved.refused and saved.status in {"partial", "completed"})):
                 request = text.strip().rstrip("。.!！").casefold()
                 with session.lock:
                     last_outcome = next((e["kind"] for e in reversed(session.events[:turn_start])
-                                         if e["kind"] in {"job_checkpoint", "user", "turn_report", "assistant"}), "")
+                                         if e["kind"] in {"job_checkpoint", "job_summary", "job_notice", "user", "turn_report", "assistant"}), "")
                 repeated = text.strip() in {saved.goal.strip(), saved.delegated_request.strip()}
-                if (repeated or request in {"继续全书校对", "继续整书任务", "断点续查",
+                if ((repeated and saved.status != "completed") or request in {"继续全书校对", "继续整书任务", "断点续查",
                         "从断点继续", "resume whole-book review"} or
-                        (last_outcome == "job_checkpoint" and request in {"继续", "续查", "resume", "continue"})):
+                        (last_outcome in {"job_checkpoint", "job_summary", "job_notice"}
+                         and request in {"继续", "续查", "resume", "continue"})):
+                    if saved.status != "paused":
+                        if not saved.retryable():
+                            with session.lock:
+                                session.bind_job(saved.id)
+                            emit(session, "job_notice", {"job_id": saved.id, "open": len(saved.open_refusals())})
+                            return
+                        with session.store_lock:
+                            workspace, _ = load_workspace(service, sources, tasks)
+                            saved.prepare_retry(workspace)
                     with session.lock:
                         session.bind_job(saved.id)
                     _run_job_worker(session, saved, backoff_base=backoff_base)
@@ -1969,9 +1980,11 @@ def build_assistant_handlers(
 
     def dispatch_job_action(session: Session, payload: Mapping[str, object]) -> dict[str, object]:
         action = str(payload.get("action") or "")
-        if action not in {"resume", "pause", "cancel", "retry_failed", "confirm_targets", "confirm_version_change"}:
+        if action in {"refusals", "edit_refused", "skip_refused", "restore_refused"}:
+            return handle_refusal(service, store, session, tasks, payload)
+        if action not in {"resume", "pause", "cancel", "retry_failed", "retry_refused", "confirm_targets", "confirm_version_change"}:
             raise BridgeError.invalid_argument(
-                "action must be resume, pause, cancel, retry_failed, confirm_targets or confirm_version_change.",
+                "Unknown job action.",
                 field="action",
             )
         raw_backoff = payload.get("backoff_base")
@@ -2080,21 +2093,20 @@ def build_assistant_handlers(
                     raise BridgeError.invalid_argument("budget must exceed consumed tokens, or be zero", field="budget_tokens")
                 job.budget_tokens = limit
                 store.write_job(session, job)
-            if action == "retry_failed":
+            if action in {"retry_failed", "retry_refused"}:
+                if job.status == "running":
+                    raise BridgeError.invalid_argument("任务正在运行。")
+                if action == "retry_failed" and not job.retryable():
+                    return {"job": job.snapshot()}
+                if action == "retry_refused" and (
+                    payload.get("job_id") != job.id or not job.open_refusals() or job.status != "partial" or job.retryable()
+                ):
+                    raise BridgeError.invalid_argument("请先完成其余区间，再单独重试被拒段落。")
                 with session.lock:
                     sources = [dict(src) for src in session.sources]
                 workspace, _ = load_workspace(service, sources, tasks)
-                for bid in {unit.book_id for unit in job.units if unit.status == "failed" and not unit.start_id}:
-                    if bid in workspace.books:
-                        job.invalidate_book(bid, workspace.books[bid].content_hash, workspace)
-                job.retrying, job.refused, job.context_unavailable = [*job.retrying, *job.refused], [], []
-                for unit in job.units:
-                    if unit.status == "failed" and unit.start_id:
-                        unit.status = "pending"
-                        unit.attempts = 0
-                        unit.relays = 0
-                        unit.error = ""
-                store.write_job(session, job)
+                # Do not persist one-off permission to retry if the worker never starts.
+                job.prepare_retry(workspace, refused_only=action == "retry_refused")
         assistant_model()
         start(session, lambda: _run_job_worker(session, job, backoff_base=backoff_base), job_id=job.id)
         return {"job": job.snapshot()}
@@ -2288,6 +2300,11 @@ def build_assistant_handlers(
                 targets = [change for change in ledger if int(change.get("seq") or 0) >= after_seq]
             else:
                 raise BridgeError.invalid_argument("give change_ids or after_seq.", field="change_ids")
+            manual = any(str(row.get("proposal", "")).startswith("refused-")
+                         for change in targets for row in change.get("items", ()) if not row.get("undone"))
+            job = store.read_job(session) if manual else None
+            if job and (session.running or job.status == "running"):
+                raise BridgeError.invalid_argument("请先暂停校对，再撤销手动修改。")
             reverted_all: list[str] = []
             restored_doubts: dict[str, str] = {}
             texts = {}
@@ -2302,6 +2319,8 @@ def build_assistant_handlers(
                     if pid.startswith("unc-") and pid in reverted:
                         restored_doubts[pid[4:]] = str(entry["before"])
                 result.skipped.extend(conflicts)
+            if job:
+                reopen_refusals(service, store, session, tasks, job, reverted_all)
             reopen_questions(session, reverted_all)
             if restored_doubts:
                 doubts, decisions = store.read_uncertainties(session)

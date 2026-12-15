@@ -768,8 +768,12 @@ def test_failed_batch_keeps_sibling_coverage_and_retries_only_missing_segments(t
     assert len(transport.captured) == 4
     if failure == "invalid":
         assert "上一条审校回复格式无效" in str(transport.captured[-1]["payload"]["messages"])
+    if failure == "filtered":
+        env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+        assert env.wait(sid)["job"]["status"] == "partial" and len(transport.captured) == 4
     transport.responses.extend([call, _text_reply("OK"), _text_reply("结束")])
-    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    action = "retry_refused" if failure == "filtered" else "retry_failed"
+    env.call("job_action", {"session_id": sid, "job_id": state["job"]["id"], "action": action})
     final = env.wait(sid)["job"]
     assert final["status"] == "completed" and final["coverage"]["reviewed_total"] == 2
     assert not transport.responses
@@ -1314,6 +1318,9 @@ def test_refused_paragraph_never_rides_along_as_context(tmp_path):
     transport.steps = 0
     env.call("job_action", {"session_id": sid, "action": "retry_failed"})
     env.wait(sid)
+    assert transport.requests == [] and transport.steps == 0
+    env.call("job_action", {"session_id": sid, "job_id": job["id"], "action": "retry_refused"})
+    env.wait(sid)
     assert len(transport.requests) == 1 and "[Context] read-only" not in transport.requests[0]
     log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
     sent = [r for r in log if r["event"] == "sent"]
@@ -1526,3 +1533,152 @@ def test_last_length_retry_preserves_context_and_cannot_restart_followups(tmp_pa
     assert sent[2]["parent"] == sent[1]["id"]
     assert len(sent[2]["context"]) == 7 and sent[2]["context"] == sent[1]["context"]
     assert job["coverage"]["reviewed_total"] == 7 and job["status"] == "partial"
+
+
+def _refusal_job(tmp_path, sources):
+    class Transport:
+        def __init__(self):
+            self.calls = []
+
+        async def execute(self, url, headers, payload, timeout):
+            self.calls.append(payload)
+            if any(sid in str(payload["messages"][-1]) for sid in ("1/0:0", "1/0:1")):
+                return TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+            return _text_reply("OK")
+
+    transport = Transport()
+    env = _env(tmp_path, transport)
+    sid = env.send_with("校对全书", sources=sources, mode="proofread")
+    job = env.wait(sid)["job"]
+    assert job["status"] == "partial"
+    transport.calls.clear()
+
+    def act(action, **extra):
+        return env.call("job_action", {"session_id": sid, "job_id": job["id"], "action": action, **extra})
+
+    return env, sid, act, transport.calls
+
+
+def test_refusals_are_local_reversible_and_never_counted_as_model_coverage(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>", "<p>第三段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    env, sid, act, calls = _refusal_job(tmp_path, sources)
+    original = path.read_bytes()
+    [first, second] = act("refusals")["passages"]
+    assert [first["dst"], second["dst"]] == ["第一段。", "第二段。"] and not first["src"]
+    skipped = act("skip_refused", segment_id=first["segment_id"], expected_dst=first["dst"])["job"]
+    assert path.read_bytes() == original and skipped["refusals"] == {"open": 1, "skipped": 1, "edited": 0}
+    assert skipped["status"] == "partial" and not skipped["retryable"]
+    act("retry_failed")
+    assert not calls and not env.wait(sid)["running"]
+    edit = {"segment_id": second["segment_id"], "expected_dst": second["dst"], "dst": "手动修正。"}
+    with pytest.raises(BridgeError, match="备份"):
+        act("edit_refused", **edit)
+    env.call("set_backup", {"session_id": sid, "backup": True})
+    with pytest.raises(BridgeError):
+        act("edit_refused", **{**edit, "expected_dst": "过期。"})
+    with pytest.raises(BridgeError):
+        act("edit_refused", **{**edit, "segment_id": "1/0:2", "expected_dst": "第三段。"})
+    edited = act("edit_refused", **edit)["job"]
+    assert edited["status"] == "completed" and edited["counts"]["done"] == 1
+    assert edited["coverage"]["reviewed_total"] == 1 and edited["refusals"] == {"open": 0, "skipped": 1, "edited": 1}
+    assert [s.dst for s in load_book(path).segments] == ["第一段。", "手动修正。", "第三段。"]
+    store = SessionStore(env.root / "cache" / "assistant")
+    saved = store.read_job(store.load(sid))
+    assert saved.open_refusals() == [] and saved.snapshot()["refusals"] == edited["refusals"]
+    assert act("refusals")["passages"][1]["dst"] == "手动修正。"
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    assert change["items"][0]["before"] == "第二段。"
+    with pytest.raises(BridgeError):
+        act("edit_refused", **edit)
+    env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})
+    reopened = act("refusals")
+    assert reopened["job"]["status"] == "partial" and reopened["job"]["refusals"]["open"] == 1
+    assert load_book(path).segments[1].dst == "第二段。"
+    act("restore_refused", segment_id=first["segment_id"], expected_dst=first["dst"])
+    assert env.wait(sid)["job"]["refusals"]["open"] == 2 and not calls
+
+
+def test_refused_passages_show_paired_text_and_require_the_same_job(tmp_path):
+    from tests.unit.bridge.test_bridge_handlers_assistant import TASK_SOURCE
+
+    env, sid, act, calls = _refusal_job(tmp_path, [TASK_SOURCE])
+    rows = act("refusals")["passages"]
+    assert [(r["src"], r["dst"]) for r in rows] == [("민지가 들어왔다.", "敏智进来了。"), ("그녀가 웃었다.", "他笑了。")]
+    with pytest.raises(BridgeError):
+        act("skip_refused", job_id="older", segment_id=rows[0]["segment_id"], expected_dst=rows[0]["dst"])
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    act("edit_refused", segment_id=rows[1]["segment_id"], expected_dst=rows[1]["dst"], dst="她笑了。")
+    reread = act("refusals")["passages"][1]
+    assert (reread["src"], reread["dst"]) == ("그녀가 웃었다.", "她笑了。")
+    assert not calls
+
+
+def test_refusals_protect_running_jobs_and_external_file_versions(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    env, sid, act, calls = _refusal_job(tmp_path, sources)
+    store = SessionStore(env.root / "cache" / "assistant")
+    session = store.load(sid)
+    job = store.read_job(session)
+    job.status = "running"
+    store.write_job(session, job)
+    first = act("refusals")["passages"][0]
+    args = {"segment_id": first["segment_id"], "expected_dst": first["dst"]}
+    with pytest.raises(BridgeError, match="暂停"):
+        act("skip_refused", **args)
+    job.status = "paused"
+    store.write_job(session, job)
+    act("skip_refused", **args)
+    assert write_book_edits(path, {"0:1": ("第二段。", "外部修改。")}) == []
+    with pytest.raises(BridgeError, match="版本"):
+        act("restore_refused", **args)
+    assert store.read_job(session).refusal_resolutions == {"1/0:0": "skipped"}
+    assert load_book(path).segments[1].dst == "外部修改。" and not calls
+
+
+def test_mixed_failure_retries_only_other_gaps_and_keeps_refusals_out_of_context(tmp_path, monkeypatch):
+    monkeypatch.setattr("transoria.workflows.assistant.session.REVIEW_GROUP", 1)
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>", "<p>第三段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    blocked = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+    bad = _text_reply('{"id":"unknown"}')
+    transport = QueuedTransport(responses=[blocked, blocked, _text_reply("OK"), bad, bad])
+    env = _env(tmp_path, transport)
+    ModelProfileStore.from_cache_root(env.root / "cache").update("agent", {"concurrency_limit": 1})
+    sid = env.send_with("校对全书", sources=sources, mode="proofread")
+    job = env.wait(sid)["job"]
+    assert job["retryable"] and job["refusals"]["open"] == 1
+    transport.captured.clear()
+    transport.responses[:] = [_text_reply("OK")]
+    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    final = env.wait(sid)["job"]
+    assert final["status"] == "partial" and final["coverage"]["reviewed_total"] == 2 and not final["retryable"]
+    assert [_review_ids(r) for r in transport.captured] == [["1/0:2"]]
+    assert "第一段" not in str(transport.captured)
+    transport.captured.clear()
+    for message in ["继续", "续查", "断点续查", "校对全书"]:
+        env.send(message, session_id=sid)
+        assert env.wait(sid)["job"]["id"] == job["id"] and not transport.captured
+
+
+def test_explicit_refusal_retry_excludes_skipped_and_preserves_block_on_other_failure(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    blocked = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+    transport = QueuedTransport(responses=[blocked] * 3)
+    env = _env(tmp_path, transport)
+    sid = env.send_with("校对全书", sources=sources, mode="proofread")
+    args = {"session_id": sid, "job_id": env.wait(sid)["job"]["id"]}
+    env.call("job_action", {**args, "action": "skip_refused", "segment_id": "1/0:0", "expected_dst": "第一段。"})
+    transport.captured.clear()
+    transport.responses[:] = [_text_reply('{"id":"unknown"}')] * 2
+    env.call("job_action", {**args, "action": "retry_refused"})
+    job = env.wait(sid)["job"]
+    assert job["refusals"] == {"open": 1, "skipped": 1, "edited": 0} and not job["retryable"]
+    assert transport.captured and all(_review_ids(r) == ["1/0:1"] for r in transport.captured)
+    assert "第一段" not in str(transport.captured)
+    transport.captured.clear()
+    env.call("job_action", {**args, "action": "retry_failed"})
+    env.wait(sid)
+    assert not transport.captured

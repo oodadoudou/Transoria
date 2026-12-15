@@ -45,7 +45,7 @@ export function buildBlocks(events: AssistantEvent[]): Block[] {
   };
   for (const event of events) {
     if (event.kind === "tool") calls += 1;
-    if (["assistant", "ask", "note", "job_summary", "job_confirm", "job_checkpoint", "error", "stopped", "turn_report", "step_limit"].includes(event.kind))
+    if (["assistant", "ask", "note", "job_summary", "job_confirm", "job_notice", "job_checkpoint", "error", "stopped", "turn_report", "step_limit"].includes(event.kind))
       hasOutcome = true;
     if (event.kind === "job_summary") proposed = 0;
     if (event.kind === "proposals") {
@@ -93,6 +93,7 @@ interface ChatProps {
   onResolve?: Resolve;
   onConfirmTargets?: (targetIds: string[]) => void;
   onRetryFailed?: () => void;
+  onOpenRefusals?: () => void;
   onAnswer: (text: string) => void;
   noteAdded: (text: string) => boolean;
   onAddNote: (text: string) => void;
@@ -116,6 +117,7 @@ export function Chat({
   onResolve,
   onConfirmTargets,
   onRetryFailed,
+  onOpenRefusals,
   onAnswer,
   noteAdded,
   onAddNote,
@@ -159,8 +161,10 @@ export function Chat({
             onAddNote={onAddNote}
             onOpenProposals={onOpenProposals}
             onConfirmTargets={onConfirmTargets}
-            onRetryFailed={block.event.kind === "job_summary" && block.event.seq === latestSummary?.seq &&
-              currentJob?.id === block.event.job_id && currentJob.counts.failed > 0 ? onRetryFailed : undefined}
+            liveJob={(block.event.kind === "job_notice" || (block.event.kind === "job_summary" && block.event.seq === latestSummary?.seq)) &&
+              currentJob?.id === block.event.job_id && !running ? currentJob : undefined}
+            onOpenRefusals={onOpenRefusals}
+            onRetryFailed={onRetryFailed}
             onRewind={onRewind}
           />
         );
@@ -234,6 +238,7 @@ export function Chat({
 }
 
 function EventBlock({
+  liveJob,
   event,
   reviewTitle,
   openUncertainties,
@@ -245,8 +250,10 @@ function EventBlock({
   onOpenProposals,
   onConfirmTargets,
   onRetryFailed,
+  onOpenRefusals,
   onRewind,
 }: {
+  liveJob?: AssistantJobSnapshot;
   event: ShownEvent;
   reviewTitle?: string;
   openUncertainties: number;
@@ -258,6 +265,7 @@ function EventBlock({
   onOpenProposals: (tab?: "proposals" | "uncertainties") => void;
   onConfirmTargets?: (targetIds: string[]) => void;
   onRetryFailed?: () => void;
+  onOpenRefusals?: () => void;
   onRewind: (seq: number) => void;
 }) {
   const m = useMessages().assistant;
@@ -352,6 +360,12 @@ function EventBlock({
           </button>
         </div>
       );
+    case "job_notice": {
+      const remaining = liveJob?.refusals?.open ?? event.open;
+      const title = remaining ? format(m.refusedOpen, { n: remaining }) : m.refusedHandled;
+      return liveJob ? <button type="button" className={styles.reviewLink} onClick={onOpenRefusals}>{title}</button>
+        : <div className={styles.note}>{title}</div>;
+    }
     case "job_checkpoint":
       return <div className={styles.note} role="status">
         {event.reason === "output_limit" ? m.jobOutputSaved : event.message || m.stopped}
@@ -363,23 +377,33 @@ function EventBlock({
       return (
         <JobConfirmCard works={event.ambiguous_works} disabled={!canRewind} onConfirm={onConfirmTargets} />
       );
-    case "job_summary":
+    case "job_summary": {
+      const counts = liveJob?.counts ?? event;
+      const stats = liveJob?.refusals;
+      const failures = liveJob ? liveJob.units.filter(u => u.status === "failed" && liveJob.retryable !== false)
+        .map(u => ({
+          unit_id: u.id, label: event.failed_ranges.find(r => r.unit_id === u.id)?.label || u.chapter_title || u.target_label,
+          error: u.error, uncovered_ranges: u.uncovered_ranges,
+          remaining_count: u.uncovered_ranges?.length ? u.uncovered_ranges.reduce((n, r) => n + r.count, 0) : null,
+        })) : event.failed_ranges;
       return (
         <div className={styles.jobSummaryCard}>
           <div className={styles.jobSummaryHead}>
-            <span>{event.failed > 0 ? m.jobPartialTitle : m.jobSummaryTitle}</span>
+            <span>{counts.failed > 0 ? m.jobPartialTitle : m.jobSummaryTitle}</span>
             <span className={styles.count}>
-              {format(m.jobUnits, { done: event.done, total: event.total })} · {format(m.jobRounds, { n: event.rounds })}
+              {format(m.jobUnits, { done: counts.done, total: counts.total })} · {format(m.jobRounds, { n: event.rounds })}
             </span>
           </div>
           <div className={styles.jobSummaryMeta}>
             {[
               !!event.coverage.scanned_books.length && format(m.coverageScanned, { n: event.coverage.scanned_books.length }),
               !!event.coverage.read_total && format(m.coverageRead, { n: event.coverage.read_total }),
-              format(m.coverageReviewed, { n: event.coverage.reviewed_total }),
+              format(m.coverageReviewed, { n: liveJob?.coverage.reviewed_total ?? event.coverage.reviewed_total }),
+              !!stats?.edited && format(m.refusedEdited, { n: stats.edited }),
+              !!stats?.skipped && format(m.refusedSkipped, { n: stats.skipped }),
             ].filter(Boolean).join(" · ")}
           </div>
-          {event.failed_ranges.map((item) => {
+          {failures.map((item) => {
             const reason = reviewFailureReason(item.error, m);
             return (
               <div key={item.unit_id} className={styles.failedRange}>
@@ -408,7 +432,12 @@ function EventBlock({
                 {m.uncertainties} ({openUncertainties})
               </button>
             ) : null}
-            {event.failed > 0 && onRetryFailed ? (
+            {!!stats?.open && onOpenRefusals && (
+              <button type="button" className={styles.option} onClick={onOpenRefusals}>
+                {format(m.refusedOpen, { n: stats.open })}
+              </button>
+            )}
+            {liveJob && liveJob.retryable !== false && counts.failed > 0 && onRetryFailed ? (
               <button type="button" className={styles.option} disabled={!canRewind} onClick={onRetryFailed}>
                 {m.jobRetryFailed}
               </button>
@@ -416,6 +445,7 @@ function EventBlock({
           </div>
         </div>
       );
+    }
   }
 }
 

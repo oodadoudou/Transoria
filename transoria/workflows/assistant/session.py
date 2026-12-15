@@ -588,7 +588,11 @@ async def _run_calls(
                 asked_user = True
         else:
             outcome = await asyncio.to_thread(run_tool, context.workspace, call)
-            if call.name == "read" and _rereads_reviewed(context, outcome.read_ids):
+            if call.name == "read" and (context.refused.intersection(outcome.read_ids)
+                                        or (outcome.fragment and outcome.fragment[0] in context.refused)):
+                outcome = ToolOutcome(text="Provider-declined passage omitted. Review only the pending IDs.",
+                                      summary="declined passage")
+            elif call.name == "read" and _rereads_reviewed(context, outcome.read_ids):
                 outcome = ToolOutcome(text=_REVIEWED_NOTE, summary="already reviewed")
             if context.review_scope is not None:
                 proposals = tuple(p for p in outcome.proposals if not isinstance(p, ReviewSuggestion) or p.segment_id in context.review_scope)
