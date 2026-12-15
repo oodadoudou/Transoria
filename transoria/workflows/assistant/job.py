@@ -542,6 +542,7 @@ def build_job(
 
     check = focus or ",".join(issues) or "proofread"
     samples = {} if sampled else None
+    rate = sampling.sample_request(goal)[0] if sampled else None
     units: list[WorkUnit] = []
     pinned: dict[str, str] = {}
     counter = 1
@@ -584,8 +585,8 @@ def build_job(
         if not by_chapter:
             add_gap(info.id, info.label, info.work, "目标文件没有可审段落。")
             continue
-        if samples is not None:
-            samples[info.id], selected = sampling.draw(by_chapter)
+        if samples is not None and rate is not None:
+            samples[info.id], selected = sampling.draw(by_chapter, rate)
             samples[info.id].reference = info.pair_with
         for chap, seg_ids in by_chapter.items():
             # Disjoint ranges in a chapter must never include the intervening text.
@@ -890,6 +891,7 @@ async def run_job(
     stalled: set[str] = set()
     total_segments = sum(u.segment_count for u in job.units)
 
+    review_goal = sampling.sample_request(job.goal)[1] if job.samples is not None else job.goal
     indexes: dict[str, SampleIndex] = {}
     revision = context.workspace.segments
 
@@ -1025,7 +1027,7 @@ async def run_job(
 
             async def sampled_review(positions, brief, on_usage, **options):
                 rows = [context.workspace.segments[pos] for pos in positions]
-                brief += "\n抽检段落可能不相邻，按段落位置核对各自上下文，不要跨场景连接对话。"
+                brief += "\n抽检已完成选段，请逐段核对本批全部目标。段落可能不相邻，不要跨场景连接对话。"
                 waiting = sorted(t for t in context.workspace.consistency_terms.get(unit.book_id, ())
                                  if any(t in r.src for r in rows) and not context.workspace.confirmed_name(unit.book_id, t))
                 if waiting:
@@ -1084,7 +1086,7 @@ async def run_job(
             issues=("name", "address", "mistranslation", "gender") if unit.expansion else tuple(job.issues),
             pending_review_ids=pending_ids,
             review_group_limit=2 if unit is resume_small else context.review_group_limit,
-            review_brief=job.goal,
+            review_brief=review_goal,
             budget_exhausted=lambda: _check_budget(job, get_tokens_used),
             emit_step_limit=False,
             refused=refused_ids,

@@ -1954,7 +1954,7 @@ export const en: Messages = {
     resolvedTerm: "Term set",
     refSegment: "Ref",
     templates: [
-      { proofread: "sample", label: "Spot check", text: "Sample each chapter for names, titles, gender, pronouns, omissions, mistranslations and untranslated text. Check other occurrences of suspect names and titles in the same book individually. Only propose supported edits." },
+      { proofread: "sample", label: "Spot check", text: "Sample rate: 20%\nSample each chapter for names, titles, gender, pronouns, omissions, mistranslations and untranslated text. Check other occurrences of suspect names and titles in the same book individually. Only propose supported edits." },
       { proofread: true, label: "Deep review", text: "Proofread the novel in the workspace: get an overview and make a plan, then check names and terms, character gender, pronouns and reference, omissions and mistranslations, and source-language residue. Propose edits only where something is wrong." },
       { label: "Glossary fixes", text: "Below are suggested glossary changes from elsewhere. Check each against the glossary in the workspace, propose the reasonable ones and explain why you skip the rest:\n\n" },
       { label: "Names", text: "Check that the glossary's names and terms are translated the same way throughout the book, and change inconsistent places to the glossary translation." },

@@ -28,6 +28,7 @@ import { Sessions } from "./Sessions";
 import { Sources, parsePathsInput } from "./Sources";
 import { TextModal } from "./TextModal";
 import { errorText, useAssistantSession } from "./useAssistantSession";
+import { reviewMode } from "./reviewMode";
 import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
 import styles from "./AssistantPage.module.css";
 
@@ -329,9 +330,7 @@ export function AssistantPage() {
     if (!text.trim() || session.stopping || session.activity?.kind === "compact" || !model) return false;
     const limit = Number(taskBudget);
     if (!Number.isSafeInteger(limit) || limit < 0) return false;
-    const preset = m.templates.find(t => t.proofread && (text.trim() === t.text ||
-      (t.proofread === "sample" && text.trim().startsWith(t.text))));
-    const sent = await session.send(text.trim(), limit, wholeBook, preset?.proofread ?? false);
+    const sent = await session.send(text.trim(), limit, wholeBook, reviewMode(text, m.templates));
     if (sent) setWholeBook(false);
     return sent;
   };

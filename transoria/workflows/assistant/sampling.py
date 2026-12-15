@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from math import ceil, comb
 from random import SystemRandom
 
@@ -20,29 +23,80 @@ from transoria.workflows.assistant.workspace import Segment
 from transoria.workflows.translation.review import ReviewSuggestion, name_in_source
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
 
+DEFAULT_RATE = Fraction(1, 5)
+_RATE = re.compile(r"(?:抽检比例|sample rate)\s*:\s*(.*)", re.IGNORECASE)
 
-def draw(chapters: Mapping[str, list[str]]) -> tuple[BookSample, set[str]]:
-    """Freeze a simple random sample before adding nearby passages from every chapter."""
+
+def sample_request(text: str) -> tuple[Fraction, str]:
+    """The rate controls scheduling only. Keep other instructions verbatim for the reviewer."""
+    rate = None
+    instructions = []
+    for line in text.splitlines():
+        header = _RATE.fullmatch(unicodedata.normalize("NFKC", line.strip()))
+        if not header:
+            instructions.append(line)
+            continue
+        if rate is not None:
+            raise ValueError("请只填写一个抽检比例。")
+        value = re.fullmatch(r"([0-9]{1,3}(?:[.][0-9]{1,2})?)\s*%?", header[1])
+        if not value or not 0 < (rate := Fraction(value[1]) / 100) <= 1:
+            raise ValueError("抽检比例须大于 0% 且不超过 100%，最多两位小数。")
+    return rate or DEFAULT_RATE, "\n".join(instructions).strip()
+
+
+def same_sample_request(text: str, goal: str) -> bool:
+    """A legacy template and its explicit default describe the same frozen draw."""
+    try:
+        return sample_request(text) == sample_request(goal)
+    except ValueError:
+        return False
+
+
+def draw(chapters: Mapping[str, list[str]], rate: Fraction = DEFAULT_RATE) -> tuple[BookSample, set[str]]:
+    """Reserve a uniform audit, then spread the remaining book budget across chapters."""
+    if not 0 < rate <= 1:
+        raise ValueError("Invalid sampling rate")
     rng = SystemRandom()
     population = [sid for ids in chapters.values() for sid in ids]
     n = len(population)
-    count = min(60, ceil(n / 5), max(14, ceil(n / 20)))
+    target = ceil(n * rate)
+    count = min(60, target, max(14, ceil(n / 20)))
     audit = set(rng.sample(population, count))
     chosen = audit.copy()
-    for ids in chapters.values():
-        # Spread short, continuous dialogue windows across long chapters.
-        remaining = ceil(len(ids) / 5) - len(chosen.intersection(ids))
+
+    # Round once per book. Per-chapter rounding can turn a low rate into a full review.
+    quotas = {ch: len(ids) * rate - len(audit.intersection(ids)) for ch, ids in chapters.items()}
+    draws = {ch: max(0, int(q)) for ch, q in quotas.items()}
+    delta = target - count - sum(draws.values())
+    order = list(chapters)
+    rng.shuffle(order)
+    if delta > 0:
+        order.sort(key=lambda ch: quotas[ch] - draws[ch], reverse=True)
+        for ch in order[:delta]:
+            draws[ch] += 1
+    elif delta < 0:
+        # The random audit can already exceed a chapter's share. Only remove extra draws.
+        for _ in range(-delta):
+            ch = min((k for k in order if draws[k]), key=lambda k: quotas[k] - draws[k])
+            draws[ch] -= 1
+
+    for chapter, ids in chapters.items():
+        remaining = draws[chapter]
         if remaining <= 0:
             continue
+        # Partition only unused IDs. Assign both remainders to the leading
+        # windows so even at 100% a window can never be shorter than its draw.
+        available = [sid for sid in ids if sid not in audit]
         windows = ceil(remaining / 8)
+        size, longer = divmod(len(available), windows)
+        width, wider = divmod(remaining, windows)
+        offset = 0
         for i in range(windows):
-            part = ids[i * len(ids) // windows:(i + 1) * len(ids) // windows]
-            width = (i + 1) * remaining // windows - i * remaining // windows
-            start = rng.randrange(len(part) - width + 1)
-            chosen.update(part[start:start + width])
-        deficit = ceil(len(ids) / 5) - len(chosen.intersection(ids))
-        if deficit:
-            chosen.update(rng.sample([sid for sid in ids if sid not in chosen], deficit))
+            length = size + (i < longer)
+            take = width + (i < wider)
+            start = offset + rng.randrange(length - take + 1)
+            chosen.update(available[start:start + take])
+            offset += length
     return BookSample(n, audit), chosen
 
 

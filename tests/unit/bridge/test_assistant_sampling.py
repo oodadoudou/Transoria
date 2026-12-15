@@ -42,7 +42,7 @@ def test_sampled_job_is_persisted_and_does_not_review_whole_book(tmp_path):
 def test_suspect_title_search_only_expands_unseen_matches_and_keeps_real_teachers(tmp_path, monkeypatch):
     from transoria.workflows.assistant import sampling
 
-    def fixed_draw(chapters):
+    def fixed_draw(chapters, rate):
         return sampling.BookSample(90, {"1/0:0"}), {"1/0:0", "1/0:1"}
 
     monkeypatch.setattr(sampling, "draw", fixed_draw)
@@ -195,7 +195,7 @@ def test_partial_sample_only_credits_finished_passages(tmp_path):
 def test_accepted_sample_survives_upgrade_and_only_the_unseen_text_is_reviewed(tmp_path, monkeypatch):
     from transoria.workflows.assistant import sampling
 
-    def fixed_draw(chapters):
+    def fixed_draw(chapters, rate):
         return sampling.BookSample(30, {"1/0:0"}), {"1/0:0", "1/0:2"}
 
     monkeypatch.setattr(sampling, "draw", fixed_draw)
@@ -280,7 +280,7 @@ def test_repeated_term_challenge_opens_one_question_across_batches_and_resume(tm
     from transoria.workflows.assistant import sampling
 
     segments = [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(100)]
-    monkeypatch.setattr(sampling, "draw", lambda _: (
+    monkeypatch.setattr(sampling, "draw", lambda _, rate: (
         sampling.BookSample(100, {"1/0:0"}), {f"1/0:{i}" for i in range(60)}))
 
     def reply(i, word):
@@ -314,7 +314,7 @@ def test_repeated_term_challenge_opens_one_question_across_batches_and_resume(tm
 def test_sample_kinship_hints_are_local_logged_and_cannot_be_bulk_accepted(tmp_path, monkeypatch):
     from transoria.workflows.assistant import sampling
 
-    monkeypatch.setattr(sampling, "draw", lambda _: (sampling.BookSample(2, {"1/1:1"}), {"1/1:1"}))
+    monkeypatch.setattr(sampling, "draw", lambda _, rate: (sampling.BookSample(2, {"1/1:1"}), {"1/1:1"}))
     edit = {"id": "1/1:1", "old": "老爸", "new": "混蛋", "issue": "mistranslation", "reason": "애비是骂人的词"}
     transport = QueuedTransport([_text_reply(json.dumps(edit) + '\n{"done":true,"unfinished":[]}')])
     env = _env(tmp_path, transport, [("0:0", "아비에게 칼을 맞았다.", "被父亲刺伤。"),
@@ -333,7 +333,7 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
 
     from transoria.workflows.assistant import sampling
 
-    monkeypatch.setattr(sampling, "draw", lambda _: (
+    monkeypatch.setattr(sampling, "draw", lambda _, rate: (
         sampling.BookSample(300, {"1/0:0"}), {f"1/0:{i}" for i in range(60)}))
     # Make the third request wait behind the second one until the decision is saved.
     monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
@@ -406,3 +406,91 @@ def test_old_name_inside_full_spelling_is_not_a_separate_occurrence():
     book = BookSample(len(rows), set(), clues={("信律", "한신율")}, forms={"한신율": {"韩信律"}})
     hits = book.expand(rows, set())
     assert len(hits) == 2 and "mixed" in hits
+
+
+def test_half_sample_resumes_frozen_draw_then_deep_only_fills_remaining_half(tmp_path):
+    import pytest
+
+    from transoria.bridge.errors import BridgeError
+
+    env = _env(tmp_path, transport := QueuedTransport([_text_reply("OK") for _ in range(80)]),
+               [(f"{i // 100}:{i}", "봄이 왔다.", "春天来了。") for i in range(400)])
+    prompt = "抽检比例：５０％\n按章抽检，保留叙事视角。"
+    sid = env.send_with(prompt, mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
+    job = env.wait(sid)["job"]
+    assert job["status"] == "paused" and job["sampling"]["planned"] == 200
+    path = next(tmp_path.rglob("job.json"))
+    checkpoint = json.loads(path.read_text())
+    selected = {s for u in checkpoint["units"] for s in u["selected"]}
+    assert len(selected) == 200 and checkpoint["goal"] == prompt
+    with pytest.raises(BridgeError, match="已保留原抽检进度"):
+        env.send_with(prompt.replace("５０", "30"), session_id=sid, mode="sample")
+    assert json.loads(path.read_text()) == checkpoint
+    env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
+    assert env.wait(sid)["job"]["sampling"]["reviewed"] == 200
+    first = [s for call in _requests(tmp_path) for s in call["targets"]]
+    assert set(first) == selected and len(first) == 200
+    assert {s.split(":")[0] for s in first} == {"1/0", "1/1", "1/2", "1/3"}
+    for sent in transport.captured:
+        messages = str(sent["payload"]["messages"])
+        assert "保留叙事视角" in messages and "抽检比例" not in messages
+    env.send_with("深度校对", session_id=sid, mode="proofread")
+    deep = env.wait(sid)["job"]
+    assert deep["inherited"] == 200 and deep["coverage"]["reviewed_total"] == 400
+    targets = [s for call in _requests(tmp_path) for s in call["targets"]]
+    assert len(targets) == len(set(targets)) == 400
+
+
+def test_bad_sample_rate_does_not_start_a_job(tmp_path):
+    import pytest
+
+    from transoria.bridge.errors import BridgeError
+
+    transport = QueuedTransport()
+    env = _env(tmp_path, transport, [("0:0", "봄", "春天")])
+    for value in ("0%", "-10%", "101%", "20%\n抽检比例：50%", "0.001%", "一半", ""):
+        with pytest.raises(BridgeError, match="抽检比例"):
+            env.call("send", {"message": f"抽检比例：{value}\n抽检", "mode": "sample", "sources": [TASK_SOURCE]})
+    assert not transport.captured and not list(tmp_path.rglob("job.json"))
+
+
+def test_sample_rates_round_up_once_per_book_even_with_many_one_line_chapters():
+    from transoria.workflows.assistant.sampling import draw, sample_request
+
+    chapters = {str(n): [str(n)] for n in range(101)}
+    for prompt, expected in (("抽检", 21), ("Sample rate: 12.5%", 13), ("抽检比例：1%", 2),
+                             ("抽检比例: 50", 51), ("抽检比例：100%", 101), ("抽检比例：0.01%", 1)):
+        rate, _ = sample_request(prompt)
+        book, targets = draw(chapters, rate)
+        assert len(targets) == expected
+        assert book.audit <= targets <= chapters.keys()
+
+
+def test_high_rate_windows_fit_after_reserving_random_audit():
+    from fractions import Fraction
+    from math import ceil
+
+    from transoria.workflows.assistant.sampling import draw
+
+    chapters = {i: [f"{i}:{n}" for n in range(size)]
+                for i, size in enumerate((102, 208, 58, 185, 175, 58, 115, 31, 222, 25))}
+    for percent in (90, 95, 98, 99, 100):
+        rate = Fraction(percent, 100)
+        book, targets = draw(chapters, rate)
+        assert len(targets) == ceil(book.total * rate)
+        assert book.audit <= targets
+
+
+def test_explicit_default_finds_and_resumes_existing_legacy_draw(tmp_path):
+    transport = QueuedTransport([_text_reply("OK") for _ in range(20)])
+    env = _env(tmp_path, transport, [(f"0:{i}", "봄", "春天") for i in range(300)])
+    sid = env.send_with("按章抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
+    job = env.wait(sid)["job"]
+    assert job["status"] == "paused"
+    prompt = "抽检比例：20%\n按章抽检"
+    found = env.call("sessions", {"message": prompt, "sources": [TASK_SOURCE]})
+    assert found["checkpoint"]["session_id"] == sid
+    changed = env.call("sessions", {"message": prompt.replace("20", "50"), "sources": [TASK_SOURCE]})
+    assert not changed["checkpoint"]
+    env.send_with(prompt, session_id=sid, mode="sample")
+    assert env.wait(sid)["job"]["id"] == job["id"]

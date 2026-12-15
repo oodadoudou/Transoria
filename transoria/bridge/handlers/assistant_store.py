@@ -23,6 +23,7 @@ from transoria.workflows.assistant.books import matches_previous_edition
 from transoria.workflows.assistant.discussion import RequestSlots
 from transoria.workflows.assistant.holds import card_olds, group_legacy_questions
 from transoria.workflows.assistant.job import CoverageLedger, JobState
+from transoria.workflows.assistant.sampling import same_sample_request
 from transoria.workflows.assistant.relations import pending_cast, relation_rows
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
@@ -434,7 +435,8 @@ class SessionStore:
             upgrade = deep and bool(data.get("samples")) and data.get("status") in {"completed", "partial", "paused"}
             if not data.get("id") or not upgrade and data.get("status") not in {"running", "paused", "partial"}:
                 continue
-            if not upgrade and goal and goal not in (data.get("goal"), data.get("delegated_request")):
+            if (not upgrade and goal and goal not in (data.get("goal"), data.get("delegated_request"))
+                    and not (data.get("samples") and same_sample_request(goal, str(data.get("goal") or "")))):
                 continue
             rows = _read_json(directory / SESSION_FILE).get("sources")
             if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):

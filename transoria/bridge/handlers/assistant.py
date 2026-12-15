@@ -68,6 +68,7 @@ from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_age
 from transoria.workflows.assistant.relations import MAX_ROWS, draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines, relation_rows
 from transoria.workflows.assistant.recurring import RecurringEdits, changed_span
 from transoria.workflows.assistant.renames import is_rename, name_conflict, name_renames, title_change
+from transoria.workflows.assistant.sampling import same_sample_request, sample_request
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     SUMMARY_LEAD,
@@ -1345,8 +1346,10 @@ def build_assistant_handlers(
                     last_outcome = next((e["kind"] for e in reversed(session.events[:turn_start])
                                          if e["kind"] in {"job_checkpoint", "job_summary", "job_notice", "user", "turn_report", "assistant"}), "")
                 repeated = text.strip() in {saved.goal.strip(), saved.delegated_request.strip()}
-                if explicit_mode in {"sample", "proofread"}:
-                    repeated = repeated and (explicit_mode == "sample") == (saved.samples is not None)
+                if explicit_mode == "sample":
+                    repeated = saved.samples is not None and same_sample_request(text, saved.goal)
+                elif explicit_mode == "proofread":
+                    repeated = repeated and saved.samples is None
                 if ((repeated and saved.status != "completed") or _is_resume(text) or
                         (last_outcome in {"job_checkpoint", "job_summary", "job_notice"}
                          and request in {"继续", "续查", "resume", "continue"})):
@@ -1577,6 +1580,11 @@ def build_assistant_handlers(
             raise BridgeError.invalid_argument(f"message must be 1 to {MAX_MESSAGE_CHARS} characters.", field="message")
         assistant_model()
         explicit_mode = str(payload.get("mode") or "")
+        if explicit_mode == "sample":
+            try:
+                sample_request(text)
+            except ValueError as exc:
+                raise BridgeError.invalid_argument(str(exc), field="message") from exc
         raw_steps = payload.get("max_steps_per_round")
         max_steps_per_round = int(raw_steps) if isinstance(raw_steps, int) and raw_steps > 0 else MAX_STEPS_PER_TURN
         raw_budget = payload.get("budget_tokens")
@@ -1593,6 +1601,9 @@ def build_assistant_handlers(
                 if _is_resume(text):
                     if not saved or not (saved.status in {"partial", "paused"} or (saved.status == "completed" and saved.refused)):
                         raise BridgeError.invalid_argument("当前对话没有可继续的校对断点。", field="message")
+                elif (unfinished and saved.samples is not None and explicit_mode == "sample"
+                      and not same_sample_request(text, saved.goal)):
+                    raise BridgeError.invalid_argument("已保留原抽检进度，请在新对话中更改抽检比例或要求。", field="message")
                 elif unfinished and explicit_mode != "proofread" and (saved.samples is not None) != (explicit_mode == "sample"):
                     raise BridgeError.invalid_argument("当前任务尚未完成，请在新对话中切换校对模式。", field="message")
         else:
