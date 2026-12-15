@@ -33,6 +33,7 @@ import styles from "./AssistantPage.module.css";
 
 type Dialog = "proposals" | "changes" | "context" | "instructions" | "identity" | null;
 type Pending =
+  | { sessionId: string; action: "questions"; rows: AssistantUncertainty[] }
   | { sessionId: string; action: "accept"; ids: string[]; dst?: string; expectedDst?: string }
   | { sessionId: string; action: "edit"; uid: string; dst: string };
 
@@ -191,6 +192,7 @@ export function AssistantPage() {
       if (sessionRef.current === id) {
         await settle(result, acceptedIds);
         void loadProposals();
+        void loadUncertainties();
       }
     } catch (err) {
       if (sessionRef.current === id) setNotice(errorText(err));
@@ -214,6 +216,30 @@ export function AssistantPage() {
     void act(() => assistantBridge.resolve(id, action, ids, dst, expectedDst), action === "accept" ? ids : undefined);
   };
 
+  const acceptQuestions = async (rows: AssistantUncertainty[], chosen = false) => {
+    const id = session.sessionId;
+    if (!id || busy || !rows.length) return;
+    if (!chosen && session.backup === null) {
+      setPending({ sessionId: id, action: "questions", rows });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const result = await assistantBridge.acceptQuestions(id, rows);
+      if (sessionRef.current !== id) return;
+      const lines = [format(m.reviewApplied, { n: result.applied }), ...result.warnings];
+      if (result.skipped.length) lines.push(format(m.askRemain, { n: result.skipped.length }));
+      setNotice(lines.join("\n"), lines.length === 1);
+      setVersion(v => v + 1);
+      await Promise.all([loadProposals(), loadUncertainties(), session.catchUp()]);
+    } catch (err) {
+      if (sessionRef.current === id) setNotice(errorText(err));
+    } finally {
+      if (sessionRef.current === id) setBusy(false);
+    }
+  };
+
   const chooseBackup = async (backup: boolean) => {
     const id = session.sessionId;
     const next = pending;
@@ -227,7 +253,9 @@ export function AssistantPage() {
       if (sessionRef.current === id) setNotice(errorText(err));
       return;
     }
-    if (next.action === "edit") {
+    if (next.action === "questions") {
+      await acceptQuestions(next.rows, true);
+    } else if (next.action === "edit") {
       await resolveUncertainty(next.uid, "edit", { dst: next.dst }, true);
     } else {
       void act(() => assistantBridge.resolve(id, next.action, next.ids, next.dst, next.expectedDst), next.ids);
@@ -625,6 +653,7 @@ export function AssistantPage() {
           initialTab={reviewTab}
           busy={busy}
           onResolve={resolve}
+          onAcceptQuestions={rows => void acceptQuestions(rows)}
           onResolveUncertainty={(uid, action, extra) => void resolveUncertainty(uid, action, extra)}
           locateFor={locateFor}
           onClose={() => {
@@ -702,7 +731,11 @@ export function AssistantPage() {
           job={job && (job.status === "running" || job.status === "paused") ? job : null}
           onSelect={key => openDiscussion(key, discussion.key ? "" : discussion.initial)}
           onClose={() => setDiscussion(null)}
-          onPublished={() => { void loadProposals(); void loadUncertainties(); }} onDirected={session.catchUp} />}
+          backup={session.backup} onBackup={session.setBackup}
+          onPublished={() => {
+            setVersion(v => v + 1);
+            void loadProposals(); void loadUncertainties(); void session.catchUp();
+          }} onDirected={session.catchUp} />}
     </div>
   );
 }

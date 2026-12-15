@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { assistantBridge, type AssistantProposal, type AssistantUncertainty } from "@/bridge";
 import type { DiscussionAction, DiscussionThread } from "@/bridge/client";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
-import { useMessages } from "@/locales";
+import { discussionKeys, discussionWarningThreshold } from "./discussionTopic";
+import { format, useMessages } from "@/locales";
 import { comparisonParts } from "./comparisonParts";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { InlineDiff } from "./ProposalCard";
@@ -19,6 +20,8 @@ type Props = {
   questions: AssistantUncertainty[];
   onSelect: (key: string) => void;
   onClose: () => void;
+  backup: boolean | null;
+  onBackup: (value: boolean) => void;
   onPublished: () => void;
   onDirected: () => void;
 };
@@ -57,14 +60,19 @@ function Topics({ sessionId, proposals, questions, onSelect }: Props) {
   </>;
 }
 
-function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDirected, proposals, questions }: Props) {
+function Thread({ sessionId, job, threadKey, drafts, initial, backup, onBackup, onPublished, onDirected, proposals, questions }: Props) {
   const m = useMessages().assistant;
   const source = proposals.find(p => threadKey === "proposal:" + p.id);
   const question = questions.find(q => threadKey === "question:" + q.id + ":" + q.segment_id);
+  const keys = discussionKeys(threadKey);
+  const batch = keys.length > 1;
+  const [backupFor, setBackupFor] = useState<number | null>(null);
+  const labels = keys.map(key => questions.find(q => key === "question:" + q.id + ":" + q.segment_id)?.question
+    ?? proposals.find(p => key === "proposal:" + p.id && p.kind === "text")?.reason ?? "");
   const change = source?.kind === "text" ? comparisonParts(source.original_dst, source.suggested_dst, source.hunks)
     .filter(part => part.before !== part.after).map(part => part.before + " → " + part.after).join(" / ") : "";
   const subject = question?.question || change;
-  const prompt = subject ? subject.slice(0, 120) + "\n" + m.askDraft : m.askDraft;
+  const prompt = batch ? m.askBatchDraft : subject ? subject.slice(0, 120) + "\n" + m.askDraft : m.askDraft;
   const [thread, setThread] = useState<DiscussionThread>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -109,13 +117,16 @@ function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDir
     const node = log.current;
     if (!node) return;
     atBottom.current = true;
-    node.scrollTop = node.scrollHeight;
+    if (thread?.results?.length) {
+      atBottom.current = false;
+      node.querySelector("section")?.scrollIntoView({ block: "start" });
+    } else node.scrollTop = node.scrollHeight;
     const observer = new ResizeObserver(() => {
       if (atBottom.current) node.scrollTop = node.scrollHeight;
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [thread?.messages.length, thread?.result, thread?.error, rule !== null, busy]);
+  }, [thread?.messages.length, thread?.error, rule !== null]);
   useEffect(() => {
     if (thread && (!didFocus.current || rule)) {
       didFocus.current = true;
@@ -123,22 +134,31 @@ function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDir
     }
   }, [!!thread, rule !== null]);
 
-  async function act(action: DiscussionAction) {
+  async function act(action: DiscussionAction, number = 1, choice?: boolean) {
     if (!thread || inFlight.current) return;
-    const message = action === "direct" ? rule?.text.trim()
-      : action === "generate" ? m.askRequest : action === "send" ? draft.trim() : undefined;
+    if (action === "apply" && backup === null && choice === undefined) {
+      setBackupFor(number);
+      return;
+    }
+    const message = action === "direct" ? rule?.text.trim() : action === "generate" ? draft.trim() : undefined;
     inFlight.current = true;
     setBusy(true);
     setError("");
     try {
+      if (choice !== undefined) {
+        await assistantBridge.setBackup(sessionId, choice);
+        onBackup(choice);
+        setBackupFor(null);
+      }
       const next = await assistantBridge.discuss(sessionId, threadKey, action, {
-        version: thread.version, message, job_id: rule?.jobId,
+        version: thread.version, number, message, job_id: rule?.jobId,
       });
       setThread(next);
-      if (action === "send") edit(next.error ? draft : "");
+      if (action === "generate") edit(next.error ? draft : "");
       if (action === "direct") { setRule(null); onDirected(); }
-      if (action === "publish") onPublished();
+      if (action === "apply") onPublished();
     } catch (e) {
+      if (action === "apply") onPublished();
       setError(errorText(e));
     } finally {
       inFlight.current = false;
@@ -146,9 +166,12 @@ function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDir
     }
   }
 
-  const result = thread?.result && {
+  const revisions = thread?.results ?? (thread?.preview ? [thread.preview] : []);
+  const statuses = {
+    applied: m.askApplied,
     pending: m.askPending, held: m.askHeld, skipped: m.askSkipped, directed: m.askSent, stopped: m.askStopped,
-  }[thread.result];
+  };
+  const result = thread?.result && statuses[thread.result];
   const answer = thread?.messages.at(-1);
   const ready = !busy && thread && !thread.running;
   return <>
@@ -156,7 +179,10 @@ function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDir
       const node = e.currentTarget;
       atBottom.current = node.scrollHeight - node.clientHeight - node.scrollTop < 5;
     }}>
-      {source?.kind === "text"
+      {batch ? <details open={!thread?.messages.length}>
+        <summary>{m.askAgain} ({keys.length})</summary>
+        <ol>{labels.map((label, i) => <li key={keys[i]}>{label}</li>)}</ol>
+      </details> : source?.kind === "text"
         ? <>
           {source.conflict_dst !== undefined && <>
             <div><strong>{m.currentTranslation}</strong> {source.conflict_dst ?? m.changedPassage}</div>
@@ -170,13 +196,34 @@ function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDir
       )}
       {thread?.messages.map((message, index) => message.role === "user"
         ? <p key={index} className={styles.user}>{message.text}</p>
+        : thread.results && index === thread.messages.length - 1 ? null
         : <MiniMarkdown key={index} text={message.text} />)}
-      {thread?.preview && <InlineDiff {...thread.preview} />}
+      {revisions.map((revision, i) => (
+        <section key={i} className={styles.revision}>
+          {batch && <strong>{i + 1}. {labels[i]}</strong>}
+          {revision.before !== undefined && revision.after !== undefined &&
+            <InlineDiff before={revision.before} after={revision.after} />}
+          {batch && <MiniMarkdown text={revision.reason} />}
+          {revision.verdict && revision.verdict !== "edit" &&
+            <span>{revision.verdict === "keep" ? m.keepAsIs : revision.verdict === "uncertain" ? m.askUncertain : m.askUnverified}</span>}
+          {revision.status && batch && <span role="status">{statuses[revision.status]}</span>}
+          {!revision.status && revision.after !== undefined && <footer>
+            <button type="button" className={styles.primary} disabled={!ready || backupFor !== null}
+              onClick={() => void act("apply", i + 1)}>{m.askApply}</button>
+          </footer>}
+        </section>
+      ))}
       {thread?.running && <span role="status">{m.askWaiting}</span>}
       {result && <span role="status">{result}</span>}
     </div>
     {(error || thread?.error) && <div role="alert">{error || thread?.error}</div>}
-    {rule ? <>
+    {backupFor !== null ? <footer>
+      <strong>{m.backupTitle}</strong>
+      <button type="button" disabled={busy} onClick={() => setBackupFor(null)}>{m.cancel}</button>
+      <button type="button" disabled={busy} onClick={() => void act("apply", backupFor, false)}>{m.backupNo}</button>
+      <button type="button" disabled={busy} className={styles.primary}
+        onClick={() => void act("apply", backupFor, true)}>{m.backupYes}</button>
+    </footer> : rule ? <>
       <strong>{m.askRule} · {job?.goal}</strong>
       <textarea ref={input} aria-label={m.askRule} rows={4} value={rule.text} disabled={busy}
         onChange={e => setRule({ ...rule, text: e.target.value })} />
@@ -186,18 +233,16 @@ function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDir
           onClick={() => void act("direct")}>{m.askConfirm}</button>
       </footer>
     </> : <>
-      {ready && answer?.role === "assistant" && <footer>
-        {job && thread.result !== "directed" && <button type="button"
-          onClick={() => setRule({ jobId: job.id, text: answer.text })}>{m.askRule}</button>}
-        {thread.preview
-          ? <button type="button" className={styles.primary} onClick={() => void act("publish")}>{m.askPublish}</button>
-          : <button type="button" onClick={() => void act("generate")}>{m.askGenerate}</button>}
+      {ready && answer?.role === "assistant" && job && thread.result !== "directed" && <footer>
+        <button type="button" onClick={() => setRule({ jobId: job.id, text: answer.text })}>{m.askRule}</button>
       </footer>}
+      {keys.length > discussionWarningThreshold && !!draft.trim() && !thread?.running &&
+        <div role="alert">{format(m.askLong, { n: keys.length })}</div>}
       <textarea aria-label={m.askAgain} ref={input} value={draft} rows={3} readOnly={busy || !thread}
         onChange={e => edit(e.target.value)} onKeyDown={e => {
           if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
           e.preventDefault();
-          if (ready && draft.trim()) void act("send");
+          if (ready && draft.trim()) void act("generate");
         }} />
       <footer>
         <span>{thread?.usage.total_tokens ? thread.usage.total_tokens.toLocaleString() + " Tokens" : ""}</span>
@@ -205,7 +250,7 @@ function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDir
           ? <button type="button" title={m.askStop} aria-label={m.askStop} disabled={busy}
               onClick={() => void act("cancel")}><Square size={15} fill="currentColor" /></button>
           : <button type="button" className={styles.primary} title={m.askSend} aria-label={m.askSend}
-              disabled={!ready || !draft.trim()} onClick={() => void act("send")}><ArrowUp size={16} /></button>}
+              disabled={!ready || !draft.trim()} onClick={() => void act("generate")}><ArrowUp size={16} /></button>}
       </footer>
     </>}
   </>;

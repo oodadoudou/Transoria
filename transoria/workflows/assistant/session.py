@@ -1169,6 +1169,12 @@ _EVIDENCE_GAPS = {
 }
 
 
+def failed_identity_check(reason: str) -> bool:
+    # Old sessions retain the rejection description but not the original issue tag.
+    return any(reason == message for tag, message in _EVIDENCE_GAPS.items()
+               if tag.startswith(("name_", "number_")))
+
+
 def _change_question(suggestion: ReviewSuggestion) -> str:
     if suggestion.term and suggestion.term_to:
         return f"{suggestion.term} → {suggestion.term_to}"

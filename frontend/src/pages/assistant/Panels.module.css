@@ -767,6 +767,16 @@
   font-size: 12px;
 }
 
+.reviewCheck {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 4px 2px 0 0;
+  accent-color: var(--action);
+  cursor: pointer;
+}
+.reviewToolbar > button:only-child { margin-left: auto; }
+
 .reviewToolbar {
   display: flex;
   flex: none;

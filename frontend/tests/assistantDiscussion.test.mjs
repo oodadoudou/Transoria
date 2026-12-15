@@ -18,3 +18,12 @@ test("empty, grouped, stale and ambiguous selections route to the picker, never 
     assert.deepEqual(discussionTopic("/btw", choice, cards, []), { key: "", initial: "" });
   }
 });
+
+test("selected discussions preserve card order, same-paragraph questions and the over-five warning", async () => {
+  const { discussionKey, discussionKeys, discussionWarningThreshold } =
+    await import("../src/pages/assistant/discussionTopic.ts");
+  const keys = ["question:x:1/0:1", "question:y:1/0:1", "proposal:a", "proposal:b", "proposal:c", "proposal:d"];
+  assert.equal(discussionKey([keys[0]]), keys[0]);
+  assert.deepEqual(discussionKeys(discussionKey(keys)), keys);
+  assert.equal(discussionWarningThreshold, 5);
+});

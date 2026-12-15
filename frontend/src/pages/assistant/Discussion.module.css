@@ -47,8 +47,14 @@
   resize: vertical;
   max-height: 30vh;
 }
-.dialog [role="alert"] { color: var(--danger); max-height: 15vh; overflow: auto; }
+.dialog [role="alert"] { flex: none; color: var(--danger); max-height: 15vh; overflow: auto; }
 .log { min-height: 44px; overflow-y: auto; overscroll-behavior: contain; line-height: 1.65; }
 .log > strong { display: block; color: var(--muted); font-weight: 500; }
 .user { margin-left: auto; padding: 8px 12px; border-radius: 12px; width: fit-content; max-width: 90%; background: var(--surface-quiet); white-space: pre-wrap; }
 .dialog .topic { display: block; width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.revision { padding: 8px 0; }
+.revision + .revision { border-top: 1px solid var(--hairline); }
+.revision > span { color: var(--muted); font-size: 12px; }
+.revision > footer { margin-top: 6px; }
+.log summary { cursor: pointer; }
+.log ol { padding-left: 22px; }

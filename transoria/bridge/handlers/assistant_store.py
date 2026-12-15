@@ -25,7 +25,7 @@ from transoria.workflows.assistant.job import JobState
 from transoria.workflows.assistant.relations import pending_cast, relation_rows
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
-from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
+from transoria.workflows.assistant.session import TurnUsage, failed_identity_check, message_from_dict, message_to_dict
 
 SESSION_FILE = "session.json"
 META_FILE = "meta.json"
@@ -57,6 +57,32 @@ def _legacy_alignment_end(item: Mapping[str, object]) -> str:
     return end if question == item.get("question") else ""
 
 
+def _bulk_choice(item: Mapping[str, object]) -> str:
+    if item.get("status") != "open" or item.get("hold") or item.get("alignment_end_id"):
+        return ""
+    if failed_identity_check(str(item.get("missing_evidence") or "")):
+        return ""
+    options = {text for text in item.get("replacements") or ()
+               if isinstance(text, str) and text.strip() and text != item.get("dst")}
+    if len(options) != 1:
+        return ""
+    choice = options.pop()
+    candidates = item.get("candidates") or []
+    if item.get("term"):
+        # A single local edit is not consent to decide the name for other passages.
+        if len(candidates) != 1 or not candidates[0] or choice.count(candidates[0]) <= item["dst"].count(candidates[0]):
+            return ""
+        return choice
+    for candidate in candidates:
+        if candidate == choice or candidate == item.get("dst"):
+            continue
+        parts = re.split(r"\s*(?:→|->)\s*", str(candidate))
+        if (len(parts) != 2 or not parts[0]
+                or str(item.get("dst") or "").replace(parts[0], parts[1], 1) != choice):
+            return ""
+    return choice
+
+
 def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, object]]:
     model_items = []
     alignment_items = []
@@ -72,7 +98,8 @@ def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, 
             ):
                 continue
             olds = sorted(card_olds(item)) if item.get("status") == "open" and item.get("term") else []
-            model_items.append({**{k: v for k, v in item.items() if k != "held"}, "origin": "model",
+            model_items.append({**{k: v for k, v in item.items() if k not in {"held", "bulk_dst", "resolved_by"}}, "origin": "model",
+                                **({"bulk_dst": choice} if (choice := _bulk_choice(item)) else {}),
                                 **({"olds": olds} if olds else {})})
             continue
         if item.get("status") == "open":
@@ -152,7 +179,8 @@ class Session:
     lock: threading.Lock = field(default_factory=threading.Lock)
     persist_lock: threading.Lock = field(default_factory=threading.Lock)
     # Proposals and changes are written by the agent thread and by the user's actions.
-    store_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Direct discussion approval uses the same save and accept gates in one critical section.
+    store_lock: threading.RLock = field(default_factory=threading.RLock)
     edit_revision: int = 0
     discussion_lock: threading.RLock = field(default_factory=threading.RLock)
     discussions: dict[str, threading.Event] = field(default_factory=dict)

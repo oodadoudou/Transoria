@@ -151,8 +151,9 @@ export function ProposalCard({
   onSelect,
   busy,
   onResolve,
-  onLocate,
+  onLocate, selector,
 }: SelectableProps & {
+  selector?: ReactNode;
   item: AssistantProposal;
   unitKey: string;
   onLocate?: () => void;
@@ -167,6 +168,7 @@ export function ProposalCard({
   return (
     <article className={cardClass(selected, accepted)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
       <div className={styles.cardHead}>
+        {selector}
         {item.kind !== "text" && <span className={styles.cardTitle}>{headline(item, m)}</span>}
         {item.kind === "text" && !item.src?.trim() && <span className={styles.targetMeta}>{m.contextOnly}</span>}
         {item.kind === "text" && item.basis && (

@@ -605,6 +605,7 @@ export interface AssistantJobSnapshot {
 }
 
 export interface AssistantUncertainty {
+  bulk_dst?: string;
   origin: "alignment" | "model";
   alignment_end_id?: string;
   context_segment_id?: string;
@@ -866,7 +867,7 @@ export interface AssistantContext {
   sources: AssistantSource[];
 }
 
-export type DiscussionAction = "get" | "send" | "generate" | "publish" | "cancel" | "direct";
+export type DiscussionAction = "get" | "send" | "generate" | "apply" | "publish" | "cancel" | "direct";
 export interface DiscussionThread {
   version: string;
   messages: Array<{ role: "user" | "assistant"; text: string; failed?: boolean }>;
@@ -874,8 +875,17 @@ export interface DiscussionThread {
   running: boolean;
   usage: { total_tokens: number };
   error?: string;
-  result?: "pending" | "held" | "skipped" | "directed" | "stopped" | "";
-  preview?: { before: string; after: string; reason: string } | null;
+  results?: DiscussionResult[];
+  result?: "applied" | "pending" | "held" | "skipped" | "directed" | "stopped" | "";
+  preview?: DiscussionResult | null;
+}
+
+export interface DiscussionResult {
+  before?: string;
+  after?: string;
+  reason: string;
+  status?: "applied" | "held" | "pending" | "skipped";
+  verdict?: "edit" | "keep" | "uncertain" | "missing" | "invalid";
 }
 
 export const assistantBridge = {
@@ -883,7 +893,7 @@ export const assistantBridge = {
     return call("assistant.discuss", { session_id: sessionId, action: "list" });
   },
   discuss(sessionId: string, key: string, action: DiscussionAction, extra: {
-    message?: string; version?: string; job_id?: string;
+    message?: string; version?: string; job_id?: string; number?: number;
   } = {}): Promise<DiscussionThread> {
     return call("assistant.discuss", { session_id: sessionId, key, action, ...extra });
   },
@@ -966,6 +976,12 @@ export const assistantBridge = {
     sessionId: string,
   ): Promise<{ uncertainties: AssistantUncertainty[]; term_decisions: AssistantTermDecision[] }> {
     return call("assistant.uncertainties", { session_id: sessionId });
+  },
+  acceptQuestions(sessionId: string, rows: AssistantUncertainty[]): Promise<{
+    applied: number; skipped: string[]; warnings: string[];
+  }> {
+    const items = rows.map(({ id, segment_id, dst, bulk_dst }) => ({ id, segment_id, dst, bulk_dst }));
+    return call("assistant.resolve_uncertainty", { session_id: sessionId, action: "accept_many", items });
   },
   resolveUncertainty(
     sessionId: string,

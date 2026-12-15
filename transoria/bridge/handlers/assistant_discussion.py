@@ -32,23 +32,38 @@ from transoria.workflows.assistant.discussion import (
 from transoria.workflows.assistant.session import quota_hint
 
 
-def _card(store: SessionStore, session: Session, key: str) -> dict:
-    kind, _, uid = key.partition(":")
-    if kind == "proposal" and uid.startswith("unc-"):
-        questions, _ = store.read_uncertainties(session)
-        rows = [dict(q, id="unc-" + str(q["id"])) for q in questions]
-    elif kind == "proposal":
+def _keys(key: str) -> list[str]:
+    if not key.startswith("batch:"):
+        return [key]
+    try:
+        keys = json.loads(key[6:])
+    except ValueError:
+        keys = None
+    if (not isinstance(keys, list) or len(keys) < 2
+            or not all(isinstance(k, str) and k.startswith(("question:", "proposal:")) for k in keys)
+            or len(keys) != len(set(keys))):
+        raise BridgeError.invalid_argument("请选择不同的建议或存疑。")
+    return keys
+
+
+def _cards(store: SessionStore, session: Session, keys: list[str]) -> list[dict]:
+    index = {}
+    if any(k.startswith("proposal:") for k in keys):
         items, rejected = store.read_proposals(session)
-        rows = items + rejected
-    elif kind == "question":
-        rows, _ = store.read_uncertainties(session)
-    else:
-        rows = []
-    for row in rows:
-        expected = str(row.get("id")) + (":" + str(row.get("segment_id")) if kind == "question" else "")
-        if expected == uid and row.get("segment_id") and row.get("kind", "text") == "text":
-            return row
-    raise BridgeError.invalid_argument("找不到对应的建议或存疑，请刷新。")
+        index.update({"proposal:" + p["id"]: p for p in [*items, *rejected] if p.get("kind") == "text"})
+    if any(k.startswith(("question:", "proposal:unc-")) for k in keys):
+        for q in store.read_uncertainties(session)[0]:
+            if q.get("alignment_end_id") and q["alignment_end_id"] != q["segment_id"]:
+                continue
+            index[f"question:{q['id']}:{q['segment_id']}"] = q
+            index["proposal:unc-" + q["id"]] = q
+    if not all(key in index and index[key].get("segment_id") for key in keys):
+        raise BridgeError.invalid_argument("找不到对应的建议或存疑，请刷新。")
+    return [index[key] for key in keys]
+
+
+def _public_preview(preview: dict) -> dict:
+    return {k: v for k, v in preview.items() if k in {"before", "after", "reason", "verdict", "status"}}
 
 
 def _clean_history(thread: dict) -> bool:
@@ -111,7 +126,7 @@ def _file_versions(sources: list[dict]) -> tuple:
     return tuple(versions)
 
 
-def build_discussion_handler(service, store: SessionStore, tasks, assistant_model, save, identity):
+def build_discussion_handler(service, store: SessionStore, tasks, assistant_model, save, identity, resolve):
     # Keep only the most recent file workspace for follow-ups. Never share the job's mutable index.
     @lru_cache(maxsize=1)
     def snapshot(session_id: str, records: str, versions: tuple, languages: tuple):
@@ -133,11 +148,16 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
 
         def response(thread: dict) -> dict:
             result = {k: v for k, v in thread.items() if k not in {"by_job", "pending"}}
+            result["messages"] = [{k: v for k, v in msg.items() if k != "drafts"} for msg in thread["messages"]]
             result["running"] = key in session.discussions
             if thread.get("pending") and not result["running"]:
                 result["error"] = "上次讨论中断，未自动重发。"
             if preview := thread.get("preview"):
-                result["preview"] = {k: preview[k] for k in ("before", "after", "reason")}
+                if "results" in preview:
+                    result.pop("preview")
+                    result["results"] = [_public_preview(r) for r in preview["results"]]
+                else:
+                    result["preview"] = _public_preview(preview)
             return result
 
         def workspace_for(card: dict, *, fresh: bool = False):
@@ -174,6 +194,17 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
             key = expect_string(payload, "key")
             thread = threads.get(key)
             invalid_answer = thread and _clean_history(thread)
+            if thread and (draft := thread.get("preview")):
+                rows = draft.get("results", [draft])
+                if any(row.get("applied_id") for row in rows):
+                    accepted_ids = {row["id"] for row in store.read_proposals(session)[0]
+                                    if row.get("status") == "accepted"}
+                    for row in rows:
+                        if row.get("applied_id") and row["applied_id"] not in accepted_ids:
+                            row.pop("status", None)
+                            row.pop("applied_id")
+                            if thread.get("result") == "applied":
+                                thread["result"] = ""
             if action == "get" and thread:
                 return response(thread)
             if action == "cancel":
@@ -184,19 +215,27 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                 return response(thread)
             if key in session.discussions:
                 raise BridgeError.invalid_argument("这条讨论还在进行中。")
+            keys = _keys(key)
+            approving = action in {"apply", "publish"}
+            number = payload.get("number", 1)
+            if approving and (type(number) is not int or not 1 <= number <= len(keys)):
+                raise BridgeError.invalid_argument("无效的建议编号。")
             with session.store_lock:
-                card = _card(store, session, key)
+                cards = _cards(store, session, [keys[number - 1]] if approving else keys)
+                card = cards[0]
                 if action in {"send", "generate"}:
-                    local = card["segment_id"].split("/", 1)[-1]
-                    accepted = [
-                        {"before": row["before"], "after": row["after"]}
-                        for change in store.read_changes(session)
-                        if change.get("kind") == "text" and change.get("source") == card["source"]
-                        for row in change["items"] if row.get("local_id") == local and not row.get("undone")
-                    ]
-                    if accepted:
-                        card["accepted_changes"] = accepted[-3:]
-            if thread and thread["segment"] != card["segment_id"]:
+                    changes = store.read_changes(session)
+                    for item in cards:
+                        local = item["segment_id"].split("/", 1)[-1]
+                        accepted = [
+                            {"before": row["before"], "after": row["after"]}
+                            for change in changes
+                            if change.get("kind") == "text" and change.get("source") == item["source"]
+                            for row in change["items"] if row.get("local_id") == local and not row.get("undone")
+                        ]
+                        if accepted:
+                            item["accepted_changes"] = accepted[-3:]
+            if thread and not approving and thread["segment"] != card["segment_id"]:
                 raise BridgeError.invalid_argument("当前存疑已指向另一段，请重新选择。")
             if not thread:
                 label = str(card.get("question") or card.get("suggested_dst") or card["segment_id"])
@@ -204,7 +243,7 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                     "version": "",
                     "segment": card["segment_id"],
                     "messages": [],
-                    "label": label[:80],
+                    "label": (f"{len(keys)} · " if len(keys) > 1 else "") + label[:80],
                     "usage": TokenUsage().to_dict(),
                 }
             if action == "get":
@@ -212,23 +251,61 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
             if payload.get("version") != thread["version"]:
                 raise BridgeError.invalid_argument("讨论已更新，请重新打开。")
             token = uuid.uuid4().hex
-            if action == "publish":
-                preview = thread.get("preview")
-                if not preview:
-                    raise BridgeError.invalid_argument("没有待发布的建议。")
+            if approving:
+                preview = thread.get("preview") or {}
+                if len(keys) > 1:
+                    results = preview.get("results", [])
+                    preview = results[number - 1] if len(results) == len(keys) else {}
+                if not preview.get("edit") or preview.get("status"):
+                    raise BridgeError.invalid_argument("没有可采纳的建议。")
                 revision = session.edit_revision
                 workspace, anchor = workspace_for(card, fresh=True)
                 if (anchor.dst, anchor.src) != (preview["before"], preview["src"]):
-                    raise BridgeError.invalid_argument("原文或译文已变化，请重新生成建议。")
+                    raise BridgeError.invalid_argument("原文或译文已变化，请重新提问。")
                 try:
                     proposal = checked_edit(workspace, anchor, preview["edit"])
                 except ValueError as exc:
                     raise BridgeError.invalid_argument(str(exc)) from exc
                 if proposal.suggested_dst != preview["after"]:
-                    raise BridgeError.invalid_argument("建议内容已变化，请重新生成。")
-                saved = save(session, workspace, [proposal], worker=False, expected_revision=revision)
-                result = "pending" if saved.pending else "held" if saved.held or saved.questions else "skipped"
-                thread.update(version=token, preview=None, result=result)
+                    raise BridgeError.invalid_argument("建议内容已变化，请重新提问。")
+                with session.store_lock:
+                    if action == "apply":
+                        if session.backup is None:
+                            raise BridgeError.invalid_argument("请先选择是否备份原文件。")
+                        current = _cards(store, session, [keys[number - 1]])[0]
+                        if current.get("hold"):
+                            raise BridgeError.invalid_argument("请先确认这组译名的对应关系。")
+                        if keys[number - 1].startswith("question:") and current["status"] != "open":
+                            raise BridgeError.invalid_argument("此存疑已处理。")
+                    saved = save(session, workspace, [proposal], worker=False, expected_revision=revision)
+                    result = "pending" if saved.pending else "held" if saved.held or saved.questions else "skipped"
+                    if action == "apply" and result != "held":
+                        def matches(row):
+                            return (row.get("status") == "pending" and row.get("segment_id") == anchor.segment_id
+                                    and row.get("original_dst") == anchor.dst and row.get("suggested_dst") == preview["after"]
+                                    and not row.get("stale") and "conflict_dst" not in row and not row.get("core_conflict"))
+
+                        matching = [p for p in store.read_proposals(session)[0] if matches(p)]
+                        if len(matching) != 1:
+                            raise BridgeError.invalid_argument("建议与已有决定冲突或已被处理，请重新核对。")
+                        pid = matching[0]["id"]
+                        outcome = resolve({"session_id": session.id, "action": "accept", "ids": [pid]})
+                        if outcome["skipped"] or not any(p["id"] == pid and p["status"] == "accepted"
+                                                         for p in outcome["proposals"]):
+                            raise BridgeError.invalid_argument(" ".join(outcome["warnings"]) or "未应用，请重新核对译文。")
+                        if keys[number - 1].startswith("question:"):
+                            questions, decisions = store.read_uncertainties(session)
+                            question = next(q for q in questions if q["id"] == card["id"])
+                            question.update(status="edited", resolution=preview["after"], resolved_by=pid)
+                            store.write_uncertainties(session, questions, decisions)
+                        result = "applied"
+                        preview["applied_id"] = pid
+                        thread["error"] = " ".join(outcome["warnings"])
+                if len(keys) == 1 and action == "publish":
+                    thread["preview"] = None
+                else:
+                    preview["status"] = result
+                thread.update(version=token, result=result if len(keys) == 1 else "")
                 write(thread)
                 return response(thread)
             if action not in {"send", "generate", "direct"}:
@@ -312,6 +389,7 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                         generate=generate,
                         charge=charge,
                         trace=trace,
+                        others=tuple(cards[1:]),
                         refused=set(job.refused) if job else set(),
                     )
                 )
@@ -341,7 +419,13 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                     session.discussions.pop(key, None)
                     thread.update(pending=False, error=error, result="stopped" if stop.is_set() else "")
                     if answer and not stop.is_set():
-                        thread["messages"].append({"role": "assistant", "text": answer})
+                        reply = {"role": "assistant", "text": answer}
+                        if preview:
+                            reply["drafts"] = [
+                                {k: row["edit"][k] for k in ("segment_id", "old", "new") if k in row["edit"]}
+                                for row in preview.get("results", [preview]) if row.get("edit")
+                            ]
+                        thread["messages"].append(reply)
                         thread["preview"] = preview
                     else:
                         thread["messages"][-1]["failed"] = True

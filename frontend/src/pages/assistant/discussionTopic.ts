@@ -16,3 +16,13 @@ export function discussionTopic(
     : undefined;
   return { key: item ? "proposal:" + item.id : "", initial: text.trim().slice(match[0].length) };
 }
+
+export function discussionKey(keys: string[]) {
+  return keys.length > 1 ? "batch:" + JSON.stringify(keys) : keys[0] ?? "";
+}
+
+export function discussionKeys(key: string): string[] {
+  return key.startsWith("batch:") ? JSON.parse(key.slice(6)) : [key];
+}
+
+export const discussionWarningThreshold = 5;

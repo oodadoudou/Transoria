@@ -396,3 +396,134 @@ def test_text_lookup_supplies_new_evidence_once_and_rejects_foreign_anchors(tmp_
     tools = [m["content"] for m in transport.captured[-1]["payload"]["messages"] if m["role"] == "tool"]
     assert tools[0] == "Unknown paragraph in this book."
     assert "译文第5句" in tools[1] and "译文第5句" not in tools[2] and "译文第14句" in tools[2]
+
+
+def _question_book(tmp_path, transport):
+    import json
+
+    env = _env(tmp_path, transport)
+    target = tmp_path / "test.txt"
+    target.write_text("他笑了。\n她走了。\n他来了。\n他回来了。\n")
+    sid = env.call("create_workspace", {"paths": [str(target)]})["session_id"]
+    env.call("set_backup", {"session_id": sid, "backup": True})
+    for i, old in enumerate(("笑", "走", "来", "回来")):
+        options = [["微笑"], ["离开"], [], ["回来啦", "回来过"]][i]
+        env.call("call_tool", {"session_id": sid, "name": "record_uncertainty", "arguments": {
+            "segment_id": f"1/0:{i}", "reason": "前文的动作主体可能发生变化。", "confidence": "medium",
+            "question": f"第{i}句的动作是否准确？", "evidence": old,
+            "replacements": [{"old": old, "new": v} for v in options],
+        }})
+    rows = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    keys = ["question:" + q["id"] + ":" + q["segment_id"] for q in rows]
+    return env, target, sid, rows, {"session_id": sid, "key": "batch:" + json.dumps(keys)}
+
+
+def test_one_batch_question_and_independent_approval_and_undo(tmp_path):
+    edits = [{"number": i + 1, "verdict": "edit", "segment_id": f"1/0:{i}", "old": old, "new": new,
+              "reason": "依据上下文", "issue": "mistranslation"} for i, (old, new) in enumerate([("笑", "微笑"), ("走", "离开")])]
+    answers = [edits[1], edits[0], {"number": 3, "segment_id": "1/0:2", "verdict": "keep", "reason": "无需修改"},
+               {"number": 4, "segment_id": "1/0:0", "verdict": "edit", "reason": "编号指错"}]
+    transport = QueuedTransport([_tool_reply(("review_passages", {"results": answers}))])
+    env, target, sid, _, card = _question_book(tmp_path, transport)
+    state = ask(env, card, "generate", "请逐一检查")
+    assert len(transport.captured) == 1 and not env.proposals(sid)
+    assert [r["verdict"] for r in state["results"]] == ["edit", "edit", "keep", "missing"]
+    assert state["results"][0]["after"] == "他微笑了。" and "edit" not in state["results"][0]
+    assert target.read_text().startswith("他笑了。")
+    apply = {**card, "version": state["version"], "action": "apply", "number": 2}
+    state = env.call("discuss", apply)
+    assert state["results"][1]["status"] == "applied" and target.read_text().startswith("他笑了。\n她离开了。")
+    with pytest.raises(BridgeError):
+        env.call("discuss", apply)
+    with pytest.raises(BridgeError):
+        env.call("discuss", {**apply, "version": state["version"], "number": 3})
+    state = env.call("discuss", {**apply, "version": state["version"], "number": 1})
+    assert state["results"][0]["status"] == "applied" and target.read_text().startswith("他微笑了。\n她离开了。")
+    assert [q["status"] for q in env.call("uncertainties", {"session_id": sid})["uncertainties"]] == [
+        "edited", "edited", "open", "open"]
+    changes = env.call("changes", {"session_id": sid})["changes"]
+    env.call("undo", {"session_id": sid, "change_ids": [c["id"] for c in changes]})
+    assert target.read_text().startswith("他笑了。\n她走了。")
+    assert all(q["status"] == "open" for q in env.call("uncertainties", {"session_id": sid})["uncertainties"])
+    assert len(transport.captured) == 1
+    assert all(not row.get("status") for row in wait(env, card)["results"])
+
+
+def test_accept_all_questions_checks_live_state_and_retains_ambiguous_items(tmp_path):
+    env, target, sid, rows, _ = _question_book(tmp_path, QueuedTransport([]))
+    assert [r.get("bulk_dst") for r in rows] == ["他微笑了。", "她离开了。", None, None]
+    request = {"session_id": sid, "action": "accept_many", "items": rows}
+    response = env.call("resolve_uncertainty", request)
+    assert response["applied"] == 2 and len(response["skipped"]) == 2
+    assert target.read_text() == "他微笑了。\n她离开了。\n他来了。\n他回来了。\n"
+    assert env.call("resolve_uncertainty", request)["applied"] == 0
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})
+    assert target.read_text().startswith("他笑了。\n她走了。")
+    assert all(q["status"] == "open" for q in env.call("uncertainties", {"session_id": sid})["uncertainties"])
+    target.write_text("他大笑了。\n她走了。\n他来了。\n他回来了。\n")
+    rows[1]["bulk_dst"] = "不应写入。"
+    assert env.call("resolve_uncertainty", request)["applied"] == 0
+    assert target.read_text().startswith("他大笑了。\n她走了。")
+
+
+def test_direct_accept_reuses_existing_suggestion_after_explicit_backup_choice(tmp_path):
+    env, card = setup_card(tmp_path, QueuedTransport([_tool_reply(GENDER_EDIT)]))
+    state = ask(env, card, "generate")
+    sid = card["session_id"]
+    command = {**card, "version": state["version"], "action": "apply"}
+    with pytest.raises(BridgeError, match="备份"):
+        env.call("discuss", command)
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    assert env.call("discuss", command)["result"] == "applied"
+    [p] = env.proposals(sid)
+    assert p["status"] == "accepted"
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    assert change["items"][0]["after"] == "她笑了。"
+
+
+def test_single_candidate_batch_applies_only_that_paragraph_and_does_not_decide_a_term(tmp_path):
+    import json
+
+    env, target, sid, _, _ = _question_book(tmp_path, QueuedTransport([]))
+    path = next(tmp_path.rglob("uncertainties.json"))
+    data = json.loads(path.read_text())
+    first, second, third, _ = data["items"]
+    first.update(term="민지", candidates=["敏智"], replacements=["敏智笑了。"])
+    second.update(term="민지", candidates=["敏智", "闵智"], replacements=["敏智走了。"])
+    third.update(term="민지", candidates=["敏智"], replacements=["敏智来了。"], hold=["书", "민지", "敏智", "他"])
+    path.write_text(json.dumps(data))
+    rows = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert [r.get("bulk_dst") for r in rows] == ["敏智笑了。", None, None, None]
+    result = env.call("resolve_uncertainty", {"action": "accept_many", "session_id": sid, "items": rows})
+    assert result["applied"] == 1 and not result["term_decisions"]
+    assert target.read_text() == "敏智笑了。\n她走了。\n他来了。\n他回来了。\n"
+
+
+def test_discussion_followup_receives_the_draft_but_cannot_apply_a_stale_version(tmp_path):
+    transport = QueuedTransport([_tool_reply(EDIT), _text_reply("保持原文。")])
+    env, card = setup_card(tmp_path, transport)
+    state = ask(env, card, "generate")
+    sid = card["session_id"]
+    env.call("set_backup", {"session_id": sid, "backup": True})
+    env.call("resolve", {"action": "accept", "session_id": sid, "ids": [env.proposals(sid)[0]["id"]]})
+    with pytest.raises(BridgeError, match="变化"):
+        env.call("discuss", {**card, "action": "apply", "version": state["version"]})
+    followup = ask(env, card, "generate", "刚才的改法呢？")
+    assert not followup["preview"] and "微笑" in str(transport.captured[-1]["payload"])
+    assert len(env.proposals(sid)) == 1
+
+
+def test_bulk_cannot_reclassify_an_unsupported_rename_as_an_ordinary_edit(tmp_path):
+    import json
+
+    env, target, sid, _, _ = _question_book(tmp_path, QueuedTransport([]))
+    path = next(tmp_path.rglob("uncertainties.json"))
+    data = json.loads(path.read_text())
+    data["items"][0].update(missing_evidence="本段原文中没有理由所依据的名字", replacements=["陌生人笑了。"])
+    path.write_text(json.dumps(data))
+    rows = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert not rows[0].get("bulk_dst")
+    rows[0]["bulk_dst"] = "陌生人笑了。"
+    result = env.call("resolve_uncertainty", {"action": "accept_many", "session_id": sid, "items": rows[:1]})
+    assert result["applied"] == 0 and target.read_text().startswith("他笑了。")

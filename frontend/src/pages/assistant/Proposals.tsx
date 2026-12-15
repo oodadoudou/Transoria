@@ -1,6 +1,7 @@
-import { AskButton } from "./DiscussionContext";
+import { discussionKey } from "./discussionTopic";
+import { AskButton, DiscussionContext } from "./DiscussionContext";
 import { BookA } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
 import { Button } from "@/components/Button";
 import { CheckIcon, CloseIcon, EditIcon } from "@/components/Icon";
@@ -33,6 +34,7 @@ interface ProposalsProps {
   busy: boolean;
   onResolve: Resolve;
   onResolveUncertainty?: ResolveUncertainty;
+  onAcceptQuestions: (items: AssistantUncertainty[]) => void;
   locateFor?: (item: TextProposal) => (() => void) | undefined;
   onClose: () => void;
 }
@@ -126,7 +128,7 @@ export function Proposals({
   initialTab = "proposals",
   busy,
   onResolve,
-  onResolveUncertainty,
+  onResolveUncertainty, onAcceptQuestions,
   locateFor,
   onClose,
 }: ProposalsProps) {
@@ -321,7 +323,27 @@ export function Proposals({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const openDiscussion = useContext(DiscussionContext);
   const pendingSelected = pendingIn(selected).length;
+  const questionKey = (q: AssistantUncertainty) => "question:" + q.id + ":" + q.segment_id;
+  const openQuestions = uncertainties.filter(q => q.status === "open" && (!q.alignment_end_id || q.alignment_end_id === q.segment_id));
+  const checked = openQuestions.filter(q => selected.has(questionKey(q)));
+  const targets = checked.length ? checked : openQuestions;
+  const eligible = targets.filter(q => q.bulk_dst).length;
+  const chosenIds = new Set([...selected].flatMap(k => idsByUnit.get(k) ?? [k]));
+  const keysToAsk = tab === "uncertainties" ? checked.map(questionKey)
+    : (filter === "rejected" ? rejected : proposals).filter(p =>
+      p.kind === "text" && p.status === filter && chosenIds.has(p.id)).map(p => "proposal:" + p.id);
+  const askSelected = openDiscussion && keysToAsk.length > 0 && (
+    <Button size="sm" variant="ghost" disabled={busy} onClick={() => openDiscussion(discussionKey(keysToAsk))}>
+      {m.askAgain} ({keysToAsk.length})
+    </Button>
+  );
+  const check = (key: string) => (
+    <input type="checkbox" className={styles.reviewCheck} aria-label={m.askSelect} checked={selected.has(key)}
+      onClick={event => event.stopPropagation()}
+      onChange={() => select(key, { metaKey: true, ctrlKey: false, shiftKey: false })} />
+  );
   const toggle = (key: string) => {
     const next = new Set(expanded);
     if (next.has(key)) next.delete(key);
@@ -335,6 +357,7 @@ export function Proposals({
       key={item.kind === "text" && item.conflict_dst !== undefined ? JSON.stringify([item.id, item.conflict_dst]) : item.id}
       unitKey={item.id}
       item={item}
+      selector={item.kind === "text" ? check(item.id) : null}
       selected={selected.has(item.id)}
       onSelect={onSelectOf(item.id)}
       busy={busy}
@@ -371,6 +394,14 @@ export function Proposals({
             <CloseIcon size={14} />
           </button>
         </div>
+        {tab === "uncertainties" && openQuestions.length > 0 && (
+          <div className={styles.reviewToolbar}>
+            {askSelected}
+            <Button size="sm" disabled={busy || !eligible} onClick={() => onAcceptQuestions(targets)}>
+              {checked.length ? m.askSelected : m.askAll} ({eligible})
+            </Button>
+          </div>
+        )}
         {tab === "proposals" && !complete && (
           <div className={styles.reviewToolbar}>
             <select aria-label={m.reviewStatus} value={filter}
@@ -379,6 +410,7 @@ export function Proposals({
               <option value="accepted">{m.accepted} ({counts.accepted})</option>
               <option value="rejected">{m.reviewRejected} ({rejected.length})</option>
             </select>
+            {askSelected}
             {filter === "pending" && visible.length > 0 && (
               <span className={styles.groupActions}>
                 {pendingSelected > 0 && <>
@@ -403,7 +435,8 @@ export function Proposals({
           {tab === "uncertainties" ? <>
             {uncertainties.length === 0 ? <p className={styles.empty}>{m.noUncertainties}</p> : null}
             {uncertainties.map((item) => (
-              <UncertaintyCard key={item.id} item={item} busy={busy} onResolve={onResolveUncertainty} />
+              <UncertaintyCard key={questionKey(item)} item={item} busy={busy} onResolve={onResolveUncertainty}
+                selector={item.status === "open" ? check(questionKey(item)) : null} />
             ))}
           </> : <>
             {complete ? (
@@ -483,11 +516,12 @@ function repeatsReplacement(candidate: string, before: string, replacements: str
 }
 
 function UncertaintyCard({
-  item,
+  item, selector,
   busy,
   onResolve,
 }: {
   item: AssistantUncertainty;
+  selector: React.ReactNode;
   busy: boolean;
   onResolve?: ResolveUncertainty;
 }) {
@@ -524,6 +558,7 @@ function UncertaintyCard({
   return (
     <article className={`${styles.card} ${styles.doubtCard} ${resolved ? styles.cardDone : ""}`.trim()}>
       <div className={styles.cardHead}>
+        {!isRange && selector}
         <h3 className={styles.uncertaintyQuestion} title={item.source_label}>
           {[statusLabel, tag].filter(Boolean).map(text => <span key={text} className={styles.doubtTag}>{text}</span>)}
           {item.question}
