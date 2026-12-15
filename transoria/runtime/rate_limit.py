@@ -26,7 +26,20 @@ def request_stop_scope(stopped: Callable[[], bool]):
         _request_stopped.reset(token)
 
 
+@dataclass(frozen=True)
+class RequestGuard:
+    before_send: Callable[[], None]
+    on_http_error: Callable[[int], None]
+
+
+# Scope follows child coroutines, never other sessions or independent side discussions.
+request_guard: ContextVar[RequestGuard | None] = ContextVar("request_guard", default=None)
+
+
 def check_request_stop() -> None:
+    guard = request_guard.get()
+    if guard is not None:
+        guard.before_send()
     stopped = _request_stopped.get()
     if stopped is not None and stopped():
         raise asyncio.CancelledError

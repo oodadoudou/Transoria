@@ -41,7 +41,7 @@ from transoria.llm.tools import (
     openai_tools,
 )
 from transoria.runtime.key_pool import AllKeysFailedError, KeyPool
-from transoria.runtime.rate_limit import check_request_stop, shared_rpm_limiter
+from transoria.runtime.rate_limit import check_request_stop, request_guard, shared_rpm_limiter
 from transoria.runtime.request_log import RequestLogHandle, begin_llm_request
 
 
@@ -1180,9 +1180,11 @@ class LlmClient:
             operation = observed(url, headers, payload, timeout, request_log, detect_stream_repetition, **extra)
         else:
             operation = self.transport.execute(url, headers, payload, timeout)
-        if handles_rpm:
-            return await operation
-        return await asyncio.wait_for(operation, timeout=timeout)
+        result = await operation if handles_rpm else await asyncio.wait_for(operation, timeout=timeout)
+        # Observe each physical attempt, including key rotation and compatibility retries.
+        if result.status_code >= 400 and (guard := request_guard.get()) is not None:
+            guard.on_http_error(result.status_code)
+        return result
 
     async def chat(self, request: ChatRequest) -> ChatResponse:
         if request.tools and request.stream and (

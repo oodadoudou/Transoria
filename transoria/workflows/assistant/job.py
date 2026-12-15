@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from transoria.llm.client import LlmRequestError
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage
+from transoria.runtime.rate_limit import RequestGuard, request_guard
 from transoria.workflows.assistant import sampling
 from transoria.workflows.assistant.holds import decision_lines
 from transoria.workflows.assistant.sample_index import paired
@@ -38,6 +39,7 @@ from transoria.workflows.assistant.workspace import Workspace
 MAX_PARALLEL_UNITS = 8
 MAX_UNIT_SEGMENTS = 400
 MAX_UNIT_RETRIES = 3
+MAX_PROVIDER_ERRORS = 20
 MAX_RELAYS_PER_UNIT = 4
 MAX_NO_PROGRESS_ROUNDS = 2
 DEFAULT_BACKOFF_SECONDS = 1.5
@@ -898,6 +900,8 @@ async def run_job(
         context.emit(kind, data)
 
     def waiting_for_terms() -> bool:
+        if job.pause_reason == "provider_errors":
+            return True
         context.refresh()
         if not any(context.workspace.consistency_terms.get(u.book_id) for u in job.units):
             return False
@@ -928,6 +932,47 @@ async def run_job(
         if saved.questions:
             waiting_for_terms()
         return saved
+
+    # One shared limit for this run, including simultaneous chapters and targeted rechecks.
+    failures = {400: 0, 429: 0}
+    affected: set[str] = set()
+
+    def before_send() -> None:
+        if job.pause_reason == "provider_errors":
+            raise LlmRequestError(job.recovery_hint, code="llm.provider_paused")
+
+    def record_error(status: int, unit: WorkUnit | None) -> None:
+        if status not in failures or context.should_stop():
+            return
+        failures[status] += 1
+        if unit is not None:
+            affected.add(unit.id)
+        if sum(failures.values()) <= MAX_PROVIDER_ERRORS:
+            return
+        pool.halted = True
+        job.status = "paused"
+        job.pause_reason = "provider_errors"
+        job.recovery_hint = (
+            f"模型服务可能异常，已暂停校对并保存进度。HTTP 400 共 {failures[400]} 次，"
+            f"HTTP 429 共 {failures[429]} 次。请检查模型配置或稍后续查。"
+        )
+        for failed in job.units:
+            if failed.id in affected and failed.status == "failed":
+                failed.status = "pending"
+                failed.error = ""
+                failed.attempts = 0
+        job.updated_at = _now()
+        persist_job(job)
+
+    async def guarded(unit: WorkUnit | None = None, parallel: bool = False) -> None:
+        token = request_guard.set(RequestGuard(before_send, lambda status: record_error(status, unit)))
+        try:
+            if unit is None:
+                await recheck()
+            else:
+                await process(unit, parallel)
+        finally:
+            request_guard.reset(token)
 
     async def process(unit: WorkUnit, parallel: bool) -> None:
         unit_ids = _unit_segment_ids(unit, context.workspace)
@@ -1069,7 +1114,7 @@ async def run_job(
             emit=emit_progress if parallel else context.emit,
             review_pool=pool if parallel else None,
             save=save_proposals,
-            should_stop=lambda: job.pause_reason == "term_confirmation" or context.should_stop(),
+            should_stop=lambda: job.pause_reason in {"term_confirmation", "provider_errors"} or context.should_stop(),
             reviewer=reviewer,
             scattered=bool(unit.selected or job.inherited.get(unit.book_id)),
             refresh=context.refresh,
@@ -1134,7 +1179,7 @@ async def run_job(
         consecutive_no_progress = 0
 
         while not unit_finished:
-            if parallel and (job.status != "running" or pool.halted or context.steering()):
+            if job.pause_reason == "provider_errors" or (parallel and (job.status != "running" or pool.halted or context.steering())):
                 unit.status = "pending"
                 return
             if context.should_stop():
@@ -1218,7 +1263,7 @@ async def run_job(
                         max_steps=job.max_steps_per_round,
                     )
             except LlmRequestError as exc:
-                if job.pause_reason == "term_confirmation" or (parallel and job.status != "running"):
+                if job.pause_reason in {"term_confirmation", "provider_errors"} or (parallel and job.status != "running"):
                     unit.status = "pending"
                     return
                 if (exc.code == "llm.length_truncated" and not quota_hint(exc)
@@ -1273,7 +1318,7 @@ async def run_job(
                     job.updated_at = _now()
                     persist_job(job)
                     delay = min(backoff_base * (2 ** (unit.attempts - 1)), MAX_BACKOFF_SECONDS)
-                    await _interruptible_sleep(delay, context.should_stop)
+                    await _interruptible_sleep(delay, unit_context.should_stop)
                     continue
                 unit.uncovered_ranges = _contiguous_ranges(_uncovered_ids(job, unit, unit_ids), context.workspace)
                 unit.status = "failed"
@@ -1293,7 +1338,7 @@ async def run_job(
                 fragments.clear()
                 delivered.clear()
             job.rounds += 1
-            if job.pause_reason == "term_confirmation" or (parallel and pending_ids and (job.status != "running" or pool.halted or context.steering())):
+            if job.pause_reason in {"term_confirmation", "provider_errors"} or (parallel and pending_ids and (job.status != "running" or pool.halted or context.steering())):
                 unit.status = "pending"
                 return
             if result.budget_exceeded:
@@ -1462,15 +1507,15 @@ async def run_job(
     try:
         while job.status == "running":
             if recheck_task is None and recheck_ready():
-                recheck_task = asyncio.create_task(recheck())
+                recheck_task = asyncio.create_task(guarded())
             unit = job.next_pending()
             if unit is not None and not context.should_stop() and not pool.halted:
                 if len(active) < MAX_PARALLEL_UNITS and can_share(unit):
                     unit.status = "running"
-                    active[asyncio.create_task(process(unit, True))] = unit
+                    active[asyncio.create_task(guarded(unit, True))] = unit
                     continue
                 if not active:
-                    await process(unit, False)
+                    await guarded(unit)
                     continue
             waiting = {*active, *([recheck_task] if recheck_task else [])}
             if not waiting:
