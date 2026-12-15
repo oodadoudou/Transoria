@@ -80,13 +80,17 @@ export function TermPrompt({ item, busy, onConfirm, onLater }: {
         <div>{item.dst}</div>
       </details>
       <div className={styles.termChoices}>
-        {item.candidates.map(word => (
-          <button type="button" className={styles.jobBtn} key={word} aria-pressed={word === value}
-            onClick={() => setValue(word)}>{word}</button>
-        ))}
-        <input aria-label={m.termDst} value={value} onChange={event => setValue(event.target.value)} />
-        <button type="submit" className={styles.jobBtnPrimary} disabled={busy || !value.trim()}>{m.decideTerm}</button>
-        <button type="button" className={styles.jobBtn} disabled={busy} onClick={onLater}>{m.termLater}</button>
+        <div className={styles.termCandidates}>
+          {item.candidates.map(word => (
+            <button type="button" className={styles.jobBtn} key={word} title={word} aria-pressed={word === value}
+              onClick={() => setValue(word)}>{word}</button>
+          ))}
+        </div>
+        <div className={styles.termActions}>
+          <input aria-label={m.termDst} value={value} onChange={event => setValue(event.target.value)} />
+          <button type="button" className={styles.jobBtn} disabled={busy} onClick={onLater}>{m.termLater}</button>
+          <button type="submit" className={styles.jobBtnPrimary} disabled={busy || !value.trim()}>{m.decideTerm}</button>
+        </div>
       </div>
     </form>
   );
@@ -601,11 +605,7 @@ export function AssistantPage() {
                   {m.jobPause}
                 </button>
               ) : null}
-              {!session.running && termQuestions.length ? (
-                !termPrompt && <button type="button" className={styles.jobBtnPrimary} onClick={() => setDeferredTerms([])}>
-                  {m.decideTerm}
-                </button>
-              ) : !session.running && job.status === "paused" && job.pause_reason === "target_changed" ? (
+              {!session.running && !termQuestions.length && job.status === "paused" && job.pause_reason === "target_changed" ? (
                 <button
                   type="button"
                   className={styles.jobBtnPrimary}
@@ -613,7 +613,7 @@ export function AssistantPage() {
                 >
                   {m.confirmVersionChange}
                 </button>
-              ) : !session.running && job.pause_reason === "budget_exceeded" ? (
+              ) : !session.running && !termQuestions.length && job.pause_reason === "budget_exceeded" ? (
                 <>
                   <label>{m.jobBudget}
                   <input type="number" min={job.tokens_used + 1} value={resumeBudget}
@@ -624,7 +624,7 @@ export function AssistantPage() {
                     {m.jobResume}
                   </button>
                 </>
-              ) : !session.running && job.status === "paused" && (job.counts.pending > 0 || job.pause_reason === "term_confirmation") ? (
+              ) : !session.running && !termQuestions.length && job.status === "paused" && (job.counts.pending > 0 || job.pause_reason === "term_confirmation") ? (
                 <button type="button" className={styles.jobBtnPrimary} onClick={() => void session.runJobAction("resume")}>
                   {m.jobResume}
                 </button>
@@ -647,13 +647,6 @@ export function AssistantPage() {
             </span>
           </div>
         ) : null}
-        {termPrompt && (
-          <TermPrompt key={termPrompt.id} item={termPrompt} busy={busy}
-            onConfirm={value => void resolveUncertainty(termPrompt.id, "decide_term", {
-              term_src: termPrompt.term, term_dst: value, work: termPrompt.work, scope: "work",
-            })}
-            onLater={() => setDeferredTerms(current => [...current, termPrompt.id])} />
-        )}
         {chatStart !== undefined ? (
           <ProgressPlan key={`chat-${session.sessionId}-${chatStart}`} events={session.events}
             chatStart={chatStart} doing={session.doing} stopping={session.stopping} />
@@ -688,6 +681,17 @@ export function AssistantPage() {
         <div className={styles.composerWrap}>
           {message && <p role={success ? "status" : "alert"} className={success ? styles.successNotice : styles.error}>{message}</p>}
           <Composer
+            aboveInput={termPrompt ? (
+              <TermPrompt key={termPrompt.id} item={termPrompt} busy={busy}
+                onConfirm={value => void resolveUncertainty(termPrompt.id, "decide_term", {
+                  term_src: termPrompt.term, term_dst: value, work: termPrompt.work, scope: "work",
+                })}
+                onLater={() => setDeferredTerms(current => [...current, termPrompt.id])} />
+            ) : termQuestions.length > 0 && (
+              <button type="button" className={styles.termReopen} onClick={() => setDeferredTerms([])}>
+                {m.decideTerm} ({termQuestions.length})
+              </button>
+            )}
             draft={draft}
             wholeBook={wholeBook}
             onWholeBook={setWholeBook}

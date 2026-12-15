@@ -1698,13 +1698,49 @@
 .livePlanList [data-status="failed"] .planMark { color: var(--danger); }
 .livePlanList [data-status="doing"] .planMark { color: var(--ink); font-size: 9px; }
 
+/* Keep the choices and send controls in view when the plan, evidence and draft are all open. */
+.chat:has(.termPrompt, .termReopen) .scroll {
+  flex-basis: 0;
+  min-height: 30px;
+}
+
+.chat:has(.termPrompt, .termReopen) .progressPlan {
+  display: flex;
+  flex-direction: column;
+  min-height: 34px;
+  flex: 0 1 auto;
+}
+
+.composerWrap:has(.termPrompt, .termReopen) {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.composerWrap:has(.termPrompt, .termReopen) .composer {
+  min-height: 86px;
+}
+
+.composerWrap:has(.termPrompt, .termReopen) .composerBar {
+  flex: none;
+}
+
 .termPrompt {
-  padding: 8px 14px;
-  max-height: 26vh;
-  overflow: auto;
-  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  min-height: 82px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--panel-soft);
+  color: var(--ink);
   font-size: 13px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.termPrompt details {
+  min-height: 24px;
+  max-height: min(20vh, 154px);
+  overflow-y: auto;
 }
 
 .termPrompt summary {
@@ -1723,24 +1759,81 @@
   margin-top: 4px;
 }
 
-.termChoices {
+.termChoices,
+.termCandidates,
+.termActions {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
   align-items: center;
+  min-width: 0;
 }
 
-.termChoices button[aria-pressed="true"] {
-  border-color: var(--ink);
+.termChoices {
+  flex: none;
+  margin-top: 8px;
+  gap: 8px 12px;
 }
 
-.termChoices input {
-  width: 10em;
+.termCandidates {
+  overflow-x: auto;
   max-width: 100%;
+}
+
+.termActions {
+  flex: 1 0 262px;
+}
+
+.termActions input {
+  flex: 1 1 90px;
+  min-width: 0;
   border: 1px solid var(--hairline-strong);
-  border-radius: 6px;
-  padding: 3px 6px;
+  border-radius: 8px;
+  padding: 3px 8px;
   color: var(--ink);
   background: var(--panel);
+  font: inherit;
+}
+
+.termChoices button,
+.termActions input {
+  min-height: 30px;
+  max-width: 100%;
+  height: auto;
+  overflow-wrap: anywhere;
+}
+
+.termCandidates button {
+  flex: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.termCandidates button[aria-pressed="true"] {
+  border-color: var(--ink);
+  font-weight: 600;
+}
+
+.termReopen {
+  composes: jobBtnPrimary;
+  align-self: flex-end;
+}
+
+.composerWrap:has(.termPrompt, .termReopen) .input {
+  min-height: 38px;
+  max-height: 18vh;
+}
+
+@media (max-height: 680px) {
+  .chat:has(.termPrompt, .termReopen) .livePlanList { max-height: 9vh; }
+  .composerWrap:has(.termPrompt, .termReopen) .templateList {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .composerWrap:has(.termPrompt, .termReopen) .savedTemplate { flex: none; }
+}
+
+@media (max-height: 576px) {
+  .chat:has(.termPrompt, .termReopen) .scroll { min-height: 0; }
+  .chat:has(.termPrompt, .termReopen) .livePlanList { max-height: 20px; }
 }

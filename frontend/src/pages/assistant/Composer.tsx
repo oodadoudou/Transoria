@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { QuickPrompt } from "@/bridge";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
@@ -12,6 +12,7 @@ import styles from "./AssistantPage.module.css";
 const MAX_INPUT_HEIGHT = 220;
 
 interface ComposerProps {
+  aboveInput?: ReactNode;
   draft: string;
   onDraft: (text: string) => void;
   budget: string;
@@ -33,6 +34,7 @@ interface ComposerProps {
 }
 
 export function Composer({
+  aboveInput,
   draft,
   onDraft,
   budget,
@@ -63,13 +65,14 @@ export function Composer({
     trigger.current?.focus();
   }, menu);
 
+  const hasPrompt = Boolean(aboveInput);
   useEffect(() => {
     const node = inputRef.current;
     if (!node) return;
     node.style.height = "auto";
     node.style.height = `${Math.min(MAX_INPUT_HEIGHT, node.scrollHeight)}px`;
-    node.style.overflowY = node.scrollHeight > MAX_INPUT_HEIGHT ? "auto" : "hidden";
-  }, [draft]);
+    node.style.overflowY = hasPrompt || node.scrollHeight > MAX_INPUT_HEIGHT ? "auto" : "hidden";
+  }, [draft, hasPrompt]);
 
   useEffect(() => {
     if (!menu) return;
@@ -142,6 +145,7 @@ export function Composer({
           setEditing(null);
         }}
       />}
+      {aboveInput}
       <div className={styles.composer}>
         <textarea
           ref={inputRef}
