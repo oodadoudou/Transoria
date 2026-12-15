@@ -29,6 +29,7 @@ export {
 export type {
   AmbiguousWork,
   AssistantChange,
+  AssistantCheckpoint,
   AssistantContext,
   AssistantEvent,
   AssistantJobCoverage,

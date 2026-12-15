@@ -74,6 +74,7 @@ class ReviewBatchOutcome:
     gaps: Mapping[str, str] = field(default_factory=dict)
     # A complete review can leave a correction whose quoted wording cannot be located.
     placements: tuple[Placement, ...] = ()
+    context_names: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def format_gaps(self) -> tuple[str, ...]:
@@ -91,7 +92,7 @@ def _file_of(segment_id: str) -> str:
 
 def context_items(
     book: Sequence[ReviewItem], positions: Sequence[int], reviewed: set[str], size: int = 0,
-    hidden: Collection[str] = (),
+    hidden: Collection[str] = (), *, names: Mapping[str, str] | None = None,
 ) -> list[ReviewItem]:
     """``size`` widens the window to that many paragraphs on each side, across chapter files."""
 
@@ -99,8 +100,20 @@ def context_items(
     picked: dict[int, ReviewItem] = {}
     for position in positions:
         file_key = _file_of(book[position].segment_id)
-        for neighbour in range(position - before, position + after + 1):
-            if not 0 <= neighbour < len(book) or neighbour in picked:
+        window = range(max(0, position - before), min(len(book), position + after + 1))
+        name = (names or {}).get(book[position].segment_id, "")
+        excerpts = set()
+        # Opt-in entity lookup only. Preserve continuous context for scene, speaker or ambiguous requests.
+        if size > 20 and len(name) >= 2 and name in book[position].src:
+            for index in window:
+                item = book[index]
+                if (abs(index - position) > 20 and item.segment_id not in hidden
+                        and item.segment_id not in reviewed and name in item.src):
+                    excerpts.update(range(index - 2, index + 3))
+        for neighbour in window:
+            if excerpts and abs(neighbour - position) > 20 and neighbour not in excerpts:
+                continue
+            if neighbour in picked:
                 continue
             item = book[neighbour]
             if (item.segment_id in reviewed or item.segment_id in hidden
@@ -289,6 +302,7 @@ async def review_positions(
     strict_reply: bool = False,
     on_usage: Callable[[TokenUsage], None] | None = None,
     context_size: int = 0,
+    context_names: Mapping[str, str] | None = None,
     can_widen: bool = True,
     defer_widen: bool = False,
     collect_cast: bool = False,
@@ -303,7 +317,7 @@ async def review_positions(
     """``hidden`` paragraphs never appear as context; ``bare`` sends the targets with no context at all."""
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
-    context = [] if bare else context_items(book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT), hidden)
+    context = [] if bare else context_items(book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT), hidden, names=context_names)
     terms = matched_terms(glossary, [*items, *context])
     base_prompt = system_prompt
     if strict_reply:
@@ -318,8 +332,12 @@ async def review_positions(
             system_prompt += (
                 "\nIf an item cannot be judged from the supplied paragraphs, output "
                 '{"id": "<id>", "more_context": <paragraphs needed on each side>} for it instead of guessing; '
-                f"it is sent again once with up to {MAX_CONTEXT} paragraphs on each side."
+                f"Use the smallest sufficient radius (up to {MAX_CONTEXT}, one follow-up). "
+                'Only for name lookup, add "context_name" copied from src for nearby dialogue and distant mentions. '
+                "Omit it for continuous context, speaker or scene questions."
             )
+        if context_names:
+            system_prompt += "\n[Context] can include separated excerpts around names. Do not infer adjacency across gaps."
         if allowed_issues:
             system_prompt += "\nFor this task, every edit and question must have an issue from: " + ", ".join(allowed_issues) + ". Skip other findings."
         if any(not item.src.strip() for item in items):
@@ -417,6 +435,7 @@ async def review_positions(
         edit_reply = "\n".join(findings).strip()
     questions: list[ContextQuestion] = []
     widen: dict[str, int] = {}
+    names: dict[str, str] = {}
     dropped = 0
     # Each item this reply cannot count as reviewed, and why; an item has at most one follow-up.
     gaps: dict[str, str] = {}
@@ -563,7 +582,15 @@ async def review_positions(
                 if not can_widen:
                     gaps.setdefault(sid, "evidence")
                 else:
-                    widen[sid] = wanted if type(wanted) is int and wanted > 0 else MAX_CONTEXT
+                    if isinstance(wanted, str) and len(wanted) <= 4 and wanted.isdecimal():
+                        wanted = int(wanted)
+                    radius = wanted if type(wanted) is int and wanted > 0 else MAX_CONTEXT
+                    name = record.get("context_name")
+                    if sid not in widen and isinstance(name, str) and 2 <= len(name) <= 40 and name in by_id[sid].src:
+                        names[sid] = name
+                    elif name != names.get(sid):
+                        names.pop(sid, None)
+                    widen[sid] = max(radius, widen.get(sid, 0))
                 continue
             if record.get("gap") == "evidence" and set(record) == {"id", "gap"}:
                 gaps.setdefault(sid, "evidence")
@@ -645,7 +672,7 @@ async def review_positions(
             review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
             on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
             collect_cast=collect_cast, picks=picks, confirmed_names=confirmed_names, hidden=hidden,
-            character_facts=character_facts,
+            character_facts=character_facts, context_names=None if context_size else names,
         )
         cast.extend(wider.cast)
         suggestions.extend(wider.suggestions)
@@ -658,7 +685,7 @@ async def review_positions(
     return ReviewBatchOutcome(
         reviewed=() if select else tuple(item.segment_id for item in items if item.segment_id not in gaps and item.segment_id not in pending),
         placements=tuple(p for p in placements if p.sid not in gaps and p.sid not in widen),
-        more_context=pending,
+        more_context=pending, context_names=names if pending else {},
         unresolved=tuple(sorted(gaps)),
         cast=tuple(row for row in cast if row[0] not in gaps),
         suggestions=tuple(suggestions),

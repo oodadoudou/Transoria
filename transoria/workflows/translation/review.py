@@ -29,6 +29,7 @@ from transoria.workflows.translation.review_evidence import (
     CharacterFact,
     removes_passage,
     unsupported_gender,
+    unverified_deletion,
 )
 
 ISSUE_TYPES: tuple[str, ...] = (
@@ -289,7 +290,7 @@ def duplicates_translated_sentence(original: str, suggested: str, source: str) -
 _PLACEHOLDER = re.compile(r"[�-]|[□■○●◯◇◆△▲☐]{2,}")
 _NAME_PAUSES = re.compile(r"[\s…‥·・.,，、\-—~～]+")
 _EVIDENCE_TAGS = frozenset({
-    "name_unsupported", "name_mismatch", "name_collision", "number_unsupported", "gender_unsupported", "name_ambiguous",
+    "name_unsupported", "name_mismatch", "name_collision", "deletion_unsupported", "number_unsupported", "gender_unsupported", "name_ambiguous",
 })
 
 
@@ -404,6 +405,8 @@ def gate_proposal(
             return ReviewRejection(suggestion, ("glossary_dropped",), dropped_term=term.dst)
     if removes_passage(item.dst, suggested):
         return ReviewRejection(suggestion, ("passage_removed",))
+    if unverified_deletion(item.dst, suggested, item.src, proposal.reason):
+        return ReviewRejection(suggestion, ("deletion_unsupported",))
     unsupported = _unsupported_tags(suggestion, item.src, confirmed_names)
     if unsupported:
         return ReviewRejection(suggestion, unsupported)

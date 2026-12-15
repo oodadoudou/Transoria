@@ -87,6 +87,7 @@ class Workspace:
     position: Mapping[str, int] = field(default_factory=dict, compare=False)
     glossary: Glossary | None = field(default=None, compare=False)
 
+    spelling_cache: dict[tuple[str, str, str], int] = field(default_factory=dict, compare=False)
     scan_cache: dict[tuple[str, str], list[tuple[str, str]]] = field(default_factory=dict, compare=False)
     term_cache: dict[tuple[str, str], list[Segment]] = field(default_factory=dict, compare=False)
     book_glossaries: dict[str, Glossary] = field(default_factory=dict, compare=False)
@@ -159,6 +160,7 @@ class Workspace:
                 return
             segments[pos] = replace(segments[pos], dst=value)
         self.scan_cache.clear()
+        self.spelling_cache.clear()
         self.term_cache.clear()
         self.segments = tuple(segments)
         self.books = {**self.books, book: replace(info, content_hash=after)}
@@ -178,6 +180,16 @@ class Workspace:
 
     def glossary_for(self, book: str) -> Glossary | None:
         return self.book_glossaries.get(book, self.glossary)
+
+    def spelling_count(self, book: str, term: str, spelling: str) -> int:
+        """Count reliable aligned paragraphs, never treating a popular translation as confirmed."""
+        key = book, term, spelling
+        if key not in self.spelling_cache:
+            self.spelling_cache[key] = sum(
+                1 for row in self.segments if row.book == book and row.alignment_reliable and not row.source_candidates
+                and term in row.src and spelling in row.dst
+            )
+        return self.spelling_cache[key]
 
     def name_basis(self, book: str, src: str, dst: str, old: str) -> str:
         """"decision" when the user's decision for ``src`` is ``dst`` and they said ``old`` is the same person.

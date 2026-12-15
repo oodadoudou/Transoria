@@ -1282,6 +1282,10 @@ export interface Messages {
     reviewByChapterHelp: string;
     jobBudget: string;
     jobResume: string;
+    checkpointFound: string;
+    checkpointFresh: string;
+    checkpointOpen: string;
+    checkpointReviewed: string;
     refusedTitle: string;
     refusedOpen: string;
     refusedHandled: string;

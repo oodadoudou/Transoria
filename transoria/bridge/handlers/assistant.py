@@ -60,7 +60,7 @@ from transoria.workflows.assistant.job import (
 )
 from transoria.workflows.assistant.discussion import checked_edit
 from transoria.workflows.assistant.holds import (
-    BULK, card_olds, confirms, decided, decision_for, introduced, makes, name_variants, narrows, old_name, redirect,
+    BULK, implicit_rename, card_olds, confirms, decided, decision_for, introduced, makes, name_variants, narrows, old_name, redirect,
     rename_key, supports,
 )
 from transoria.workflows.assistant.recheck import Rechecks
@@ -89,6 +89,7 @@ from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.merge import Edit, marks, merge, quoted, rivals
 from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, duplicates_translated_sentence
 from transoria.workflows.translation.review_placement import Placement
+from transoria.workflows.translation.review_evidence import changed_title_gender, unsupported_gender, unverified_deletion
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions, role_swap_parts
 
 if TYPE_CHECKING:
@@ -336,6 +337,14 @@ def _replaces(entry: Mapping[str, object], pending: Mapping[str, object]) -> boo
 
 _CONTINUE_REQUESTS = {"继续", "续查", "继续检查", "接着查", "resume", "continue", "keep going"}
 
+_RESUME_JOB = {"继续全书校对", "继续整书任务", "断点续查", "从断点继续", "续查未完成区间", "继续未完成", "续查",
+               "resume whole-book review"}
+
+
+def _is_resume(text: str) -> bool:
+    return text.strip().rstrip("。.!！").casefold() in _RESUME_JOB
+
+
 def _name_conflict(
     proposal: Proposal, entry: Mapping[str, object], known: dict[tuple[str, str], str]
 ) -> UncertaintyProposal | None:
@@ -464,6 +473,21 @@ def _refocus(question: dict[str, object], rows: list[dict[str, object]]) -> None
     )
 
 
+def _spelling_warning(item: Mapping[str, object], key: tuple[str, ...], workspace: Workspace) -> str:
+    _, term, new, old = key
+    book = str(item.get("source") or "")
+    if (len(old) < 2 or not item.get("src") or workspace.confirmed_name(book, term) == new
+            or item.get("basis") or term == old):
+        return ""
+    prior = workspace.spelling_count(book, term, old)
+    if prior < 5:
+        return ""
+    proposed = workspace.spelling_count(book, term, new)
+    if prior < 3 * max(proposed, 1):
+        return ""
+    return f"原文含「{term}」的段落中，「{old}」有 {prior} 段，「{new}」有 {proposed} 段。请核对是否指同一对象。"
+
+
 def _hold_repeated_renames(
     items: list[dict[str, object]], questions: list[dict[str, object]], workspace: Workspace,
 ) -> tuple[list[dict[str, object]], set[str], int]:
@@ -477,8 +501,11 @@ def _hold_repeated_renames(
     asked = 0
     for key, rows in groups.items():
         question = open_holds.get(key)
+        warning = ""
         if question is None and len({row["segment_id"] for row in rows}) < BULK:
-            continue
+            warning = _spelling_warning(rows[0], key, workspace)
+            if not warning:
+                continue
         if question is None:
             first = rows[0]
             segment = workspace.get(str(first["segment_id"]))
@@ -499,7 +526,7 @@ def _hold_repeated_renames(
             if not any(_same_change(row, old) for old in held):
                 held.append(row)
             moved.add(str(row["id"]))
-        question["missing_evidence"] = f"{len({row['segment_id'] for row in held})} 段相同改名，译名对应关系尚未确认。"
+        question["missing_evidence"] = warning or f"{len({row['segment_id'] for row in held})} 段相同改名，译名对应关系尚未确认。"
     return [item for item in items if item.get("id") not in moved], moved, asked
 
 
@@ -670,10 +697,18 @@ def build_assistant_handlers(
             # Reconcile after validating the whole batch. A later name claim can also affect an earlier pronoun fix.
             variants = name_variants([row for row in [*items, *waiting] if row.get("status") in {"pending", "accepted"}])
             incoming = name_variants([row for row in items if row["id"] in entry_of])
+            mappings = None
             kept = []
             for item in items:
                 index = variants if item["id"] in entry_of else incoming
                 if index and item.get("status") == "pending" and (question := _unconfirmed_name(item, index, workspace)):
+                    if mappings is None:
+                        mappings = list({key for row in [*items, *waiting] if not row.get("basis")
+                                         and not row.get("stale") and "conflict_dst" not in row
+                                         and row.get("status") == "pending" and (key := rename_key(row))})
+                    if key := implicit_rename(item, mappings):
+                        kept.append({**item, "term": key[1], "term_to": key[2]})
+                        continue
                     if original := entry_of.pop(item["id"], None):
                         skipped.append(original)
                     conflicts.append(question)
@@ -812,6 +847,7 @@ def build_assistant_handlers(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0,
             can_widen: bool = True, reason: str = "", request: str = "", parent: str = "", bare: bool = False,
             hidden: frozenset[str] = frozenset(), select: Sequence[Placement] = (),
+            context_names: Mapping[str, str] | None = None,
         ) -> ReviewBatchOutcome:
             nonlocal indexed
             if indexed is not workspace.segments:
@@ -836,6 +872,12 @@ def build_assistant_handlers(
                 prompts[key] = build_agent_review_prompt(
                     preset, source_language=source_language, target_language=target_language
                 )
+            info = workspace.books[first.book]
+            if info.character_facts:
+                text = " ".join(workspace.segments[pos].src + " " + workspace.segments[pos].dst for pos in positions)
+                facts = [f"{fact.name}（{fact.pronoun}）：{fact.evidence}" for fact in info.character_facts if fact.name in text]
+                if facts:
+                    brief += "\n人物依据（仅供核对，冲突时不推断）： " + "；".join(facts)
             collect = not select and "name" in issues and not session.steering
             if collect:
                 confirmed = {name for name, _ in workspace.books[first.book].core_names}
@@ -864,6 +906,7 @@ def build_assistant_handlers(
                     "id": request, "parent": parent, "event": "sent", "job": session.activity.get("job_id", ""),
                     "reason": reason, "targets": [workspace.segments[pos].segment_id for pos in positions],
                     "context": list(context_ids), "issues": list(issues), "prompt": digest,
+                    **({"context_radius": context, "name_lookup_ids": list(context_names or {})} if context else {}),
                 })
 
             def counted(usage: TokenUsage) -> None:
@@ -876,7 +919,7 @@ def build_assistant_handlers(
                     system_prompt=prompts[key],
                     review_brief=brief,
                     allowed_issues=tuple(issues),
-                    context_size=context, can_widen=can_widen, defer_widen=True,
+                    context_size=context, context_names=context_names, can_widen=can_widen, defer_widen=True,
                     strict_reply=True,
                     collect_cast=collect,
                     picks=recurring.picks(positions, issues) if recurring and not select else (),
@@ -1205,14 +1248,13 @@ def build_assistant_handlers(
         if explicit_mode != "chat":
             with session.store_lock:
                 saved = store.read_job(session)
-            if saved and (saved.status == "paused" or (saved.refused and saved.status in {"partial", "completed"})):
+            if saved and (saved.status in {"paused", "partial"} or (saved.refused and saved.status == "completed")):
                 request = text.strip().rstrip("。.!！").casefold()
                 with session.lock:
                     last_outcome = next((e["kind"] for e in reversed(session.events[:turn_start])
                                          if e["kind"] in {"job_checkpoint", "job_summary", "job_notice", "user", "turn_report", "assistant"}), "")
                 repeated = text.strip() in {saved.goal.strip(), saved.delegated_request.strip()}
-                if ((repeated and saved.status != "completed") or request in {"继续全书校对", "继续整书任务", "断点续查",
-                        "从断点继续", "resume whole-book review"} or
+                if ((repeated and saved.status != "completed") or _is_resume(text) or
                         (last_outcome in {"job_checkpoint", "job_summary", "job_notice"}
                          and request in {"继续", "续查", "resume", "continue"})):
                     if saved.status != "paused":
@@ -1439,7 +1481,14 @@ def build_assistant_handlers(
         raw_session = payload.get("session_id")
         if isinstance(raw_session, str) and raw_session:
             session = store.load(raw_session)
+            if _is_resume(text) and explicit_mode != "chat" and not session.running:
+                with session.store_lock:
+                    saved = store.read_job(session)
+                if not saved or not (saved.status in {"partial", "paused"} or (saved.status == "completed" and saved.refused)):
+                    raise BridgeError.invalid_argument("当前对话没有可继续的校对断点。", field="message")
         else:
+            if _is_resume(text) and explicit_mode != "chat":
+                raise BridgeError.invalid_argument("未找到可继续的校对断点，请从历史对话打开原任务。", field="message")
             identity = _identity(payload) if "identity" in payload else ""
             session = store.create(uuid.uuid4().hex[:12], text[:TITLE_CHARS].replace("\n", " "))
             raw_sources = payload.get("sources")
@@ -1521,8 +1570,15 @@ def build_assistant_handlers(
         if session.loop is not None and session.task is not None:
             session.loop.call_soon_threadsafe(session.task.cancel)
 
-    def sessions(_payload: Mapping[str, object]) -> dict[str, object]:
-        return {"sessions": store.summaries()}
+    def sessions(payload: Mapping[str, object]) -> dict[str, object]:
+        summaries = store.summaries()
+        sources = payload.get("sources")
+        if isinstance(sources, list) and all(isinstance(row, Mapping) for row in sources):
+            message = expect_string(payload, "message").strip()
+            resume = _is_resume(message)
+            checkpoint = store.find_checkpoint(summaries, sources, "" if resume else message)
+            return {"sessions": summaries, "checkpoint": {**checkpoint, "resume": resume} if checkpoint else None}
+        return {"sessions": summaries}
 
     def rename(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -2215,19 +2271,32 @@ def build_assistant_handlers(
                     # Older sessions and restored alternatives may predate the batch reconciliation.
                     waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
                     variants = name_variants([*items, *waiting])
-                    suspects = [item for item in picked if any(introduced(item, variants))]
+                    suspects = [item for item in picked if item.get("kind") == "text" and (
+                        any(introduced(item, variants)) or rename_key(item)
+                        or changed_title_gender(item["original_dst"], item["suggested_dst"], item.get("src", ""))
+                        or unverified_deletion(item["original_dst"], item["suggested_dst"],
+                                               item.get("src", ""), item.get("reason", ""))
+                    )]
                     if suspects:
                         with session.lock:
                             sources = [dict(source) for source in session.sources]
                         workspace, _ = load_workspace(service, sources, tasks)
                         workspace.decisions = tuple(decisions)
                         for item in suspects:
-                            if _unconfirmed_name(item, variants, workspace):
-                                item.setdefault("conflict_dst", item["original_dst"])
+                            before, after = item["original_dst"], item["suggested_dst"]
+                            info = workspace.books.get(item["source"])
+                            reason, src = item.get("reason", ""), item.get("src", "")
+                            key = rename_key(item)
+                            if (_unconfirmed_name(item, variants, workspace)
+                                    or (key and _spelling_warning(item, key, workspace))
+                                    or unverified_deletion(before, after, src, reason)
+                                    or (changed_title_gender(before, after, src) and unsupported_gender(
+                                        before, after, src, reason, info.character_facts if info else ()))):
+                                item.setdefault("conflict_dst", before)
                                 picked.remove(item)
                                 result.skipped.append(str(item["id"]))
                         if result.skipped:
-                            result.warnings.append(f"{len(result.skipped)} 条建议引入了未确认的译名，请单独核对。")
+                            result.warnings.append(f"{len(result.skipped)} 条建议的译名、性别或删减依据不足，请单独核对。")
                 outdated = [item for item in picked if item.get("basis") and (
                     not makes(item, str(item.get("term_to") or ""))
                     or (item["basis"] == "decision"

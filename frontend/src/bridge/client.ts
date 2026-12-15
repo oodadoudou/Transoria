@@ -751,6 +751,13 @@ export interface AssistantSource {
   chapter_count?: number;
 }
 
+export interface AssistantCheckpoint {
+  session_id: string;
+  title: string;
+  reviewed: number;
+  resume: boolean;
+}
+
 export interface AssistantSessionSummary {
   session_id: string;
   title: string;
@@ -930,6 +937,9 @@ export const assistantBridge = {
   },
   stop(sessionId: string, activity?: AssistantPoll["activity"]): Promise<AssistantSessionSummary> {
     return call("assistant.stop", { session_id: sessionId, activity });
+  },
+  findCheckpoint(sources: AssistantSource[], message: string): Promise<{ checkpoint: AssistantCheckpoint | null }> {
+    return call("assistant.sessions", { sources, message });
   },
   sessions(): Promise<{ sessions: AssistantSessionSummary[] }> {
     return call("assistant.sessions", {});

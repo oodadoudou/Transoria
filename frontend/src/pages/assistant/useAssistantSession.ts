@@ -3,6 +3,7 @@ import {
   BridgeError,
   assistantBridge,
   type AmbiguousWork,
+  type AssistantCheckpoint,
   type AssistantEvent,
   type AssistantJobSnapshot,
   type AssistantPoll,
@@ -48,6 +49,10 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   const [usage, setUsage] = useState<AssistantUsage>(EMPTY_USAGE);
   const [context, setContext] = useState({ tokens: 0, window: 0 });
   const [sources, setSources] = useState<AssistantSource[]>([]);
+  const [checkpoint, setCheckpoint] = useState<(AssistantCheckpoint & {
+    choose: (action: "open" | "fresh" | "cancel") => void;
+  }) | null>(null);
+  useEffect(() => () => checkpoint?.choose("cancel"), [checkpoint, sessionId]);
   const [backup, setBackup] = useState<boolean | null>(null);
   const [job, setJob] = useState<AssistantJobSnapshot | null>(null);
   const [ambiguousWorks, setAmbiguousWorks] = useState<AmbiguousWork[]>([]);
@@ -207,6 +212,21 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
         const id = activeSession.current;
         setError(null);
         try {
+          if (!id && sources.length) {
+            const result = await assistantBridge.findCheckpoint(sources, text);
+            if (queue.version !== generation.current) return false;
+            const found = result.checkpoint;
+            if (found) {
+              // Hold the outbox until the user decides. Opening an old job never resumes it automatically.
+              const action = await new Promise<"open" | "fresh" | "cancel">((choose) => setCheckpoint({ ...found, choose }));
+              setCheckpoint(null);
+              if (queue.version !== generation.current || action === "cancel") return false;
+              if (action === "open") {
+                setSessionId(found.session_id);
+                return true;
+              }
+            }
+          }
           const started = await assistantBridge.send(text, id, sources, undefined, budget, wholeBook, proofread);
           if (queue.version !== generation.current) { void refreshSessions(); return true; }
           if (started.session_id !== id) {
@@ -320,6 +340,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   return {
     sessions,
     sessionId,
+    checkpoint,
     selectSession: setSessionId,
     newSession: () => setSessionId(null),
     events,

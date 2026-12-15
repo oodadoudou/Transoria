@@ -161,3 +161,59 @@ def redirect(entry: Mapping[str, object], new: str) -> dict[str, object] | None:
     if group.endswith(old):
         group = group[: -len(old)] + new
     return {**entry, "suggested_dst": after.replace(old, new), "term_to": new, **({"group": group} if group else {})}
+
+
+def _one_replacement(before: str, after: str, old: str, new: str) -> bool:
+    if new in before or after.count(new) != 1:
+        return False
+    start = after.index(new)
+    return before == after[:start] + old + after[start + len(new):]
+
+
+def implicit_rename(entry: Mapping[str, object], keys: Sequence[tuple[str, ...]]) -> tuple[str, ...] | None:
+    """Only attach a plain replacement to a mapping already stated for this work and old spelling."""
+    if (entry.get("kind") != "text" or entry.get("term") or entry.get("stale") or "conflict_dst" in entry
+            or entry.get("issue") in {"pronoun", "gender", "address"} or not entry.get("src")):
+        return None
+    work = str(entry.get("work") or "").casefold()
+    before = str(entry.get("original_dst") or "")
+    matches = {key for key in keys if len(key) == 4 and key[0] == work and len(key[3]) >= 2
+               and key[3] not in {"他们", "她们", "我们", "你们", "自己", "对方"}
+               and _one_replacement(before, str(entry.get("suggested_dst") or ""), key[3], key[2])
+               and supports(entry, key[1])}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def group_legacy_questions(questions: list[dict]) -> list[dict]:
+    """Project old per-paragraph questions onto their open hold without mutating files on read."""
+    cards = {tuple(q["hold"]): q for q in questions if q.get("status") == "open" and q.get("hold") and q.get("held")}
+    if not cards:
+        return questions
+    indexed = {key: {row["segment_id"]: row for row in card["held"]} for key, card in cards.items()}
+    kept = []
+    for q in questions:
+        term = q.get("term")
+        options, targets = q.get("replacements") or [], q.get("candidates") or []
+        if (q.get("status") != "open" or q.get("hold") or not term or len(options) != 1 or len(targets) != 1
+                or q.get("question") != f"{term}：未确认的译名「{targets[0]}」"):
+            kept.append(q)
+            continue
+        row = {field: q.get(field, "") for field in ("at", "source", "source_label", "work", "segment_id",
+                                                     "ref_segment_id", "src", "reason")}
+        row.update(id="mapped-" + q["id"], target_segment_id=q["segment_id"], kind="text", status="pending",
+                   original_dst=q["dst"], suggested_dst=options[0], issue="name")
+        key = implicit_rename(row, [k for k in cards if k[1:3] == (term, targets[0])])
+        if not key:
+            kept.append(q)
+            continue
+        card = cards[key]
+        existing = indexed[key].get(row["segment_id"])
+        if existing:
+            if existing["original_dst"] != q["dst"] or existing["suggested_dst"] != options[0]:
+                kept.append(q)
+            continue
+        row.update(term=term, term_to=targets[0], quotes=[key[3]])
+        card["held"].append(row)
+        indexed[key][row["segment_id"]] = row
+        card["missing_evidence"] = f"{len(indexed[key])} 段相同改名，译名对应关系尚未确认。"
+    return kept

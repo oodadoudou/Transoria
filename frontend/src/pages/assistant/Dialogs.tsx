@@ -68,12 +68,12 @@ function ChangeItem({ item, kind, partial, onReveal }: {
   </div>;
 }
 
-function Shell({ title, onClose, children, foot }: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
+function Shell({ title, onClose, children, foot, compact }: { compact?: boolean; title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
   const m = useMessages().assistant;
   useEscapeKey(onClose);
   return (
     <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-label={title} onClick={onClose}>
-      <div className={`${styles.dialog} ${children ? styles.dialogResizable : ""}`.trim()} onClick={(event) => event.stopPropagation()}>
+      <div className={`${styles.dialog} ${children && !compact ? styles.dialogResizable : ""}`.trim()} onClick={(event) => event.stopPropagation()}>
         <div className={styles.dialogHead}>
           <span>{title}</span>
           <button type="button" className={styles.dialogClose} aria-label={m.close} title={m.close} onClick={onClose}>
@@ -236,6 +236,21 @@ export function ContextDialog({
           </section>
         </div>
       ) : null}
+    </Shell>
+  );
+}
+
+export function CheckpointDialog({ title, reviewed, resume, choose }: {
+  title: string; reviewed: number; resume: boolean; choose: (action: "open" | "fresh" | "cancel") => void;
+}) {
+  const m = useMessages().assistant;
+  return (
+    <Shell compact title={m.checkpointFound} onClose={() => choose("cancel")} foot={<>
+      {!resume && <Button variant="ghost" onClick={() => choose("fresh")}>{m.checkpointFresh}</Button>}
+      <Button onClick={() => choose("open")}>{m.checkpointOpen}</Button>
+    </>}>
+      <div style={{ overflowWrap: "anywhere" }}>{title}</div>
+      <span>{m.checkpointReviewed.replace("{n}", reviewed.toLocaleString())}</span>
     </Shell>
   );
 }

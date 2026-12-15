@@ -20,8 +20,8 @@ from transoria.workflows.translation.review import duplicates_translated_sentenc
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.books import matches_previous_edition
 from transoria.workflows.assistant.discussion import RequestSlots
-from transoria.workflows.assistant.holds import card_olds
-from transoria.workflows.assistant.job import JobState
+from transoria.workflows.assistant.holds import card_olds, group_legacy_questions
+from transoria.workflows.assistant.job import CoverageLedger, JobState
 from transoria.workflows.assistant.relations import pending_cast, relation_rows
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
@@ -59,6 +59,8 @@ def _legacy_alignment_end(item: Mapping[str, object]) -> str:
 
 def _bulk_choice(item: Mapping[str, object]) -> str:
     if item.get("status") != "open" or item.get("hold") or item.get("alignment_end_id"):
+        return ""
+    if item.get("term") and "未确认的译名" in str(item.get("question") or ""):
         return ""
     if failed_identity_check(str(item.get("missing_evidence") or "")):
         return ""
@@ -349,6 +351,15 @@ class Session:
         raise BridgeError.not_found("source is no longer in the workspace.", details={"source": source_id})
 
 
+def _source_signature(rows: Sequence[Mapping[str, object]]) -> list[tuple[str, ...]]:
+    """Compare local paths, task identities and pairing roles, not per-session source IDs."""
+    sources, _ = suggest_workspace_roles([dict(row, id=row.get("id") or str(i)) for i, row in enumerate(rows, 1)])
+    keys = {str(r["id"]): str(r.get("path") or r.get("task_id") or "") for r in sources}
+    fields = ("kind", "role", "work", "volume", "reference_path")
+    return sorted(tuple(str(row.get(k) or "") for k in fields)
+                  + (keys[str(row["id"])], keys.get(str(row.get("pair_with")), "")) for row in sources)
+
+
 class SessionStore:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -405,6 +416,33 @@ class SessionStore:
             with session.lock:
                 found[session.id] = session.summary()
         return sorted(found.values(), key=lambda item: str(item.get("updated_at", "")), reverse=True)
+
+    def find_checkpoint(
+        self, summaries: Sequence[Mapping[str, object]], sources: Sequence[Mapping[str, object]], goal: str,
+    ) -> dict[str, object] | None:
+        """Offer the newest matching job. Never load a session or change its recovery state."""
+        if not any(row.get("path") or row.get("task_id") for row in sources):
+            return None
+        signature = _source_signature(sources)
+        for meta in summaries:
+            sid = str(meta.get("session_id") or "")
+            if not sid.isalnum() or meta.get("sources") != len(sources):
+                continue
+            directory = self.directory(sid)
+            data = _read_json(directory / JOB_FILE)
+            if not data.get("id") or data.get("status") not in {"running", "paused", "partial"}:
+                continue
+            if goal and goal not in (data.get("goal"), data.get("delegated_request")):
+                continue
+            rows = _read_json(directory / SESSION_FILE).get("sources")
+            if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+                continue
+            if _source_signature(rows) != signature:
+                continue
+            coverage = CoverageLedger.from_dict(data.get("coverage"))
+            reviewed = {key for books in coverage.reviewed_by_check.values() for ids in books.values() for key in ids}
+            return {"session_id": sid, "title": str(meta.get("title") or data.get("goal") or ""), "reviewed": len(reviewed)}
+        return None
 
     def delete(self, session_id: str) -> None:
         with self._lock:
@@ -572,7 +610,7 @@ class SessionStore:
         data = _read_json(session.directory / UNCERTAINTIES_FILE)
         items = [dict(item) for item in data.get("items") or [] if isinstance(item, Mapping)]
         decisions = [dict(item) for item in data.get("term_decisions") or [] if isinstance(item, Mapping)]
-        return items, decisions
+        return group_legacy_questions(items), decisions
 
     def write_uncertainties(
         self,

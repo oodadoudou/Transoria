@@ -21,7 +21,7 @@ import { discussionTopic } from "./discussionTopic";
 import { Chat } from "./Chat";
 import { ProgressPlan } from "./ProgressPlan";
 import { Composer } from "./Composer";
-import { BackupDialog, ChangesDialog, RefusalsDialog, ContextDialog, compactNumber } from "./Dialogs";
+import { BackupDialog, CheckpointDialog, ChangesDialog, RefusalsDialog, ContextDialog, compactNumber } from "./Dialogs";
 import { localId } from "./ProposalCard";
 import { Proposals } from "./Proposals";
 import { Sessions } from "./Sessions";
@@ -728,6 +728,7 @@ export function AssistantPage() {
           error={identityReady ? identityError : m.restartForPrompt}
         />
       ) : null}
+      {session.checkpoint && <CheckpointDialog {...session.checkpoint} />}
       {pending ? <BackupDialog onChoose={(value) => void chooseBackup(value)} onClose={() => setPending(null)} /> : null}
       {picker ? (
         <QuickSwitchModal

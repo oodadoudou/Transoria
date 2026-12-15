@@ -20,6 +20,14 @@ class CharacterFact:
 _IDENTIFICATION = re.compile(
     r"(?<![가-힣])([가-힣]{2,5}?)(?:이?라는|이?란) (남자|여자)(?=[은는이가을를의에와도였]|[^가-힣]|$)"
 )
+# Require the grammatical subject to recur elsewhere. Metaphors, vocatives and
+# isolated descriptions (including nicknames and occupations) do not identify a person.
+_DIRECT = re.compile(r"(?<![가-힣])([가-힣]{2,5}?)(?:은|는|이|가) (?:한 )?(남자|여자|사내)(?:다|였다|이었다|입니다)(?=[.!?。…\s”]|$)")
+_LIFETIME = re.compile(
+    r"(?<![가-힣])(사내|남자|여자)로 (?:[가-힣0-9]{1,5} )?(?:평생을?|일생을?|년을?) 살아온 ([가-힣]{2,5}?)[이가은는](?![가-힣])"
+)
+_NAMED_ADDRESS = re.compile(r"(?<![가-힣])([가-힣]{2,5}?)\s*씨(?=[은는이가을를의에와도]|[^가-힣]|$)")
+_TITLES = re.compile("先生|小姐|女士|夫人")
 _KOREAN_PRONOUN = re.compile(r"(?<![가-힣])(?:그녀(?:는|가|를|의|에게|도|와)?|그(?:는|가|를|의|에게|도|와))(?![가-힣])")
 _ZH_PRONOUN = re.compile("[他她它祂]")
 _SUBJECT = re.compile(r"(?<![가-힣])([가-힣]{2,5})[이가은는](?![가-힣])")
@@ -36,15 +44,46 @@ def confirmed_facts(rows: Iterable[dict[str, str]]) -> tuple[CharacterFact, ...]
 
 def source_facts(lines: Iterable[str]) -> tuple[CharacterFact, ...]:
     facts = {}
-    subjects = set()
-    for line in lines:
-        subjects.update(_SUBJECT.findall(line))
-        for match in _IDENTIFICATION.finditer(line):
-            name, word = match.groups()
-            pronoun = "他" if word == "남자" else "她"
-            facts.setdefault((name, pronoun), CharacterFact(name, pronoun, match.group()))
-    # Require a separate subject mention. An isolated description can also be a common noun.
-    return tuple(fact for fact in facts.values() if fact.name in subjects)
+    subjects: dict[str, set[int]] = {}
+    for index, line in enumerate(lines):
+        for name in _SUBJECT.findall(line):
+            subjects.setdefault(name, set()).add(index)
+        for pattern in (_IDENTIFICATION, _DIRECT, _LIFETIME):
+            for match in pattern.finditer(line):
+                name, word = match.groups()
+                if pattern is _LIFETIME:
+                    name, word = word, name
+                pronoun = "她" if word == "여자" else "他"
+                facts.setdefault((name, pronoun), (index, CharacterFact(name, pronoun, match.group())))
+    return tuple(fact for index, fact in facts.values() if subjects.get(fact.name, set()) - {index})
+
+
+def changed_title_gender(before: str, after: str, src: str) -> set[str]:
+    def genders(text: str) -> list[str]:
+        return ["他" if title == "先生" else "她" for title in _TITLES.findall(text)]
+    old, new = genders(before), genders(after)
+    if len(old) == len(new):
+        return {b for a, b in zip(old, new) if a != b}
+    # Adding a gendered title to a neutral Korean form of address also requires evidence.
+    neutral = _NAMED_ADDRESS.search(src)
+    return {p for p in new if new.count(p) > old.count(p) and (neutral or ("她" if p == "他" else "他") in old)}
+
+
+def unverified_deletion(before: str, after: str, src: str, reason: str) -> bool:
+    """A claim of absent material cannot be grounded by stitching disjoint quotations together."""
+    if not src or len(before) <= len(after):
+        return False
+    if not re.search(r"没有|没写|未(?:写|提|说|出现)|并无|原文(?:只|无|不)|增译|擅自|多译|多余|added|absent", reason, re.IGNORECASE):
+        return False
+    if not re.search("[가-힣]", src):
+        return False
+    quotes = re.findall(r"""[「『“‘"]([^」』”’"\n]+)[」』”’"]""", reason)
+    quoted = [q for q in quotes if re.search("[가-힣]", q)]
+    def clean(text: str) -> str:
+        return "".join(c for c in text if c.isalnum())
+    if quoted:
+        return any(clean(q) not in clean(src) for q in quoted)
+    return len(clean(before)) - len(clean(after)) >= 4
 
 
 def pronoun_swaps(before: str, after: str) -> set[str]:
@@ -61,14 +100,22 @@ def pronoun_swaps(before: str, after: str) -> set[str]:
 
 
 def unsupported_gender(before: str, after: str, src: str, reason: str, facts: Sequence[CharacterFact]) -> bool:
-    wanted = pronoun_swaps(before, after) & {"他", "她"}
+    titles = changed_title_gender(before, after, src)
+    wanted = (pronoun_swaps(before, after) & {"他", "她"}) | titles
     if not wanted:
         return False
     # A name must occur in this passage and be identified by the reviewer. Conflicts require a human.
-    known = {fact.pronoun for fact in facts if fact.name in reason and (
+    present = [fact for fact in facts if (
         re.search(r"(?<![가-힣])" + re.escape(fact.name) + r"(?=[은는이가을를의에와도]|[^가-힣]|$)", src)
         or fact.name in before
-    )}
+    )]
+    known = {fact.pronoun for fact in present if fact.name in reason}
+    if titles:
+        # Neither the speaker nor a bystander can supply the gender of an unknown addressee.
+        addressed = set(_NAMED_ADDRESS.findall(src))
+        identified = {fact.name for fact in present if fact.name in reason}
+        return (known != wanted or len(wanted) != 1 or any(fact.pronoun not in wanted for fact in present)
+                or not addressed.issubset(identified))
     explicit = ["她" if p.startswith("그녀") else "他" for p in _KOREAN_PRONOUN.findall(src)]
     if known or explicit:
         if known.union(explicit) != wanted or len(wanted) != 1:

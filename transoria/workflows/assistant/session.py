@@ -945,7 +945,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     async def attempt(
         group: Sequence[int], brief: str, depth: int = 0, wider: int = 0, reason: str = "",
         parent: str = "", bare: bool = False, recheck: RecheckRequest | None = None,
-        *, followup: bool = False,
+        *, followup: bool = False, context_names: Mapping[str, str] | None = None,
     ) -> None:
         nonlocal reviewed, doubts, dropped, limit_hit
         nonlocal single_limits, truncations, truncated_tokens, truncated
@@ -959,6 +959,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         request = uuid.uuid4().hex[:12]
         options = {"context": wider or width, "issues": issues, "reason": reason, "request": request,
                    "parent": parent, "bare": bare, "hidden": frozenset(context.refused | context.isolated)}
+        if context_names and not width:
+            options["context_names"] = context_names
         if followup:
             options["can_widen"] = False
         spent: list[TokenUsage] = []
@@ -1158,7 +1160,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                     stats["context_requests"] += 1
                     stats["context_segments"] += len(extra)
                     await attempt(extra, brief, depth, max(width, *result.more_context.values()), "context", request,
-                                  recheck=recheck, followup=True)
+                                  recheck=recheck, followup=True, context_names=result.context_names)
         emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": reviewed, "total": len(positions)})
 
     async def run(group: Sequence[int], *, parent: str = "", wider: int = 0, bare: bool = False,
@@ -1265,7 +1267,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
 
 
 _EVIDENCE_GAPS = {
-    "gender_unsupported": "无法从本段原文或人物记录核实代词所指人物的性别",
+    "gender_unsupported": "无法从本段原文或人物记录核实代词或称谓所指人物的性别",
+    "deletion_unsupported": "删减所依据的引文与原文不符或不完整，请核对后决定",
     "name_ambiguous": "原文片段可能是谓词的一部分，尚不能确认是人名",
     "name_unsupported": "本段原文中没有理由所依据的名字",
     "name_mismatch": "改后的译名与声明的译名不一致",
@@ -1276,8 +1279,10 @@ _EVIDENCE_GAPS = {
 
 def failed_identity_check(reason: str) -> bool:
     # Old sessions retain the rejection description but not the original issue tag.
+    if reason == "无法从本段原文或人物记录核实代词所指人物的性别":
+        return True
     return any(reason == message for tag, message in _EVIDENCE_GAPS.items()
-               if tag.startswith(("name_", "number_")))
+               if tag.startswith(("name_", "number_", "gender_", "deletion_")))
 
 
 def _change_question(suggestion: ReviewSuggestion) -> str:
