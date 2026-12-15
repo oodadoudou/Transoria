@@ -17,6 +17,7 @@ from pathlib import Path
 from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
 from transoria.workflows.translation.review import duplicates_translated_sentence
+from transoria.workflows.translation.review_evidence import changed_title_gender, confirmed_facts, pronoun_swaps
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.books import matches_previous_edition
 from transoria.workflows.assistant.discussion import RequestSlots
@@ -482,20 +483,41 @@ class SessionStore:
         # A newly confirmed name must also protect against older pending edits in "accept all".
         confirmed: dict[tuple[str, str], set[str]] = {}
         protected: dict[str, set[str]] = {}
+        genders = {}
         for source in session.sources:
+            genders[str(source["id"])] = confirmed_facts(relation_rows(source.get("core_relations")))
             for row in [*relation_rows(source.get("core_relations")), *relation_rows(source.get("relation_drafts"))]:
                 if row["related"] and re.search(r"别名|昵称|化名|误称|错称|外号|假名|临时身份|alias|nickname|pseudonym", row["relation"], re.I):
                     protected.setdefault(str(source["id"]), set()).update(filter(None, (row["name"], row["translation"])))
             for row in relation_rows(source.get("core_relations")):
                 if row["translation"]:
                     confirmed.setdefault((str(source["id"]), row["name"]), set()).add(row["translation"])
+        by_book: dict[str, list[tuple[str, str]]] = {}
+        for (bid, name), forms in confirmed.items():
+            by_book.setdefault(bid, []).extend((name, word) for word in forms)
         for item in items:
             item.pop("core_conflict", None)
-            if item.get("status") != "pending" or (item.get("issue") != "name" and not item.get("term_to")):
+            if item.get("status") != "pending" or item.get("kind") != "text":
                 continue
             # A proposed normalization can remove an intentional identity even when term is missing.
             before, after = str(item.get("original_dst", "")), str(item.get("suggested_dst", ""))
             removed = {name for name in protected.get(str(item.get("source")), ()) if before.count(name) > after.count(name)}
+            # A late reply may label a rename as a wording change, without a term field.
+            removed.update(word for name, word in by_book.get(str(item.get("source")), ())
+                           if (name in (item.get("src") or "") or not item.get("src"))
+                           and len(word) >= 2 and before.count(word) > after.count(word))
+            facts = genders.get(str(item.get("source")), ())
+            if facts:
+                src = str(item.get("src") or "")
+                cited = str(item.get("reason") or "")
+                titles = changed_title_gender(before, after, src)
+                wanted = titles | (pronoun_swaps(before, after) & {"他", "她"})
+                if wanted:
+                    for fact in facts:
+                        addressed = titles and re.search(re.escape(fact.name) + r"\s*씨", src)
+                        if (fact.pronoun not in wanted and (fact.name in src or fact.name in before)
+                                and (fact.name in cited or addressed)):
+                            removed.add(f"{fact.name} · {fact.evidence}")
             if removed:
                 item["core_conflict"] = " / ".join(sorted(removed))
             if not item.get("term_to"):

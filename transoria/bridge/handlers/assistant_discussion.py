@@ -29,6 +29,7 @@ from transoria.workflows.assistant.discussion import (
     discuss,
     has_tool_markup,
 )
+from transoria.workflows.assistant.relations import relation_lines, relation_rows
 from transoria.workflows.assistant.session import quota_hint
 
 
@@ -353,6 +354,10 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                     spent[job.id] = spent.get(job.id, 0) + usage.total_tokens
                 write(thread)
 
+        def live_relations(books: set[str]) -> dict[str, tuple[str, ...]]:
+            with session.lock:
+                return {bid: relation_lines(relation_rows(session.source(bid).get("core_relations"))) for bid in books}
+
         def check_budget() -> None:
             if stop.is_set():
                 raise asyncio.CancelledError
@@ -389,7 +394,7 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                         generate=generate,
                         charge=charge,
                         trace=trace,
-                        others=tuple(cards[1:]),
+                        others=tuple(cards[1:]), live_relations=live_relations,
                         refused=set(job.refused) if job else set(),
                     )
                 )

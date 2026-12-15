@@ -322,7 +322,9 @@ async def review_positions(
     base_prompt = system_prompt
     if strict_reply:
         if collect_cast:
-            system_prompt = system_prompt.removesuffix(" Output nothing else.")
+            system_prompt = system_prompt.removesuffix(
+                "- Output nothing for items whose translation is correct. Output nothing else."
+            )
             system_prompt += "\nIf every [Review] item is reviewed and has no edits or questions, start with OK."
         else:
             system_prompt += "\nIf every [Review] item is reviewed and there are no findings, reply exactly OK."
@@ -357,8 +359,9 @@ async def review_positions(
     if strict_reply and collect_cast:
         system_prompt += (
             "\nPreserve intentional misnamings, dialect, nicknames and temporary identities. Check the speaker and scene. "
-            "Never normalize these to the legal name. Only for explicit new core identities or relationships, "
-            'append at most two JSON lines {"cast":["id","name","translation","relation","related"]} AFTER edits or OK. '
+            "Never normalize these to the legal name. While reviewing, record explicit core characters and "
+            "their relationships even when the translation is correct. When supported, add up to two JSON lines "
+            '{"cast":["id","name","translation","relation","related"]} before the final receipt or after OK. '
             "Copy names verbatim from the same target paragraph's src (dst if no src), translation from dst. "
             "Relation describes name relative to related in a few words (alias first for a nickname or pseudonym). "
             "Leave unknown fields empty. "

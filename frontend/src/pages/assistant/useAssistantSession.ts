@@ -261,6 +261,17 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     }
   }, []);
 
+  const changeRelations = useCallback(async (original: AssistantSource, next: AssistantSource) => {
+    if (!sessionId || !original.id || activeSession.current !== sessionId) return;
+    const version = generation.current;
+    const { source } = await assistantBridge.setRelations(
+      sessionId, original.id, next.core_relations ?? [], original.core_relations ?? [],
+    );
+    if (version !== generation.current) return;
+    setSources(current => current.map(item => item.id === source.id ? source : item));
+    void catchUp();
+  }, [sessionId, catchUp]);
+
   const changeSources = useCallback(
     async (next: AssistantSource[]) => {
       if (!sessionId) {
@@ -365,6 +376,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     remove,
     rename,
     changeSources,
+    changeRelations,
     relocateSource,
     runJobAction,
     catchUp,

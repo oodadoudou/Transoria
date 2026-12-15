@@ -280,6 +280,7 @@ async def discuss(
     refused: set[str],
     trace: Callable[[dict], None],
     others: tuple[dict, ...] = (),
+    live_relations: Callable[[set[str]], dict[str, tuple[str, ...]]] | None = None,
 ) -> tuple[str, dict | None]:
     anchors = [anchor]
     for other in others:
@@ -320,7 +321,7 @@ async def discuss(
         elif history or m["role"] == "user":
             history.append(ChatMessage(m["role"], content))
     # Keep all book and model-supplied data out of the system instruction.
-    history[0] = ChatMessage("user", json.dumps(data, ensure_ascii=False) + "\n\n" + history[0].content)
+    question = history[0].content
     edit_tool = _BATCH if others else _EDIT
     seen = set()
     final = recovery = False
@@ -332,6 +333,13 @@ async def discuss(
             prompt.append(_BATCH_PROMPT if others else GENERATE)
         if final:
             prompt.append(_RECOVER if recovery else _FINAL)
+        if live_relations:
+            current = live_relations(books)
+            if others:
+                data["relations_by_book"] = current
+            else:
+                data["relations"] = current.get(anchor.book, ())
+        history[0] = ChatMessage("user", json.dumps(data, ensure_ascii=False) + "\n\n" + question)
         started = time.monotonic()
         record = {"step": step + 1, "recovery": recovery}
         try:

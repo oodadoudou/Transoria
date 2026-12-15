@@ -24,6 +24,8 @@ def relation_rows(raw: object) -> list[dict[str, str]]:
         row = {key: item[key].strip() if isinstance(item.get(key), str) else "" for key in FIELDS}
         if not row["name"] or any(len(field) > 160 for field in row.values()):
             continue
+        if item.get("basis") in ("src", "dst"):
+            row["basis"] = item["basis"]
         rows.append({"kind": item["kind"], **row})
     return rows
 
@@ -82,16 +84,21 @@ async def draft_relations(
 
 
 def pending_cast(source: Mapping[str, object]) -> list[dict[str, str]]:
-    confirmed = {tuple(row[field] for field in FIELDS[:-1]) for row in relation_rows(source.get("core_relations"))}
+    settings = relation_rows(source.get("core_relations"))
+    confirmed = {(row["name"], row["relation"], row["related"]) for row in settings}
+    # A corrected draft retains the excerpt it came from. Do not re-offer that same assertion.
+    excerpts = {(row["name"], row["quote"], row["related"]) for row in settings if row["quote"]}
     rows = source.get("relation_drafts")
     if not isinstance(rows, list):
         return []
     return [
         row for row in rows[:MAX_ROWS]
-        if isinstance(row, dict) and row.get("kind") == "person" and row.get("basis") in ("src", "dst")
+        if isinstance(row, dict) and row.get("kind") in {"person", "term"} and row.get("basis") in ("src", "dst")
+        and (row["kind"] == "person" or row["basis"] == "src" and row.get("translation") and not row.get("related"))
         and all(isinstance(row.get(field), str) and len(row[field]) <= 160 for field in (*FIELDS, "evidence_id"))
         and row["name"] and row["name"] in row["quote"] and row["related"] in row["quote"]
-        and tuple(row[field] for field in FIELDS[:-1]) not in confirmed
+        and (row["name"], row["relation"], row["related"]) not in confirmed
+        and (row["name"], row["quote"], row["related"]) not in excerpts
     ]
 
 
@@ -121,7 +128,7 @@ def merge_cast(rows: Sequence[dict[str, str]], new: dict[str, str]) -> list[dict
     """Prefer actual edges over isolated mentions, independent of parallel completion order."""
     unique = {}
     for row in sorted([*rows, new], key=lambda item: (
-        not item["related"], item["basis"] != "src", item["name"], item["related"],
+        not item["related"], item["kind"] == "term", item["basis"] != "src", item["name"], item["related"],
         item["relation"], item["translation"], item["evidence_id"],
     )):
         key = (row["name"], row["translation"], row["relation"], row["related"])

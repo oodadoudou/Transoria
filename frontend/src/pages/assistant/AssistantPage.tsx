@@ -515,6 +515,11 @@ export function AssistantPage() {
           sources={session.sources}
           ambiguousWorks={session.ambiguousWorks}
           disabled={session.running}
+          onRelations={session.sessionId ? async (original, next) => {
+            await session.changeRelations(original, next);
+            void loadProposals();
+            void loadUncertainties();
+          } : undefined}
           onChange={(next, ambiguous) => {
             void session.changeSources(next).then(loadProposals);
             if (!session.sessionId && ambiguous) session.setAmbiguousWorks(ambiguous);

@@ -933,6 +933,9 @@ export const assistantBridge = {
   } = {}): Promise<DiscussionThread> {
     return call("assistant.discuss", { session_id: sessionId, key, action, ...extra });
   },
+  setRelations(sessionId: string, sourceId: string, rows: CoreRelation[], expected: CoreRelation[]): Promise<{ source: AssistantSource }> {
+    return call("assistant.set_relations", { session_id: sessionId, source_id: sourceId, rows, expected });
+  },
   draftRelations(source: AssistantSource): Promise<{ rows: CoreRelation[]; usage: AssistantUsage }> {
     return call("assistant.draft_relations", { source });
   },

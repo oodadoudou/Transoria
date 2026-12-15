@@ -22,6 +22,7 @@ interface SourcesProps {
   ambiguousWorks: AmbiguousWork[];
   disabled: boolean;
   onChange: (sources: AssistantSource[], ambiguous?: AmbiguousWork[]) => void;
+  onRelations?: (original: AssistantSource, next: AssistantSource) => Promise<void>;
   onRelocate?: (sourceId: string, path: string, confirmVersionChange?: boolean) => Promise<{ needs_confirm?: boolean; relocated?: boolean } | null>;
   onError: (message: string) => void;
 }
@@ -75,7 +76,7 @@ function groupByWork(sources: AssistantSource[], ambiguousWorks: AmbiguousWork[]
   return [...map.values()];
 }
 
-export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocate, onError }: SourcesProps) {
+export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelations, onRelocate, onError }: SourcesProps) {
   const m = useMessages().assistant;
   const [relationKey, setRelationKey] = useState<string>();
   const [menu, setMenu] = useState(false);
@@ -301,8 +302,12 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelocat
       ))}
       {relationTarget && (
         <RelationsDialog key={relationKey} running={disabled} target={relationTarget} sources={sources} onClose={() => setRelationKey(undefined)}
-          onConfirm={(next) => {
-            onChange(sources.map(item => item === relationTarget ? next : item));
+          onConfirm={async (original, next) => {
+            if (onRelations && original.id && (original.reference_path ?? null) === next.reference_path) {
+              await onRelations(original, next);
+            } else {
+              onChange(sources.map(item => item === relationTarget ? next : item));
+            }
             setRelationKey(undefined);
           }} />
       )}

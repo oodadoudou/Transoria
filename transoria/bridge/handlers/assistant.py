@@ -65,7 +65,7 @@ from transoria.workflows.assistant.holds import (
 )
 from transoria.workflows.assistant.recheck import Rechecks
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
-from transoria.workflows.assistant.relations import draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines
+from transoria.workflows.assistant.relations import MAX_ROWS, draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines, relation_rows
 from transoria.workflows.assistant.recurring import RecurringEdits
 from transoria.workflows.assistant.renames import is_rename, name_conflict, name_renames, title_change
 from transoria.workflows.assistant.session import (
@@ -607,6 +607,8 @@ def build_assistant_handlers(
 
     def sync_edits(session: Session, workspace: Workspace, *, consume: bool = True) -> None:
         # Only the worker touches its index. Writers enqueue successful publications.
+        with session.lock:
+            workspace.sync_relations(session.sources)
         for update in session.text_updates:
             workspace.apply_revision(*update)
         if consume:
@@ -821,6 +823,15 @@ def build_assistant_handlers(
                 if source.get("relation_drafts"):
                     source["relation_drafts"] = rows
 
+        def publish_cast(changed: set[str]) -> None:
+            with session.lock:
+                for source in session.sources:
+                    key = str(source["id"])
+                    if key in changed and (source.get("pair_with") or "") == workspace.books[key].pair_with:
+                        source["relation_drafts"] = pending_cast({**source, "relation_drafts": cast[key]})
+                        cast[key] = source["relation_drafts"]
+            store.persist(session)
+
         def save_cast(records: Sequence[tuple[str, ...]]) -> None:
             changed = set()
             for fields in records:
@@ -835,13 +846,50 @@ def build_assistant_handlers(
                         cast[segment.book] = merged
                         changed.add(segment.book)
             if changed:
-                with session.lock:
-                    for source in session.sources:
-                        key = str(source["id"])
-                        if key in changed and (source.get("pair_with") or "") == workspace.books[key].pair_with:
-                            source["relation_drafts"] = pending_cast({**source, "relation_drafts": cast[key]})
-                            cast[key] = source["relation_drafts"]
-                store.persist(session)
+                publish_cast(changed)
+
+        seeded: set[str] = set()
+
+        def seed_facts(book_id: str) -> None:
+            """Surface direct identifications already found locally, even if the model only returns OK."""
+            if book_id in seeded:
+                return
+            seeded.add(book_id)
+            facts = workspace.books[book_id].observed_facts
+            if not facts:
+                return
+            rows = workspace.book_segments(book_id)
+            for fact in facts[:MAX_ROWS]:
+                seg = next((r for r in rows if r.alignment_reliable and not r.source_candidates
+                            and fact.evidence in r.src), None)
+                if seg is None or len(fact.evidence) > 160:
+                    continue
+                quote = seg.src if len(seg.src) <= 160 else fact.evidence
+                row = {"kind": "person", "name": fact.name, "translation": "", "related": "",
+                       "relation": "男性" if fact.pronoun == "他" else "女性",
+                       "quote": quote, "basis": "src", "evidence_id": seg.segment_id}
+                cast[book_id] = merge_cast(cast[book_id], row)
+            publish_cast({book_id})
+
+        def suggest_attested_names(book: str, outcome: ReviewBatchOutcome) -> None:
+            # The proposed edit itself is never evidence. Require independent, already translated occurrences.
+            previous = cast[book]
+            for edit in outcome.suggestions:
+                name, dst = edit.term, edit.term_to
+                if (edit.issue != "name" or edit.reference_id or edit.segment_id not in outcome.reviewed
+                        or not (2 <= len(name) <= 64 and 2 <= len(dst) <= 64)
+                        or dst in edit.original_dst or title_change(edit.original_dst, edit.suggested_dst)
+                        or any(r["name"] == name for r in cast[book])
+                        or any(n == name for n, _ in workspace.books[book].core_names)
+                        or workspace.spelling_count(book, name, dst) < 2):
+                    continue
+                evidence = next((r for r in workspace.book_segments(book) if r.segment_id != edit.segment_id
+                                 and r.alignment_reliable and not r.source_candidates
+                                 and name in r.src and dst in r.dst), None)
+                if evidence and (row := grounded_cast((evidence.segment_id, name, dst, "", ""), evidence.src, evidence.dst)):
+                    cast[book] = merge_cast(cast[book], {**row, "kind": "term"})
+            if cast[book] != previous:
+                publish_cast({book})
 
         async def review_group(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0,
@@ -872,7 +920,13 @@ def build_assistant_handlers(
                 prompts[key] = build_agent_review_prompt(
                     preset, source_language=source_language, target_language=target_language
                 )
+            # A context/format follow-up may start after the user edits the graph.
+            with session.lock:
+                workspace.sync_relations(session.sources)
+                cast[first.book] = pending_cast(session.source(first.book))
             info = workspace.books[first.book]
+            if info.core_relations:
+                brief += "\n本书用户确认的核心关系（优先于未确认线索）： " + "；".join(info.core_relations)
             if info.character_facts:
                 text = " ".join(workspace.segments[pos].src + " " + workspace.segments[pos].dst for pos in positions)
                 facts = [f"{fact.name}（{fact.pronoun}）：{fact.evidence}" for fact in info.character_facts if fact.name in text]
@@ -880,10 +934,11 @@ def build_assistant_handlers(
                     brief += "\n人物依据（仅供核对，冲突时不推断）： " + "；".join(facts)
             collect = not select and "name" in issues and not session.steering
             if collect:
+                seed_facts(first.book)
                 confirmed = {name for name, _ in workspace.books[first.book].core_names}
                 text = "\n".join(workspace.segments[pos].src or workspace.segments[pos].dst for pos in positions)
                 relevant = [row for row in cast[first.book] if row["name"] not in confirmed and row["relation"]
-                            and (row["name"] in text or row["related"] in text)]
+                            and (row["name"] in text or (row["related"] and row["related"] in text))]
                 if relevant:
                     brief += "\n未确认关系线索，仅供核对，勿据此改名或判断性别：" + "；".join(relation_lines(relevant[:4]))
             request, started, spent = request or uuid.uuid4().hex[:12], time.monotonic(), []
@@ -945,6 +1000,8 @@ def build_assistant_handlers(
                     "code": getattr(exc, "code", "") or type(exc).__name__, **usage.to_dict(),
                 })
                 raise
+            if collect:
+                suggest_attested_names(first.book, outcome)
             store.log_review(session, {
                 "id": request, "event": "done", "seconds": round(time.monotonic() - started, 1),
                 "reviewed": list(outcome.reviewed), "unresolved": list(outcome.unresolved),
@@ -1666,12 +1723,39 @@ def build_assistant_handlers(
         records, ambiguous = suggest_workspace_roles(records)
         return {"sources": records, "errors": errors, "ambiguous_works": ambiguous}
 
+    def set_relations(payload: Mapping[str, object]) -> dict[str, object]:
+        """Publish only this target's settings; never replace the worker's evolving source list."""
+        session = session_of(payload)
+        bid = expect_string(payload, "source_id")
+        raw, expected = payload.get("rows"), payload.get("expected")
+        rows = relation_rows(raw)
+        if (not isinstance(raw, list) or len(raw) != len(rows) or not isinstance(expected, list)
+                or len(expected) != len(relation_rows(expected))):
+            raise BridgeError.invalid_argument("请检查关系表的名称、长度和类型。", field="rows")
+        with session.store_lock:
+            with session.lock:
+                source = session.source(bid)
+                if source.get("role") != "target" or source.get("kind") not in {"task", "epub", "txt"}:
+                    raise BridgeError.invalid_argument("只能修改目标书的核心关系。", field="source_id")
+                if relation_rows(source.get("core_relations")) != relation_rows(expected):
+                    raise BridgeError.invalid_argument("核心关系已更新，请重新打开核对。", field="expected")
+                if relation_rows(source.get("core_relations")) != rows:
+                    session.edit_revision += 1
+                source["core_relations"] = rows
+                source["relation_drafts"] = pending_cast(source)
+                session.updated_at = now()
+                result = dict(source)
+            store.persist(session)
+        return {"source": result}
+
     def set_sources(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         raw = payload.get("sources")
         if not isinstance(raw, list):
             raise BridgeError.invalid_argument("sources must be a list.", field="sources")
         with session.lock:
+            if session.running:
+                raise BridgeError.invalid_argument("运行中只能修改核心关系，不能更换文件或配对。", field="sources")
             skipped = session.update_sources([dict(item) for item in raw if isinstance(item, Mapping)])
             sources = [dict(item) for item in session.sources]
         _, ambiguous = suggest_workspace_roles(sources)
@@ -1883,6 +1967,8 @@ def build_assistant_handlers(
                 if term and workspace.confirmed_name(seg.book, term) not in ("", choice):
                     continue
                 if (entry["suggested_dst"] != after
+                        or any(len(dst) >= 2 and (src in seg.src or not seg.src) and seg.dst.count(dst) > after.count(dst)
+                               for src, dst in workspace.books[seg.book].core_names)
                         or any((word, name) != (term, choice) and workspace.confirmed_name(seg.book, word) != name
                                for word, name in introduced(entry, variants))
                         or any(_same_change(entry, old) for old in [*waiting, *rejected])):
@@ -2576,6 +2662,7 @@ def build_assistant_handlers(
         "assistant.delete": delete,
         "assistant.resolve_sources": resolve_sources,
         "assistant.set_sources": set_sources,
+        "assistant.set_relations": set_relations,
         "assistant.relocate_source": relocate_source,
         "assistant.set_backup": set_backup,
         "assistant.set_identity": set_identity,

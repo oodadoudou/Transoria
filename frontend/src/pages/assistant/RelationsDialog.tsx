@@ -68,7 +68,7 @@ function RelationGraph({ rows }: { rows: CoreRelation[] }) {
       return <div className={styles.coreBranch} key={name}>
         {node(name)}
         <div>{edges.map((row, i) => <div key={i} className={styles.coreEdge}>
-          <span>{row.relation}</span>{node(row.related)}
+          {row.related ? <><span>{row.relation}</span>{node(row.related)}</> : <div>{row.relation}</div>}
         </div>)}</div>
       </div>;
     })}
@@ -84,21 +84,38 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
   target: AssistantSource;
   sources: AssistantSource[];
   onClose: () => void;
-  onConfirm: (source: AssistantSource) => void;
+  onConfirm: (original: AssistantSource, next: AssistantSource) => Promise<void>;
 }) {
   const m = useMessages().assistant;
   const c = m.core;
-  const [rows, setRows] = useState(target.core_relations ?? []);
+  // Polls supply new drafts. Keep the edit buffer and its original version until explicit confirmation.
+  const [initial] = useState(target);
+  const [rows, setRows] = useState(initial.core_relations ?? []);
   const [path, setPath] = useState(target.reference_path ?? undefined);
   const [busy, setBusy] = useState(false);
-  const [graph, setGraph] = useState(running);
+  const [graph, setGraph] = useState(false);
   const [error, setError] = useState("");
   const [usage, setUsage] = useState(0);
-  useEscapeKey(onClose);
+  const close = () => { if (!busy) onClose(); };
+  useEscapeKey(close);
+
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onConfirm(initial, { ...target, reference_path: path ?? null, core_relations: rows });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const { original } = matchingReference(target, sources, path);
   const drafts = path === (target.reference_path ?? undefined)
-    ? (target.relation_drafts ?? []).filter(item => !rows.some(row => sameRelation(item, row)))
+    ? (target.relation_drafts ?? []).filter(item => !rows.some(row => sameRelation(item, row) ||
+        (row.quote && row.quote === item.quote && row.name === item.name && row.related === item.related)))
     : [];
   const update = (index: number, patch: Partial<CoreRelation>) =>
     setRows(current => current.map((row, i) => i === index ? { ...row, ...patch } : row));
@@ -129,11 +146,11 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
   };
 
   return (
-    <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-label={c.relations} onClick={onClose}>
+    <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-label={c.relations} onClick={close}>
       <div className={styles.dialog + " " + styles.dialogResizable} onClick={event => event.stopPropagation()}>
         <div className={styles.dialogHead}>
           <span className={styles.coreTitle} title={target.label}>{c.relations} · {target.label}</span>
-          <button type="button" className={styles.dialogClose} onClick={onClose} aria-label={m.cancel}><X size={16} /></button>
+          <button type="button" className={styles.dialogClose} onClick={close} aria-label={m.cancel}><X size={16} /></button>
         </div>
         <div className={styles.dialogBody}>
           <ReferenceSelect target={target} sources={sources} path={path} busy={busy || running} onChange={setPath} />
@@ -147,18 +164,18 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
           </div>
           {error && <div role="alert">{error}</div>}
           {drafts.length > 0 && <section>
-            <strong>{c.draft} · {drafts.length}</strong>
-            {graph ? <RelationGraph rows={drafts} /> : drafts.map((row, i) => (
-              <div className={styles.coreBar} key={i}>
+            <strong aria-live="polite">{c.draft} · {drafts.length}</strong>
+            {graph ? <RelationGraph rows={drafts} /> : drafts.map(row => (
+              <div className={styles.coreBar} key={JSON.stringify(row)}>
                 <details className={styles.coreQuote}>
                   <summary>{[row.name, row.translation && row.translation !== row.name && row.translation,
-                    row.relation && row.relation + " → " + row.related].filter(Boolean).join(" · ")}</summary>
+                    [row.relation, row.related].filter(Boolean).join(" → ")].filter(Boolean).join(" · ")}</summary>
                   {row.basis === "src" ? c.original : c.translation} · {row.quote}
                 </details>
-                {!running && <button type="button" className={styles.dialogClose} disabled={rows.length >= 24 || busy}
+                <button type="button" className={styles.dialogClose} disabled={rows.length >= 24 || busy}
                   title={c.add} aria-label={c.add + " " + row.name} onClick={() => setRows([...rows, row])}>
                   <Plus size={14} />
-                </button>}
+                </button>
               </div>
             ))}
           </section>}
@@ -172,28 +189,26 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
             {rows.map((row, index) => (
               <div key={index}>
                 <div className={styles.coreGrid}>
-                  <select disabled={running} aria-label={c.kind} className={styles.termInput} value={row.kind}
+                  <select disabled={busy} aria-label={c.kind} className={styles.termInput} value={row.kind}
                     onChange={event => update(index, { kind: event.target.value as CoreRelation["kind"] })}>
                     {(["person", "organization", "term"] as const).map(kind => <option key={kind} value={kind}>{c[kind]}</option>)}
                   </select>
-                  {fields.map(field => <input disabled={running} key={field} aria-label={c[field]} className={styles.termInput} value={row[field]}
+                  {fields.map(field => <input disabled={busy} key={field} aria-label={c[field]} className={styles.termInput} value={row[field]}
                     maxLength={160} onChange={event => update(index, { [field]: event.target.value })} />)}
-                  <button type="button" disabled={running} className={styles.dialogClose} aria-label={c.remove}
+                  <button type="button" disabled={busy} className={styles.dialogClose} aria-label={c.remove}
                     onClick={() => setRows(current => current.filter((_, i) => i !== index))}><X size={14} /></button>
                 </div>
                 {row.quote && <details className={styles.coreQuote}><summary>{row.basis === "dst" ? c.translation : c.original}</summary>{row.quote}</details>}
               </div>
             ))}
-            {!running && rows.length < 24 && <div><Button variant="ghost" onClick={() => setRows([...rows, emptyRow])}>
+            {rows.length < 24 && <div><Button variant="ghost" disabled={busy} onClick={() => setRows([...rows, emptyRow])}>
               <Plus size={14} />{c.add}</Button></div>}
           </>}
         </div>
-        {!running && <div className={styles.dialogFoot}>
-          <Button variant="ghost" onClick={onClose}>{m.cancel}</Button>
-          <Button disabled={busy || rows.some(row => !row.name.trim())} onClick={() => onConfirm({
-            ...target, reference_path: path ?? null, core_relations: rows,
-          })}>{c.confirm}</Button>
-        </div>}
+        <div className={styles.dialogFoot}>
+          <Button variant="ghost" disabled={busy} onClick={close}>{m.cancel}</Button>
+          <Button disabled={busy || rows.some(row => !row.name.trim())} onClick={() => void save()}>{c.confirm}</Button>
+        </div>
       </div>
     </ModalOverlay>
   );

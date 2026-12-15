@@ -177,6 +177,13 @@ class TurnContext:
     recheck: RecheckHooks | None = None
 
 
+def _relation_prompt(context: TurnContext) -> str:
+    context.refresh()
+    relations = [f"书 {book.id}：" + "；".join(book.core_relations)
+                 for book in context.workspace.books.values() if book.role == "target" and book.core_relations]
+    return "\n当前用户确认的核心关系（仅适用于对应书籍）：\n" + "\n".join(relations) if relations else ""
+
+
 async def _chat(context: TurnContext, request: ChatRequest) -> ChatResponse:
     try:
         return await context.client.chat(request)
@@ -285,7 +292,7 @@ async def run_turn(
         response = await _chat(
             context, ChatRequest(
                 model=context.model,
-                system_prompt=system_prompt,
+                system_prompt=system_prompt + _relation_prompt(context),
                 user_prompt="",
                 history=compact_tool_results(messages),
                 tools=tools,
@@ -364,7 +371,7 @@ async def summarize_partial_turn(
         system_prompt=build_system_prompt(
             books=len(context.workspace.books), tables=len(context.workspace.tables),
             instructions=context.instructions, identity=context.identity,
-        ),
+        ) + _relation_prompt(context),
         user_prompt="用用户的语言直接回复本轮要求。仅依据下列本轮记录，简述已核实的结果和未完成的部分。"
         "如果用户只是补充校对要求，直接确认其含义。搜索命中数不代表已审段数。\n"
         + user_text + "\n" + json.dumps(counts) + "\n" + "\n".join(samples),
@@ -1181,10 +1188,9 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 if not group:
                     return
             names = "；".join(decision_lines(launched, book.work))
-            relations = "；".join(book.core_relations)
             await attempt(group, "\n".join(filter(None, [
                 base_brief, recheck and f"工具专项：{recheck_focus(recheck.names)}",
-                relations and f"本书用户确认的核心关系：{relations}", names and f"用户确认的译名：{names}", defaults,
+                names and f"用户确认的译名：{names}", defaults,
                 _FORMAT_CORRECTION if followup and not wider else "",
             ])), reason="single_retry" if parent else "", parent=parent, wider=wider, followup=followup,
                 bare=bare or (len(group) == 1 and workspace.segments[group[0]].segment_id in context.isolated),

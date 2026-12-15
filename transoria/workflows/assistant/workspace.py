@@ -8,9 +8,14 @@ from pathlib import Path
 
 from transoria.domain import Language
 from transoria.workflows.assistant.holds import confirms, decided
+from transoria.workflows.assistant.relations import relation_lines, relation_rows
 from transoria.workflows.assistant.tables import TableData
 from transoria.workflows.translation.review import GlossaryTerm
-from transoria.workflows.translation.review_evidence import CharacterFact, source_facts
+from transoria.workflows.translation.review_evidence import (
+    CharacterFact,
+    confirmed_facts,
+    source_facts,
+)
 from transoria.workflows.translation.rules import Glossary, rule_flag
 
 
@@ -55,6 +60,7 @@ class BookInfo:
     core_relations: tuple[str, ...] = ()
     core_names: tuple[tuple[str, str], ...] = ()
     character_facts: tuple[CharacterFact, ...] = ()
+    observed_facts: tuple[CharacterFact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -136,10 +142,13 @@ class Workspace:
             local_keys = {term_key(item) for item in items}
             by_book[bid] = (*items, *(row for row in records if term_key(row) not in local_keys))
         all_records = (*records, *(item for items in (scoped or {}).values() for item in items))
+        indexed = {}
+        for info, _items in books:
+            facts = source_facts(originals.get(info.id, ()))
+            indexed[info.id] = replace(info, observed_facts=facts, character_facts=info.character_facts + facts)
         return cls(
             segments=segments,
-            books={info.id: replace(info, character_facts=info.character_facts + source_facts(originals.get(info.id, ())))
-                   for info, _items in books},
+            books=indexed,
             tables={table.id: table for table in tables},
             glossary_records=all_records,
             book_records={book.id: by_book.get(book.id, records) for book, _ in books},
@@ -147,6 +156,20 @@ class Workspace:
             position={segment.segment_id: index for index, segment in enumerate(segments)},
             glossary=Glossary.from_records(list(records)),
         )
+
+    def sync_relations(self, sources: Sequence[Mapping[str, object]]) -> None:
+        """Only the worker refreshes its index. Keep evidence, alignment and coverage intact."""
+        for source in sources:
+            bid = str(source.get("id") or "")
+            info = self.books.get(bid)
+            if info is None or info.role != "target":
+                continue
+            rows = relation_rows(source.get("core_relations"))
+            lines = relation_lines(rows)
+            names = tuple((row["name"], row["translation"]) for row in rows if row["translation"])
+            facts = confirmed_facts(rows) + info.observed_facts
+            if (lines, names, facts) != (info.core_relations, info.core_names, info.character_facts):
+                self.books = {**self.books, bid: replace(info, core_relations=lines, core_names=names, character_facts=facts)}
 
     def apply_revision(self, book: str, before: str, after: str, edits: Mapping[str, str]) -> None:
         """Publish only a known text-only successor. Keep the existing alignment and index."""
