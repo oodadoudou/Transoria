@@ -295,7 +295,9 @@ export function AssistantPage() {
     if (!text.trim() || session.stopping || session.activity?.kind === "compact" || !model) return false;
     const limit = Number(taskBudget);
     if (!Number.isSafeInteger(limit) || limit < 0) return false;
-    const sent = await session.send(text.trim(), limit, wholeBook, m.templates.some(t => t.proofread && text.trim() === t.text));
+    const preset = m.templates.find(t => t.proofread && (text.trim() === t.text ||
+      (t.proofread === "sample" && text.trim().startsWith(t.text))));
+    const sent = await session.send(text.trim(), limit, wholeBook, preset?.proofread ?? false);
     if (sent) setWholeBook(false);
     return sent;
   };
@@ -411,6 +413,7 @@ export function AssistantPage() {
   const message = session.error ?? notice;
   const success = !session.error && feedback?.success;
   const job = session.job;
+  const deepReview = m.templates.find(t => t.proofread === true);
   const refusals = job?.refusals;
   const ownsJob = !!job && session.activity?.kind === "job" && session.activity.job_id === job.id;
   const chatStart = session.activity?.kind === "chat" ? session.activity.from_seq : undefined;
@@ -524,7 +527,7 @@ export function AssistantPage() {
         {job ? (
           <div className={styles.jobStrip}>
             <div className={styles.jobStripMain}>
-              <span className={styles.jobStatus}>{m.wholeBookJob} · {jobStatusLabel}</span>
+              <span className={styles.jobStatus}>{job.sampling ? m.sampleJob : m.wholeBookJob} · {jobStatusLabel}</span>
               <span className={styles.jobProgress}>
                 {format(m.jobUnits, { done: job.counts.done, total: job.counts.total })}
                 {job.counts.failed > 0 && " · " + format(m.jobIncompleteRanges, { n: job.counts.failed })}
@@ -536,7 +539,10 @@ export function AssistantPage() {
                 {[
                   !!job.coverage.scanned_books.length && format(m.coverageScanned, { n: job.coverage.scanned_books.length }),
                   !!job.coverage.read_total && format(m.coverageRead, { n: job.coverage.read_total }),
-                  format(m.coverageReviewed, { n: [job.coverage.reviewed_total, job.units.reduce((n, unit) => n + unit.segment_count, 0)].join("/") }),
+                  job.sampling ? format(m.sampleProgress, {
+                    done: job.sampling.reviewed, planned: job.sampling.planned, checked: job.sampling.checked, total: job.sampling.total,
+                  }) : format(m.coverageReviewed, { n: [job.coverage.reviewed_total, job.units.reduce((n, unit) => n + unit.segment_count, 0)].join("/") }),
+                  !!job.inherited && format(m.sampleReused, { n: job.inherited }),
                   !!refusals?.edited && format(m.refusedEdited, { n: refusals.edited }),
                   !!refusals?.skipped && format(m.refusedSkipped, { n: refusals.skipped }),
                 ].filter(Boolean).join(" · ")}
@@ -582,6 +588,11 @@ export function AssistantPage() {
                   {m.jobRetryFailed}
                 </button>
               ) : null}
+              {!session.running && deepReview && job.sampling && job.sampling.reviewed > 0 &&
+                job.sampling.reviewed < job.sampling.total && ["paused", "partial", "completed"].includes(job.status) && (
+                <button type="button" className={styles.jobBtn} disabled={!model || busy}
+                  onClick={() => void send(deepReview.text)}>{m.sampleContinue}</button>
+              )}
               {!session.running && reviewTotal > 0 ? (
                 <button type="button" className={styles.jobBtn} onClick={() => openReview(pendingCount ? "proposals" : "uncertainties")}>
                   {m.openReview}

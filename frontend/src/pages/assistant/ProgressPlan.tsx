@@ -26,7 +26,7 @@ export function ProgressPlan(props: Props) {
       const progress = missing && unit.segment_count >= missing && (unit.status === "failed" || unit.status === "pending")
         ? format(m.jobProcessed, { n: `${unit.segment_count - missing}/${unit.segment_count}` }) : "";
       steps.push({
-        text: [multiBook && (unit.work || unit.target_label), title, part, progress].filter(Boolean).join(" · "),
+        text: [multiBook && (unit.work || unit.target_label), unit.expansion && m.sampleExpand, title, part, progress].filter(Boolean).join(" · "),
         error: unit.status === "failed" ? reviewFailureReason(unit.error, m) || status.failed : undefined,
         status: unit.status === "running" ? "doing" : unit.status,
       });

@@ -8,12 +8,13 @@ import json
 import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from transoria.llm.client import LlmRequestError
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage
+from transoria.workflows.assistant import sampling
 from transoria.workflows.assistant.holds import decision_lines
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
@@ -151,6 +152,10 @@ class WorkUnit:
     uncertainties: int = 0
     uncovered_ranges: list[dict[str, object]] = field(default_factory=list)
 
+    # Sparse targets are persisted only in job.json. Context and intervening paragraphs never earn receipts.
+    selected: list[str] = field(default_factory=list)
+    expansion: bool = False
+
     def label(self) -> str:
         if not self.start_id:
             return self.target_label or self.work or "工作区"
@@ -169,6 +174,7 @@ class WorkUnit:
             "start_id": self.start_id,
             "end_id": self.end_id,
             "segment_count": self.segment_count,
+            **({"expansion": True} if self.expansion else {}),
             "status": self.status,
             "attempts": self.attempts,
             "relays": self.relays,
@@ -191,6 +197,7 @@ class WorkUnit:
             start_id=str(data.get("start_id", "")),
             end_id=str(data.get("end_id", "")),
             segment_count=int(data.get("segment_count") or 0),
+            selected=list(data.get("selected") or []), expansion=bool(data.get("expansion")),
             status=str(data.get("status", "pending")),
             attempts=int(data.get("attempts") or 0),
             relays=int(data.get("relays") or 0),
@@ -236,6 +243,47 @@ class JobState:
     pending_turn: dict[str, object] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
+
+    samples: dict[str, sampling.BookSample] | None = None
+
+    inherited: dict[str, int] = field(default_factory=dict)
+    checked_terms: dict[str, list[str]] = field(default_factory=dict)
+
+    def inherit_sample(self, earlier: JobState, workspace: Workspace) -> None:
+        """A deep review credits completed general checks, never neighbours or name-only searches."""
+        if not earlier.samples or not set(self.issues) <= set(earlier.issues):
+            return
+        for bid, sample in earlier.samples.items():
+            info = workspace.books.get(bid)
+            if (not info or info.role != "target" or not info.content_hash
+                    or earlier.pinned_hashes.get(bid) != info.content_hash or info.pair_with != sample.reference):
+                continue
+            if sample.reference:
+                ref = workspace.books.get(sample.reference)
+                if not ref or not ref.content_hash or earlier.pinned_hashes.get(ref.id) != ref.content_hash:
+                    continue
+            verified = earlier.coverage.reviewed_for(earlier.focus, bid)
+            valid = {sid for sid in verified if (row := workspace.get(sid))
+                     and sample.evidence.get(sid) == sampling.evidence_key(row)}
+            full = valid.difference(sample.focus)
+            self.inherited[bid] = len(full)
+            self.coverage.record("review", sorted(full), self.focus)
+            self.checked_terms.update({sid: sample.focus[sid] for sid in valid - full})
+            self.refused.extend(sid for sid in earlier.refused if sid.startswith(bid + "/"))
+            self.refusal_resolutions.update({sid: earlier.refusal_resolutions[sid] for sid in self.refused
+                                             if sid in earlier.refusal_resolutions})
+            self.context_unavailable.extend(sid for sid in earlier.context_unavailable if sid.startswith(bid + "/"))
+        for unit in self.units:
+            ids = _unit_segment_ids(unit, workspace)
+            if ids and not _uncovered_ids(self, unit, ids):
+                unit.status = "done"
+
+    def sampling_report(self) -> dict:
+        if self.samples is None:
+            return {"inherited": sum(self.inherited.values())} if self.inherited else {}
+        reviewed = self.coverage.reviewed_by_check.get(self.focus, {})
+        planned = sum(u.segment_count for u in self.units if not u.expansion)
+        return {"sampling": sampling.summary(self.samples, reviewed, planned, self.status)}
 
     def next_pending(self) -> WorkUnit | None:
         return next((unit for unit in self.units if unit.status == "pending"), None)
@@ -286,6 +334,8 @@ class JobState:
             self.refusal_resolutions.pop(sid, None)
         pos = workspace.position.get(sid)
         for unit in self.units:
+            if unit.selected and sid not in unit.selected:
+                continue
             start = workspace.position.get(unit.start_id)
             end = workspace.position.get(unit.end_id)
             if pos is None or start is None or end is None or not start <= pos <= end:
@@ -320,6 +370,8 @@ class JobState:
         self.coverage.clear_book(book_id)
         # Records about paragraphs of the old edition do not carry over to the new one.
         prefix = f"{book_id}/"
+        self.inherited.pop(book_id, None)
+        self.checked_terms = {sid: keys for sid, keys in self.checked_terms.items() if not sid.startswith(prefix)}
         for name in ("refused", "retrying", "context_unavailable"):
             setattr(self, name, [sid for sid in getattr(self, name) if not sid.startswith(prefix)])
         self.refusal_resolutions = {sid: value for sid, value in self.refusal_resolutions.items()
@@ -330,7 +382,12 @@ class JobState:
         if new_hash:
             self.pinned_hashes[book_id] = new_hash
         # Chapter boundaries and segment IDs belong to a specific edition.
-        fresh = build_job(workspace, goal=self.goal, focus=self.focus, ranges=self.ranges, issues=self.issues)
+        fresh = build_job(workspace, goal=self.goal, focus=self.focus, ranges=self.ranges, issues=self.issues,
+                          sampled=self.samples is not None)
+        if self.samples is not None:
+            self.samples.pop(book_id, None)
+            if fresh.samples and book_id in fresh.samples:
+                self.samples[book_id] = fresh.samples[book_id]
         replacement = [unit for unit in fresh.units if unit.book_id == book_id]
         other_units = [unit for unit in self.units if unit.book_id != book_id]
         for unit in replacement:
@@ -384,6 +441,7 @@ class JobState:
             "current_unit": active.to_dict() if active else None,
             "units": [unit.to_dict() for unit in self.units],
             "coverage": self.coverage.summary(workspace),
+            **self.sampling_report(),
             "budget_tokens": self.budget_tokens,
             "tokens_used": self.tokens_used,
             "metrics": dict(self.metrics),
@@ -411,7 +469,10 @@ class JobState:
             "retrying": list(self.retrying),
             "context_unavailable": list(self.context_unavailable),
             "changed_sources": list(self.changed_sources),
-            "units": [unit.to_dict() for unit in self.units],
+            "units": [{**u.to_dict(), **({"selected": u.selected} if u.selected else {})} for u in self.units],
+            **({"samples": {bid: sample.to_dict() for bid, sample in self.samples.items()}}
+               if self.samples is not None else {}),
+            **({"inherited": self.inherited, "checked_terms": self.checked_terms} if self.inherited else {}),
             "coverage": self.coverage.to_dict(),
             "budget_tokens": self.budget_tokens,
             "tokens_used": self.tokens_used,
@@ -445,6 +506,9 @@ class JobState:
             context_unavailable=[str(item) for item in data.get("context_unavailable") or []],
             changed_sources=[str(item) for item in data.get("changed_sources") or []],
             units=[WorkUnit.from_dict(item) for item in data.get("units") or [] if isinstance(item, Mapping)],
+            inherited=dict(data.get("inherited") or {}), checked_terms=dict(data.get("checked_terms") or {}),
+            samples={bid: sampling.BookSample.from_dict(sample) for bid, sample in data["samples"].items()}
+                    if "samples" in data else None,
             coverage=CoverageLedger.from_dict(data.get("coverage") if isinstance(data.get("coverage"), Mapping) else None),
             budget_tokens=int(data.get("budget_tokens") or 0),
             tokens_used=int(data.get("tokens_used") or 0),
@@ -470,10 +534,12 @@ def build_job(
     sources: Sequence[Mapping[str, object]] = (),
     ranges: Sequence[Mapping[str, str]] = (),
     issues: Sequence[str] = (),
+    sampled: bool = False,
 ) -> JobState:
     """Builds an ordered work-unit queue: work -> target book -> chapter/segment range."""
 
     check = focus or ",".join(issues) or "proofread"
+    samples = {} if sampled else None
     units: list[WorkUnit] = []
     pinned: dict[str, str] = {}
     counter = 1
@@ -516,6 +582,9 @@ def build_job(
         if not by_chapter:
             add_gap(info.id, info.label, info.work, "目标文件没有可审段落。")
             continue
+        if samples is not None:
+            samples[info.id], selected = sampling.draw(by_chapter)
+            samples[info.id].reference = info.pair_with
         for chap, seg_ids in by_chapter.items():
             # Disjoint ranges in a chapter must never include the intervening text.
             chunks: list[list[str]] = []
@@ -525,6 +594,10 @@ def build_job(
                     chunks.append([])
                 chunks[-1].append(sid)
             for part, chunk in enumerate(chunks, 1):
+                if sampled:
+                    chunk = [sid for sid in chunk if sid in selected]
+                    if not chunk:
+                        continue
                 suffix = f"#{part}" if len(chunks) > 1 else ""
                 units.append(
                     WorkUnit(
@@ -537,7 +610,7 @@ def build_job(
                         chapter_title=headings.get(chap, ""),
                         start_id=chunk[0],
                         end_id=chunk[-1],
-                        segment_count=len(chunk),
+                        segment_count=len(chunk), selected=chunk if sampled else [],
                     )
                 )
                 counter += 1
@@ -554,7 +627,7 @@ def build_job(
         budget_tokens=max(0, budget_tokens),
         ranges=[dict(item) for item in ranges],
         issues=list(issues),
-        unsourced=[],
+        unsourced=[], samples=samples,
     )
 
 
@@ -569,12 +642,41 @@ def _is_transient_error(exc: LlmRequestError) -> bool:
 
 
 def _unit_segment_ids(unit: WorkUnit, workspace: Workspace) -> list[str]:
+    if unit.selected:
+        return unit.selected if all(sid in workspace.position for sid in unit.selected) else []
     start_pos = workspace.position.get(unit.start_id)
     end_pos = workspace.position.get(unit.end_id)
     if start_pos is None or end_pos is None:
         return []
     lo, hi = sorted((start_pos, end_pos))
     return [workspace.segments[pos].segment_id for pos in range(lo, hi + 1)]
+
+
+def _expand_sample(job: JobState, workspace: Workspace) -> set[str]:
+    """One local search after the sample drains. A retry can add new clues but never reschedule old hits."""
+    added = set()
+    for bid, sample in (job.samples or {}).items():
+        if not sample.clues or bid not in workspace.books:
+            continue
+        scheduled = {sid for u in job.units if u.book_id == bid for sid in u.selected}
+        hits = sample.expand(workspace.book_segments(bid), scheduled)
+        by_chapter = {}
+        for sid in hits:
+            row = workspace.get(sid)
+            by_chapter.setdefault(row.chapter, []).append(sid)
+        for chapter, ids in by_chapter.items():
+            info = workspace.books[bid]
+            title = next((u.chapter_title for u in job.units if u.book_id == bid
+                          and u.start_id and workspace.get(u.start_id).chapter == chapter), "")
+            for offset in range(0, len(ids), MAX_UNIT_SEGMENTS):
+                chunk = ids[offset:offset + MAX_UNIT_SEGMENTS]
+                job.units.append(WorkUnit(
+                    id=uuid.uuid4().hex[:12], book_id=bid, work=info.work or info.label, target_label=info.label,
+                    check=job.focus, chapter=chapter, chapter_title=title,
+                    start_id=chunk[0], end_id=chunk[-1], segment_count=len(chunk), selected=chunk, expansion=True,
+                ))
+                added.update(chunk)
+    return added
 
 
 def _job_scope(job: JobState, workspace: Workspace) -> set[str]:
@@ -838,6 +940,10 @@ async def run_job(
                 ids = [sid for sid in ids if sid in pending_ids]
                 if not ids:
                     return
+                if job.samples is not None:
+                    job.samples[unit.book_id].evidence.update({
+                        sid: sampling.evidence_key(context.workspace.get(sid)) for sid in ids
+                    })
                 pending_ids.difference_update(ids)
                 if isolated:
                     verified = isolated.intersection(ids)
@@ -876,6 +982,38 @@ async def run_job(
             unit.uncertainties += added
             return added
 
+        reviewer = context.reviewer
+        if job.samples is not None:
+            sample = job.samples[unit.book_id]
+
+            async def sampled_review(positions, brief, on_usage, **options):
+                rows = [context.workspace.segments[pos] for pos in positions]
+                brief += "\n抽检段落可能不相邻，按段落位置核对各自上下文，不要跨场景连接对话。"
+                if not options.get("reason"):
+                    options["reason"] = "sample_check" if unit.expansion else "sample"
+                if unit.expansion:
+                    brief += "\n" + sample.instruction(rows)
+                result = await context.reviewer.review(positions, brief, on_usage, **options)
+                if unit.expansion:
+                    return sample.scoped(result, rows)
+                sample.observe(result, rows)
+                return result
+
+            reviewer = replace(reviewer, review=sampled_review)
+        elif job.checked_terms:
+            async def remaining_review(positions, brief, on_usage, **options):
+                done = {sid: job.checked_terms[sid] for pos in positions
+                        if (sid := context.workspace.segments[pos].segment_id) in job.checked_terms}
+                if done:
+                    brief += "\n下列段落已专项核查对应名称或称谓，跳过这些词，继续检查其他内容：" + json.dumps(done, ensure_ascii=False)
+                result = await context.reviewer.review(positions, brief, on_usage, **options)
+                if not done:
+                    return result
+                return sampling.restrict_terms(result, [context.workspace.segments[pos] for pos in positions],
+                                               done, checking=False)
+
+            reviewer = replace(reviewer, review=remaining_review)
+
         unit_context = TurnContext(
             client=context.client,
             model=context.model,
@@ -884,7 +1022,8 @@ async def run_job(
             review_pool=pool if parallel else None,
             save=save_proposals,
             should_stop=context.should_stop,
-            reviewer=context.reviewer,
+            reviewer=reviewer,
+            scattered=bool(unit.selected or job.inherited.get(unit.book_id)),
             refresh=context.refresh,
             steering=context.steering,
             steering_seen=context.steering_seen,
@@ -895,7 +1034,7 @@ async def run_job(
             on_coverage=on_coverage,
             check_name=unit.check,
             review_scope=unit_id_set,
-            issues=tuple(job.issues),
+            issues=("name", "address", "mistranslation", "gender") if unit.expansion else tuple(job.issues),
             pending_review_ids=pending_ids,
             review_group_limit=2 if unit is resume_small else context.review_group_limit,
             review_brief=job.goal,
@@ -1005,7 +1144,7 @@ async def run_job(
 
             round_messages = list(previous_round)
             try:
-                if parallel or ((job.delegated_request or job.issues) and context.reviewer
+                if unit.selected or job.inherited or parallel or ((job.delegated_request or job.issues) and context.reviewer
                                 and not resume_history and not context.steering()):
                     result = await run_batch_unit(unit_context, targets[0], targets[-1],
                                                   f"{job.id}-{unit.id}-{job.rounds}-{unit.attempts}")
@@ -1287,6 +1426,15 @@ async def run_job(
                     continue
             waiting = {*active, *([recheck_task] if recheck_task else [])}
             if not waiting:
+                if job.samples and not context.should_stop() and not pool.halted and job.next_pending() is None:
+                    context.refresh()
+                    added = _expand_sample(job, context.workspace)
+                    if added:
+                        job_scope.update(added)
+                        total_segments += len(added)
+                        persist_job(job)
+                        context.emit("plan", {"steps": job.plan_steps()})
+                        continue
                 break
             finished, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
             for task in finished:
@@ -1353,6 +1501,7 @@ async def run_job(
             "pending_proposals": pending_prop,
             "open_uncertainties": open_unc,
             "coverage": job.coverage.summary(context.workspace),
+            **job.sampling_report(),
             "failed_ranges": failed_ranges,
         },
     )

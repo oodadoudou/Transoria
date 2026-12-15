@@ -200,7 +200,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
 
   const outbox = useRef({ version: -1, tail: Promise.resolve(), pending: new Set<string>() });
   const send = useCallback(
-    (text: string, budget: number, wholeBook: boolean, proofread: boolean): Promise<boolean> => {
+    (text: string, budget: number, wholeBook: boolean, proofread: boolean | "sample"): Promise<boolean> => {
       if (outbox.current.version !== generation.current) {
         outbox.current = { version: generation.current, tail: Promise.resolve(), pending: new Set<string>() };
       }
@@ -213,7 +213,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
         setError(null);
         try {
           if (!id && sources.length) {
-            const result = await assistantBridge.findCheckpoint(sources, text);
+            const result = await assistantBridge.findCheckpoint(sources, text, proofread === true);
             if (queue.version !== generation.current) return false;
             const found = result.checkpoint;
             if (found) {

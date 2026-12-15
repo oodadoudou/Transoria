@@ -240,12 +240,12 @@ export function ContextDialog({
   );
 }
 
-export function CheckpointDialog({ title, reviewed, resume, choose }: {
-  title: string; reviewed: number; resume: boolean; choose: (action: "open" | "fresh" | "cancel") => void;
+export function CheckpointDialog({ title, reviewed, resume, choose, sampled }: {
+  title: string; reviewed: number; resume: boolean; sampled?: boolean; choose: (action: "open" | "fresh" | "cancel") => void;
 }) {
   const m = useMessages().assistant;
   return (
-    <Shell compact title={m.checkpointFound} onClose={() => choose("cancel")} foot={<>
+    <Shell compact title={sampled ? m.sampleFound : m.checkpointFound} onClose={() => choose("cancel")} foot={<>
       {!resume && <Button variant="ghost" onClick={() => choose("fresh")}>{m.checkpointFresh}</Button>}
       <Button onClick={() => choose("open")}>{m.checkpointOpen}</Button>
     </>}>

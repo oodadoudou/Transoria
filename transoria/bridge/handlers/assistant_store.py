@@ -418,7 +418,7 @@ class SessionStore:
         return sorted(found.values(), key=lambda item: str(item.get("updated_at", "")), reverse=True)
 
     def find_checkpoint(
-        self, summaries: Sequence[Mapping[str, object]], sources: Sequence[Mapping[str, object]], goal: str,
+        self, summaries: Sequence[Mapping[str, object]], sources: Sequence[Mapping[str, object]], goal: str, *, deep: bool = False,
     ) -> dict[str, object] | None:
         """Offer the newest matching job. Never load a session or change its recovery state."""
         if not any(row.get("path") or row.get("task_id") for row in sources):
@@ -430,9 +430,10 @@ class SessionStore:
                 continue
             directory = self.directory(sid)
             data = _read_json(directory / JOB_FILE)
-            if not data.get("id") or data.get("status") not in {"running", "paused", "partial"}:
+            upgrade = deep and bool(data.get("samples")) and data.get("status") in {"completed", "partial", "paused"}
+            if not data.get("id") or not upgrade and data.get("status") not in {"running", "paused", "partial"}:
                 continue
-            if goal and goal not in (data.get("goal"), data.get("delegated_request")):
+            if not upgrade and goal and goal not in (data.get("goal"), data.get("delegated_request")):
                 continue
             rows = _read_json(directory / SESSION_FILE).get("sources")
             if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
@@ -441,7 +442,11 @@ class SessionStore:
                 continue
             coverage = CoverageLedger.from_dict(data.get("coverage"))
             reviewed = {key for books in coverage.reviewed_by_check.values() for ids in books.values() for key in ids}
-            return {"session_id": sid, "title": str(meta.get("title") or data.get("goal") or ""), "reviewed": len(reviewed)}
+            if upgrade:
+                for sample in data["samples"].values():
+                    reviewed.difference_update(sample.get("focus", {}))
+            return {"session_id": sid, "title": str(meta.get("title") or data.get("goal") or ""),
+                    "reviewed": len(reviewed), "sampled": upgrade}
         return None
 
     def delete(self, session_id: str) -> None:

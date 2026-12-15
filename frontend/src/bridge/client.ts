@@ -558,6 +558,7 @@ export interface AmbiguousWork {
 }
 
 export interface AssistantJobUnit {
+  expansion?: boolean;
   id: string;
   book_id: string;
   work: string;
@@ -595,7 +596,20 @@ export interface RefusedPassage {
   status: "skipped" | "edited" | "open";
 }
 
+interface SamplingReport {
+  total: number;
+  planned: number;
+  reviewed: number;
+  checked: number;
+  flagged: number;
+  audit: number;
+  signals: number;
+  verdict: "supported" | "insufficient" | "incomplete";
+}
+
 export interface AssistantJobSnapshot {
+  inherited?: number;
+  sampling?: SamplingReport;
   retryable?: boolean;
   refusals?: { open: number; skipped: number; edited: number };
   id: string;
@@ -693,6 +707,8 @@ export type AssistantEvent = { seq: number; at: string } & (
   | { kind: "job_confirm"; job_id: string; ambiguous_works: AmbiguousWork[] }
   | {
       kind: "job_summary";
+      inherited?: number;
+      sampling?: SamplingReport;
       job_id: string;
       status: string;
       rounds: number;
@@ -752,6 +768,7 @@ export interface AssistantSource {
 }
 
 export interface AssistantCheckpoint {
+  sampled?: boolean;
   session_id: string;
   title: string;
   reviewed: number;
@@ -928,9 +945,9 @@ export const assistantBridge = {
   callTool(sessionId: string, name: string, args: Record<string, unknown>): Promise<{ ok: boolean; text: string; proposed: number; uncertainties: number; warnings: string[] }> {
     return call("assistant.call_tool", { session_id: sessionId, name, arguments: args });
   },
-  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity?: string, budget = 0, wholeBook = false, proofread = false): Promise<AssistantSessionSummary> {
+  send(message: string, sessionId: string | null, sources: AssistantSource[] = [], identity?: string, budget = 0, wholeBook = false, proofread: boolean | "sample" = false): Promise<AssistantSessionSummary> {
     const request_id = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
-    return call("assistant.send", { message, request_id, budget_tokens: budget, ...(proofread ? { mode: "proofread" } : wholeBook ? { mode: "job" } : {}), ...(sessionId ? { session_id: sessionId } : { sources, identity }) });
+    return call("assistant.send", { message, request_id, budget_tokens: budget, ...(proofread ? { mode: proofread === "sample" ? "sample" : "proofread" } : wholeBook ? { mode: "job" } : {}), ...(sessionId ? { session_id: sessionId } : { sources, identity }) });
   },
   poll(sessionId: string, cursor: number): Promise<AssistantPoll> {
     return call("assistant.poll", { session_id: sessionId, cursor });
@@ -938,8 +955,8 @@ export const assistantBridge = {
   stop(sessionId: string, activity?: AssistantPoll["activity"]): Promise<AssistantSessionSummary> {
     return call("assistant.stop", { session_id: sessionId, activity });
   },
-  findCheckpoint(sources: AssistantSource[], message: string): Promise<{ checkpoint: AssistantCheckpoint | null }> {
-    return call("assistant.sessions", { sources, message });
+  findCheckpoint(sources: AssistantSource[], message: string, deep = false): Promise<{ checkpoint: AssistantCheckpoint | null }> {
+    return call("assistant.sessions", { sources, message, ...(deep ? { mode: "proofread" } : {}) });
   },
   sessions(): Promise<{ sessions: AssistantSessionSummary[] }> {
     return call("assistant.sessions", {});

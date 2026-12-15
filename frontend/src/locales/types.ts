@@ -1277,6 +1277,19 @@ export interface Messages {
     jobPendingConfirm: string;
     jobCancelled: string;
     jobPause: string;
+    sampleContinue: string;
+    sampleReused: string;
+    sampleFound: string;
+    sampleJob: string;
+    sampleProgress: string;
+    sampleExpand: string;
+    sampleResult: string;
+    sampleCount: string;
+    sampleAudit: string;
+    sampleSupported: string;
+    sampleInsufficient: string;
+    sampleIncomplete: string;
+    sampleHelp: string;
     wholeBookJob: string;
     reviewByChapter: string;
     reviewByChapterHelp: string;
@@ -1343,7 +1356,7 @@ export interface Messages {
     resolvedEdited: string;
     resolvedTerm: string;
     refSegment: string;
-    templates: Array<{ label: string; text: string; proofread?: boolean }>;
+    templates: Array<{ label: string; text: string; proofread?: boolean | "sample" }>;
   };
   generalTools: {
     crumb: string;

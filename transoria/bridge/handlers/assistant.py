@@ -1254,6 +1254,8 @@ def build_assistant_handlers(
                     last_outcome = next((e["kind"] for e in reversed(session.events[:turn_start])
                                          if e["kind"] in {"job_checkpoint", "job_summary", "job_notice", "user", "turn_report", "assistant"}), "")
                 repeated = text.strip() in {saved.goal.strip(), saved.delegated_request.strip()}
+                if explicit_mode in {"sample", "proofread"}:
+                    repeated = repeated and (explicit_mode == "sample") == (saved.samples is not None)
                 if ((repeated and saved.status != "completed") or _is_resume(text) or
                         (last_outcome in {"job_checkpoint", "job_summary", "job_notice"}
                          and request in {"继续", "续查", "resume", "continue"})):
@@ -1286,9 +1288,19 @@ def build_assistant_handlers(
                 updated_sources, ambiguous = suggest_workspace_roles(session.sources)
                 session.sources = updated_sources
             job = build_job(workspace, sources=updated_sources, goal=goal, max_steps_per_round=max_steps_per_round,
-                            budget_tokens=budget_tokens, ranges=ranges, issues=issues)
+                            budget_tokens=budget_tokens, ranges=ranges, issues=issues, sampled=explicit_mode == "sample")
             job.delegated_request = delegated_request
             job.tokens_used = spent
+            if explicit_mode == "proofread" and not ambiguous:
+                with session.store_lock:
+                    prior = store.read_job(session)
+                    if prior and prior.samples:
+                        sync_edits(session, workspace)
+                        store.reconcile_text_revisions(session, prior, workspace)
+                        job.inherit_sample(prior, workspace)
+                        if prior.samples.keys() - job.inherited.keys():
+                            raise BridgeError.invalid_argument(
+                                "抽检资料或版本已变化，已保留原进度。请检查文件配对，或在新对话中从头校对。", field="sources")
             if reviewed:
                 for unit in job.units:
                     if not unit.start_id:
@@ -1312,11 +1324,13 @@ def build_assistant_handlers(
             return job
 
         # The unchanged built-in shortcut has a known scope. Free text still goes to the planner.
-        if explicit_mode == "proofread" and any(book.role == "target" for book in workspace.books.values()):
+        if explicit_mode == "sample" or (explicit_mode == "proofread" and any(
+                book.role == "target" for book in workspace.books.values())):
             overview = run_tool(workspace, ToolCall(id="overview", name="overview", arguments={}))
             emit(session, "tool", {"tool": "overview", "call_id": "overview", "arguments": "", "proposed": 0, "rejected": [],
                                    "ok": overview.ok, "summary": overview.summary, "evidence": overview.text[:1600]})
-            job = prepare_job(text, issues=("name", "gender", "pronoun", "omission", "mistranslation", "residue"),
+            checks = ("name", "gender", "pronoun", "omission", "mistranslation", "residue")
+            job = prepare_job(text, issues=checks + (("address",) if explicit_mode == "sample" else ()),
                               delegated_request=text)
             if job.status == "running":
                 with session.lock:
@@ -1481,11 +1495,15 @@ def build_assistant_handlers(
         raw_session = payload.get("session_id")
         if isinstance(raw_session, str) and raw_session:
             session = store.load(raw_session)
-            if _is_resume(text) and explicit_mode != "chat" and not session.running:
+            if not session.running and explicit_mode != "chat" and (_is_resume(text) or explicit_mode in {"sample", "job", "proofread"}):
                 with session.store_lock:
                     saved = store.read_job(session)
-                if not saved or not (saved.status in {"partial", "paused"} or (saved.status == "completed" and saved.refused)):
-                    raise BridgeError.invalid_argument("当前对话没有可继续的校对断点。", field="message")
+                unfinished = saved is not None and saved.status in {"partial", "paused", "pending_confirm"}
+                if _is_resume(text):
+                    if not saved or not (saved.status in {"partial", "paused"} or (saved.status == "completed" and saved.refused)):
+                        raise BridgeError.invalid_argument("当前对话没有可继续的校对断点。", field="message")
+                elif unfinished and explicit_mode != "proofread" and (saved.samples is not None) != (explicit_mode == "sample"):
+                    raise BridgeError.invalid_argument("当前任务尚未完成，请在新对话中切换校对模式。", field="message")
         else:
             if _is_resume(text) and explicit_mode != "chat":
                 raise BridgeError.invalid_argument("未找到可继续的校对断点，请从历史对话打开原任务。", field="message")
@@ -1576,7 +1594,7 @@ def build_assistant_handlers(
         if isinstance(sources, list) and all(isinstance(row, Mapping) for row in sources):
             message = expect_string(payload, "message").strip()
             resume = _is_resume(message)
-            checkpoint = store.find_checkpoint(summaries, sources, "" if resume else message)
+            checkpoint = store.find_checkpoint(summaries, sources, "" if resume else message, deep=payload.get("mode") == "proofread")
             return {"sessions": summaries, "checkpoint": {**checkpoint, "resume": resume} if checkpoint else None}
         return {"sessions": summaries}
 
@@ -2132,7 +2150,7 @@ def build_assistant_handlers(
                 focus=job.focus,
                 max_steps_per_round=job.max_steps_per_round,
                 budget_tokens=job.budget_tokens,
-                ranges=job.ranges,
+                ranges=job.ranges, sampled=job.samples is not None,
                 issues=job.issues,
             )
             rebuilt.delegated_request = job.delegated_request

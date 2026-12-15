@@ -379,6 +379,8 @@ function EventBlock({
       );
     case "job_summary": {
       const counts = liveJob?.counts ?? event;
+      const sample = liveJob?.sampling ?? event.sampling;
+      const inherited = liveJob?.inherited ?? event.inherited;
       const stats = liveJob?.refusals;
       const failures = liveJob ? liveJob.units.filter(u => u.status === "failed" && liveJob.retryable !== false)
         .map(u => ({
@@ -389,7 +391,7 @@ function EventBlock({
       return (
         <div className={styles.jobSummaryCard}>
           <div className={styles.jobSummaryHead}>
-            <span>{counts.failed > 0 ? m.jobPartialTitle : m.jobSummaryTitle}</span>
+            <span>{sample ? m.sampleResult : counts.failed > 0 ? m.jobPartialTitle : m.jobSummaryTitle}</span>
             <span className={styles.count}>
               {format(m.jobUnits, { done: counts.done, total: counts.total })} · {format(m.jobRounds, { n: event.rounds })}
             </span>
@@ -398,11 +400,22 @@ function EventBlock({
             {[
               !!event.coverage.scanned_books.length && format(m.coverageScanned, { n: event.coverage.scanned_books.length }),
               !!event.coverage.read_total && format(m.coverageRead, { n: event.coverage.read_total }),
-              format(m.coverageReviewed, { n: liveJob?.coverage.reviewed_total ?? event.coverage.reviewed_total }),
+              sample ? format(m.sampleProgress, {
+                done: sample.reviewed, planned: sample.planned, checked: sample.checked, total: sample.total,
+              }) : format(m.coverageReviewed, { n: liveJob?.coverage.reviewed_total ?? event.coverage.reviewed_total }),
+              !!inherited && format(m.sampleReused, { n: inherited }),
               !!stats?.edited && format(m.refusedEdited, { n: stats.edited }),
               !!stats?.skipped && format(m.refusedSkipped, { n: stats.skipped }),
             ].filter(Boolean).join(" · ")}
           </div>
+          {sample && <details>
+            <summary>{sample.verdict === "supported" ? m.sampleSupported :
+              sample.verdict === "insufficient" ? m.sampleInsufficient : m.sampleIncomplete}</summary>
+            <div className={styles.jobSummaryMeta}>
+              {format(m.sampleCount, { n: sample.flagged })} · {format(m.sampleAudit, { n: sample.audit, hits: sample.signals })}
+            </div>
+            <div className={styles.jobSummaryMeta}>{m.sampleHelp}</div>
+          </details>}
           {failures.map((item) => {
             const reason = reviewFailureReason(item.error, m);
             return (
