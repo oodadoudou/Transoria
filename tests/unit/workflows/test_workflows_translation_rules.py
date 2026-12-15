@@ -120,6 +120,43 @@ def test_empty_glossary_returns_empty_match() -> None:
     assert Glossary.empty().match("anything") == ()
 
 
+def test_index_skips_absent_literals_but_preserves_masking_and_regex(monkeypatch) -> None:
+    from transoria.workflows.translation import rules
+
+    calls = []
+    compile_pattern = rules._entry_pattern
+
+    class Tracked:
+        def __init__(self, pattern):
+            self.pattern = pattern
+
+        def search(self, text):
+            calls.append(self.pattern.pattern)
+            return self.pattern.search(text)
+
+        def sub(self, *args):
+            return self.pattern.sub(*args)
+
+    def track(*args):
+        pattern = compile_pattern(*args)
+        return Tracked(pattern) if pattern else None
+
+    monkeypatch.setattr(rules, "_entry_pattern", track)
+    entries = (
+        GlossaryEntry("김하나", "金荷娜"),
+        GlossaryEntry("나", "我"),
+        GlossaryEntry("김하나", "金哈娜"),
+        GlossaryEntry("선생님", "老师"),
+        GlossaryEntry("K", "开"),
+        GlossaryEntry(r"\d+", "数字", regex=True),
+        GlossaryEntry("青空", "晴空"),
+    )
+    glossary = Glossary(entries)
+    assert glossary.match("김하나 K 3") == (entries[0], entries[2], entries[5], entries[4])
+    assert "선생님" not in calls and "青空" not in calls
+    assert glossary.match("青空") == (entries[6],)
+
+
 def test_glossary_match_injects_only_longest_non_overlapping_terms() -> None:
     glossary = Glossary(
         entries=(

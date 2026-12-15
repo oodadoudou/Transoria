@@ -25,6 +25,7 @@ from transoria.workflows.translation import (
 )
 from transoria.workflows.translation.orchestrator import (
     _default_runner_factory,
+    _recovery_owners,
     _should_split_failed_subtask,
     _split_failed_payload,
 )
@@ -919,6 +920,7 @@ def test_orchestrator_fails_persistent_source_echo_for_model_switch_recovery(
 
 def test_continue_recovers_only_completed_source_fallback_rows(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     input_dir = tmp_path / "in"
     output_dir = tmp_path / "out"
@@ -1014,6 +1016,12 @@ def test_continue_recovers_only_completed_source_fallback_rows(
         model=replace(config.model, id="rescue-model", display_name="Rescue model"),
     )
 
+    def unexpected_rebuild(*args, **kwargs):
+        pytest.fail("A seeded recovery must not plan the whole book again")
+
+    monkeypatch.setattr(
+        "transoria.workflows.translation.orchestrator.build_chunks", unexpected_rebuild
+    )
     recovered_result = asyncio.run(orchestrator.run(switched_config))
 
     assert recovered_result.final_status is TaskStatus.COMPLETED
@@ -1026,6 +1034,46 @@ def test_continue_recovers_only_completed_source_fallback_rows(
         assert f"初始正常译文-0:{index}" in recovered_body
     for index in range(1, 7):
         assert f"补救译文-{index}" in recovered_body
+
+
+def test_recovery_indexes_split_owners_in_one_pass() -> None:
+    visits = []
+
+    class Rows(list):
+        def __iter__(self):
+            visits.append(1)
+            return super().__iter__()
+
+    def make(name, status, *ids):
+        rows = Rows({"segment_id": key} for key in ids)
+        return Subtask(name, "task", status, {"segments": rows})
+
+    tasks = (
+        make("parent", SubtaskStatus.COMPLETED, "a", "b", "c"),
+        make("child", SubtaskStatus.FAILED, "b", "c", "c"),
+        make("early", SubtaskStatus.PENDING, "d"),
+        make("late", SubtaskStatus.RUNNING, "c", "d"),
+        make("skip", SubtaskStatus.SKIPPED, "a", "b", "d", "e"),
+    )
+    owners = _recovery_owners(tasks, set("abcdef"))
+    assert {key: sorted(ids) for key, ids in owners.items()} == {
+        "parent": ["a"], "child": ["b", "c"], "early": ["d"],
+    }
+    assert len(visits) <= len(tasks)
+
+
+def test_translation_preparation_heartbeats_before_executor(tmp_path: Path) -> None:
+    source = tmp_path / "input"
+    source.mkdir()
+    (source / "book.txt").write_text("첫째.\n둘째.\n셋째.\n", encoding="utf-8")
+    config = _build_config(input_dir=source, output_dir=tmp_path / "out", chunk_size=1)
+    runner = _new_orchestrator(EchoTranslateTransport(), tmp_path / "cache")
+    events = []
+    runner.on_preparation_progress = lambda: events.append("progress")
+    runner.on_executor_created = lambda _: events.append("executor")
+    asyncio.run(runner.run(config))
+    assert events[-1] == "executor"
+    assert events.count("progress") >= 3
 
 
 def test_split_failed_payload_preserves_context_lines() -> None:

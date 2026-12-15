@@ -598,7 +598,8 @@ def _derive_chunk_size(input_token_limit: int) -> int:
 def _estimate_dynamic_input_tokens(text: str) -> int:
     if not text:
         return 0
-    ascii_chars = sum(1 for char in text if ord(char) < 128)
+    # Count ASCII in bulk. Non-ASCII code points still cost one token each.
+    ascii_chars = len(text.encode("ascii", "ignore"))
     non_ascii_chars = len(text) - ascii_chars
     return max(1, (ascii_chars + 3) // 4 + non_ascii_chars)
 
@@ -4612,6 +4613,7 @@ class TaskService:
                 client=client,
                 id_factory=lambda: task_id,
                 progress=_touch_progress,
+                on_preparation_progress=running.touch,
                 on_executor_created=_capture,
                 on_result_finalized=_finalize,
             )

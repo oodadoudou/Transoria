@@ -43,6 +43,29 @@ def test_build_chunks_splits_by_size_and_indexes_locally() -> None:
     assert tuple(seg.segment_id for seg in chunks[1].segments) == ("0:3", "0:4", "0:5")
 
 
+def test_dynamic_windows_match_once_and_only_within_the_current_build(monkeypatch) -> None:
+    items = tuple(_prep(f"0:{i}", f"한나 {i}.") for i in range(90))
+    calls = []
+    match = Glossary.match
+
+    def counted(self, text):
+        calls.append(text)
+        return match(self, text)
+
+    monkeypatch.setattr(Glossary, "match", counted)
+    for translation in ("汉娜", "韩娜"):
+        calls.clear()
+        term = GlossaryEntry("한나", translation)
+        chunks = build_chunks(
+            items, chunk_size=32, dynamic_input_token_limit=165,
+            dynamic_input_token_counter=len, context_line_count=2,
+            glossary=Glossary((term,)),
+        )
+        assert len(chunks) > 3
+        assert all(chunk.glossary_entries == (term,) for chunk in chunks)
+        assert sorted(calls) == sorted(item.preprocessed.prompt_text for item in items)
+
+
 def test_build_chunks_splits_by_token_limit_when_counter_is_supplied() -> None:
     items = (
         _prep("0:0", "one two"),

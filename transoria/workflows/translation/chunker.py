@@ -13,7 +13,8 @@ collecting results.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Callable, Iterable, Sequence
 
 from transoria.workflows.translation.preprocessor import PreprocessedSegment
@@ -38,10 +39,9 @@ class TranslationChunk:
     glossary_entries: tuple[GlossaryEntry, ...] = ()
 
     def jsonl_input(self) -> str:
+        encode = json.JSONEncoder(ensure_ascii=False).encode
         return "\n".join(
-            json.dumps(
-                {str(segment.chunk_index): segment.prompt_text}, ensure_ascii=False
-            )
+            encode({str(segment.chunk_index): segment.prompt_text})
             for segment in self.segments
         )
 
@@ -62,6 +62,9 @@ class PreparedSegment:
     inline_slot_count: int = 0
 
 
+_Match = Callable[[str], tuple[GlossaryEntry, ...]]
+
+
 def build_chunks(
     prepared: Sequence[PreparedSegment],
     *,
@@ -72,6 +75,7 @@ def build_chunks(
     dynamic_input_token_counter: Callable[[str], int] | None = None,
     context_line_count: int,
     glossary: Glossary,
+    on_progress: Callable[[], None] | None = None,
 ) -> tuple[TranslationChunk, ...]:
     if chunk_size <= 0:
         raise ValueError("chunk_size must be a positive integer")
@@ -79,6 +83,10 @@ def build_chunks(
     use_dynamic_budget = (
         dynamic_input_token_counter is not None and dynamic_input_token_limit > 0
     )
+    match = glossary.match
+    if use_dynamic_budget and glossary.entries:
+        # Binary-search probes overlap. Keep only this build's active window.
+        match = lru_cache(maxsize=min(chunk_size, len(prepared)))(match)
     chunks: list[TranslationChunk] = []
     cursor = 0
     while cursor < len(prepared):
@@ -98,7 +106,7 @@ def build_chunks(
                 cursor,
                 window_end,
                 context=context,
-                glossary=glossary,
+                match=match,
                 token_limit=dynamic_input_token_limit,
                 token_counter=dynamic_input_token_counter,
             )
@@ -106,10 +114,12 @@ def build_chunks(
             chunk = _build_chunk(
                 prepared[cursor:window_end],
                 context=context,
-                glossary=glossary,
+                match=match,
             )
         chunks.append(chunk)
         cursor = window_end
+        if on_progress is not None:
+            on_progress()
     return tuple(chunks)
 
 
@@ -119,7 +129,7 @@ def _fit_dynamic_input_chunk(
     window_end: int,
     *,
     context: tuple[str, ...],
-    glossary: Glossary,
+    match: _Match,
     token_limit: int,
     token_counter: Callable[[str], int],
 ) -> tuple[TranslationChunk, int]:
@@ -131,7 +141,7 @@ def _fit_dynamic_input_chunk(
         candidate = _build_chunk(
             prepared[cursor:candidate_end],
             context=(),
-            glossary=glossary,
+            match=match,
         )
         if token_counter(assemble_user_prompt(candidate)) <= token_limit:
             accepted = (candidate, candidate_end)
@@ -141,13 +151,10 @@ def _fit_dynamic_input_chunk(
 
     if accepted is None:
         accepted_end = cursor + 1
+        chunk = _build_chunk(prepared[cursor:accepted_end], context=context, match=match)
     else:
-        accepted_end = accepted[1]
-    chunk = _build_chunk(
-        prepared[cursor:accepted_end],
-        context=context,
-        glossary=glossary,
-    )
+        candidate, accepted_end = accepted
+        chunk = replace(candidate, context_lines=context)
     return (
         _trim_context_to_budget(
             chunk,
@@ -179,7 +186,7 @@ def _build_chunk(
     window: Sequence[PreparedSegment],
     *,
     context: tuple[str, ...],
-    glossary: Glossary,
+    match: _Match,
 ) -> TranslationChunk:
     segments = tuple(
         ChunkSegment(
@@ -189,11 +196,7 @@ def _build_chunk(
         )
         for index, item in enumerate(window)
     )
-    matched = (
-        glossary.match_many(item.preprocessed.prompt_text for item in window)
-        if glossary.entries
-        else ()
-    )
+    matched = Glossary.merge_matches(match(item.prompt_text) for item in segments)
     return TranslationChunk(
         segments=segments,
         context_lines=context,

@@ -161,13 +161,17 @@ class TranslationOrchestrator:
     id_factory: "IdFactory" = field(default_factory=lambda: _default_id_factory)
     on_executor_created: "Callable[[TaskExecutor], None] | None" = None
     on_result_finalized: "Callable[[TranslationRunResult], None] | None" = None
+    on_preparation_progress: Callable[[], None] | None = None
 
     async def run(self, config: TranslationConfig) -> TranslationRunResult:
         started_at = self.clock()
         parsed_files = _scan_and_parse(
-            config.input_dir, buffer_epub_archives=config.buffer_epub_archives
+            config.input_dir, buffer_epub_archives=config.buffer_epub_archives,
+            on_progress=self.on_preparation_progress,
         )
-        prepared, prepared_per_file = _prepare_segments(parsed_files, config)
+        prepared, prepared_per_file = _prepare_segments(
+            parsed_files, config, on_progress=self.on_preparation_progress
+        )
 
         if not prepared:
             return self._finalize_empty(
@@ -179,17 +183,6 @@ class TranslationOrchestrator:
                     "contain metadata)."
                 ),
             )
-
-        chunks = build_chunks(
-            prepared,
-            chunk_size=config.chunk_size,
-            chunk_token_limit=config.chunk_token_limit,
-            token_counter=config.token_counter,
-            dynamic_input_token_limit=config.dynamic_input_token_limit,
-            dynamic_input_token_counter=config.dynamic_input_token_counter,
-            context_line_count=config.context_line_count,
-            glossary=config.glossary,
-        )
 
         task_id = self.id_factory()
         # "Continue path" means subtasks were already seeded — i.e. the
@@ -205,6 +198,17 @@ class TranslationOrchestrator:
             if not config.routes or retry_phase != "running":
                 _prepare_segment_recovery(self.cache, task_id, existing_subtasks)
         else:
+            chunks = build_chunks(
+                prepared,
+                chunk_size=config.chunk_size,
+                chunk_token_limit=config.chunk_token_limit,
+                token_counter=config.token_counter,
+                dynamic_input_token_limit=config.dynamic_input_token_limit,
+                dynamic_input_token_counter=config.dynamic_input_token_counter,
+                context_line_count=config.context_line_count,
+                glossary=config.glossary,
+                on_progress=self.on_preparation_progress,
+            )
             record = TaskRecord(
                 id=task_id,
                 kind=TaskKind.TRANSLATION,
@@ -632,14 +636,19 @@ def _should_split_failed_subtask(subtask: Subtask) -> bool:
     return bool(_source_residue_segment_ids(_decode_subtask_payload(subtask)))
 
 
-def _scan_and_parse(input_dir: Path, *, buffer_epub_archives: bool) -> tuple[_ParsedFile, ...]:
+def _scan_and_parse(
+    input_dir: Path, *, buffer_epub_archives: bool,
+    on_progress: Callable[[], None] | None = None,
+) -> tuple[_ParsedFile, ...]:
     return _parse_documents(
-        scan_input_directory(input_dir), buffer_epub_archives=buffer_epub_archives
+        scan_input_directory(input_dir), buffer_epub_archives=buffer_epub_archives,
+        on_progress=on_progress,
     )
 
 
 def _parse_documents(
-    documents: Sequence[DocumentFile], *, buffer_epub_archives: bool
+    documents: Sequence[DocumentFile], *, buffer_epub_archives: bool,
+    on_progress: Callable[[], None] | None = None,
 ) -> tuple[_ParsedFile, ...]:
     parsed: list[_ParsedFile] = []
     for index, document_file in enumerate(documents):
@@ -671,11 +680,14 @@ def _parse_documents(
                     ),
                 )
             )
+        if on_progress is not None:
+            on_progress()
     return tuple(parsed)
 
 
 def _prepare_segments(
-    parsed_files: tuple[_ParsedFile, ...], config: TranslationConfig
+    parsed_files: tuple[_ParsedFile, ...], config: TranslationConfig,
+    *, on_progress: Callable[[], None] | None = None,
 ) -> tuple[tuple[PreparedSegment, ...], dict[int, tuple[PreparedSegment, ...]]]:
     """Run the preprocessor over every segment of every file.
 
@@ -688,6 +700,8 @@ def _prepare_segments(
     for parsed in parsed_files:
         bucket: list[PreparedSegment] = []
         for segment_index, raw_source_text in parsed.source_segments:
+            if on_progress is not None and segment_index % 512 == 0:
+                on_progress()
             # Strip DRM invisible chars so confidence checks and bilingual
             # output see the same clean text the LLM does.
             source_text = strip_drm_invisibles(raw_source_text)
@@ -930,26 +944,25 @@ def _settle_complete_quality_recovery(subtask: Subtask) -> Subtask:
 def _recovery_owners(
     subtasks: tuple[Subtask, ...], candidates: set[str]
 ) -> dict[str, list[str]]:
+    if not candidates:
+        return {}
+    # Split children can repeat a parent's rows. Prefer the last settled
+    # owner, otherwise retain the first non-skipped owner.
+    by_segment: dict[str, str] = {}
+    for subtask in subtasks:
+        raw_segments = subtask.request_payload.get("segments", [])
+        if subtask.status is SubtaskStatus.SKIPPED or not isinstance(raw_segments, list):
+            continue
+        settled = subtask.status in {SubtaskStatus.COMPLETED, SubtaskStatus.FAILED}
+        for segment in raw_segments:
+            if not isinstance(segment, Mapping):
+                continue
+            segment_id = str(segment.get("segment_id", ""))
+            if segment_id in candidates and (settled or segment_id not in by_segment):
+                by_segment[segment_id] = subtask.id
     owners: dict[str, list[str]] = {}
-    for segment_id in candidates:
-        owner: Subtask | None = None
-        for subtask in reversed(subtasks):
-            raw_segments = subtask.request_payload.get("segments", [])
-            if not isinstance(raw_segments, list):
-                continue
-            if not any(
-                isinstance(segment, Mapping)
-                and str(segment.get("segment_id", "")) == segment_id
-                for segment in raw_segments
-            ):
-                continue
-            if subtask.status is SubtaskStatus.SKIPPED:
-                continue
-            owner = subtask
-            if subtask.status in {SubtaskStatus.COMPLETED, SubtaskStatus.FAILED}:
-                break
-        if owner is not None:
-            owners.setdefault(owner.id, []).append(segment_id)
+    for segment_id, owner_id in by_segment.items():
+        owners.setdefault(owner_id, []).append(segment_id)
     return owners
 
 

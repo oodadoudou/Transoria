@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
@@ -68,29 +68,59 @@ class Glossary:
     def empty(cls) -> "Glossary":
         return cls(entries=())
 
+    @cached_property
+    def _index(self) -> tuple[
+        list[tuple[GlossaryEntry, re.Pattern[str]]], dict[str, list[int]], list[int]
+    ]:
+        patterns = []
+        by_char: dict[str, list[int]] = {}
+        always = []
+        for entry in sorted(self.entries, key=lambda e: len(e.src), reverse=True):
+            if not entry.enabled or not entry.src:
+                continue
+            pattern = _entry_pattern(entry.src, entry.regex, entry.case_sensitive)
+            if pattern is None:
+                continue
+            # Only index literal characters that case folding and masking
+            # cannot introduce. Regexes and other terms use the full matcher.
+            anchor = None if entry.regex else _LITERAL_ANCHOR.search(entry.src)
+            bucket = by_char.setdefault(anchor[0], []) if anchor else always
+            bucket.append(len(patterns))
+            patterns.append((entry, pattern))
+        return patterns, by_char, always
+
     def match(self, source_text: str) -> tuple[GlossaryEntry, ...]:
         if not source_text or not self.entries:
             return ()
+        patterns, by_char, always = self._index
+        candidates = always
+        if by_char:
+            candidates = always.copy()
+            for char in set(source_text):
+                candidates.extend(by_char.get(char, ()))
+            candidates.sort()
         matched: list[GlossaryEntry] = []
         masked = pending = source_text
         length = None
-        for entry in sorted(self.entries, key=lambda entry: len(entry.src), reverse=True):
-            if not entry.enabled or not entry.src:
-                continue
+        for index in candidates:
+            entry, pattern = patterns[index]
             # Only strictly longer terms mask, so same-length variants still match.
             if len(entry.src) != length:
                 masked, length = pending, len(entry.src)
-            pattern = _entry_pattern(entry.src, entry.regex, entry.case_sensitive)
-            if pattern is None or pattern.search(masked) is None:
+            if pattern.search(masked) is None:
                 continue
             matched.append(entry)
             pending = pattern.sub(lambda found: _MASK * len(found.group(0)), pending)
         return tuple(matched)
 
     def match_many(self, source_texts: Iterable[str]) -> tuple[GlossaryEntry, ...]:
+        return self.merge_matches(map(self.match, source_texts))
+
+    @staticmethod
+    def merge_matches(matches: Iterable[tuple[GlossaryEntry, ...]]) -> tuple[GlossaryEntry, ...]:
         seen: dict[GlossaryEntry, GlossaryEntry] = {}
-        for text in source_texts:
-            for entry in self.match(text):
+        for group in matches:
+            for entry in group:
                 seen.setdefault(entry, entry)
         ordered = sorted(seen.values(), key=lambda entry: len(entry.src), reverse=True)
         return tuple(ordered)
@@ -158,6 +188,7 @@ def rule_flag(value: object) -> bool:
 
 
 _MASK = "\u0001"
+_LITERAL_ANCHOR = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]")
 _SHORT_HANGUL = re.compile(r"[\uAC00-\uD7A3]{1,2}")
 # A masked longer term counts as a word, so a particle right after it is not a match.
 _HANGUL_BEFORE = r"(?<![\u0001\u1100-\u11FF\u3130-\u318F\uAC00-\uD7A3])"
