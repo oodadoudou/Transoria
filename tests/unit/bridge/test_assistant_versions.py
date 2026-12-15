@@ -655,3 +655,18 @@ def test_recurring_index_only_compares_competing_rows_and_does_not_render_every_
     assert indexed == [{k: v for k, v in row.items() if k != "hunks"} for row in displayed]
     assert [row["id"] for row in indexed if row.get("alternative")] == ["1", "2"]
     assert len(calls) == 2
+
+
+def test_old_pending_deletion_is_checked_again_but_explicit_manual_edit_is_allowed(tmp_path):
+    from transoria.bridge.handlers.assistant_store import SessionStore
+
+    before, after = "雨停了。她没有回过头。", "雨停了。"
+    env, sid, target, _, resolve = _session(tmp_path, before)
+    store = SessionStore(env.root / "cache" / "assistant")
+    entries = [{"kind": "text", "status": "pending", "source": "1", "issue": "other", "id": "old",
+                    "segment_id": "1/0:0", "original_dst": before, "suggested_dst": after}]
+    store.write_proposals(store.load(sid), entries, [])
+    result = resolve("accept", entries)
+    assert result["skipped"] == ["old"] and target.read_text().strip() == before
+    assert not resolve("accept", entries, dst=after)["skipped"]
+    assert target.read_text().strip() == after

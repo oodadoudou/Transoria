@@ -136,6 +136,9 @@ def score(sample: Sample, outcome: ReviewBatchOutcome, target_id: str = "") -> V
     edits = sorted((s for s in outcome.suggestions if s.segment_id == target_id), key=lambda s: s.suggested_dst)
     if off := [s.issue for s in edits if s.issue not in sample.issues]:
         return Verdict(False, "off_scope", off[0])
+    # A model that proposed a forbidden edit was wrong even if the application intercepted it.
+    if sample.edit == "forbidden" and any(r.segment_id == target_id for r in outcome.rejections):
+        return Verdict(False, "unexpected_edit", "blocked by review gate")
     if not edits:
         return Verdict(sample.edit != "required", "missed" if sample.edit == "required" else "kept")
     if sample.edit == "forbidden":

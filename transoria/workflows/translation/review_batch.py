@@ -24,6 +24,7 @@ from transoria.workflows.translation.review import (
     name_in_source,
     parse_review_reply,
 )
+from transoria.workflows.translation.review_evidence import CharacterFact
 from transoria.workflows.translation.rules import Glossary
 
 CONTEXT_BEFORE = 8
@@ -290,6 +291,7 @@ async def review_positions(
     collect_cast: bool = False,
     picks: Sequence[ReviewPick] = (),
     confirmed_names: Sequence[str] = (),
+    character_facts: Sequence[CharacterFact] = (),
     hidden: Collection[str] = (),
     bare: bool = False,
     on_sent: Callable[[Sequence[str], str], None] | None = None,
@@ -575,7 +577,7 @@ async def review_positions(
             glossary=matched_terms(glossary, [item]) if ref_id else terms,
             source_language=source_language,
             target_language=target_language,
-            confirmed_names=confirmed_names,
+            confirmed_names=confirmed_names, character_facts=character_facts,
         )
         if isinstance(outcome, ReviewSuggestion):
             suggestions.append(replace(outcome, reference_id=ref_id))
@@ -600,6 +602,7 @@ async def review_positions(
             review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
             on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
             collect_cast=collect_cast, picks=picks, confirmed_names=confirmed_names, hidden=hidden,
+            character_facts=character_facts,
         )
         cast.extend(wider.cast)
         suggestions.extend(wider.suggestions)

@@ -1120,6 +1120,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
 
 
 _EVIDENCE_GAPS = {
+    "gender_unsupported": "无法从本段原文或人物记录核实代词所指人物的性别",
+    "name_ambiguous": "原文片段可能是谓词的一部分，尚不能确认是人名",
     "name_unsupported": "本段原文中没有理由所依据的名字",
     "name_mismatch": "改后的译名与声明的译名不一致",
     "name_collision": "改后两个人物可能变成同一个名字",

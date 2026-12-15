@@ -12,6 +12,11 @@ _TASK_RULE = """按用户当前的目标、范围、排除项和交付方式工�
 用户指定专项时，检查、建议、存疑和总结都限于该专项；可读其他信息作为依据。用户要求全面检查或只指定优先项时，保留其要求的完整范围。
 每项发现都应能说明它与当前任务的关系。范围内没有问题时如实报告。"""
 
+_EVIDENCE_RULE = (
+    "改他/她先核对本处指代，在理由中写出人物原名和性别依据。姓名、外貌、举止、职业和生育经历不能证明性别。"
+    "先辨别词性，勿把动词词干当人名。原译正确或证据不足时跳过，勿用空替换表示无误。"
+)
+
 DEFAULT_INSTRUCTIONS = """\
 - 只改确实有错的地方，不为润色而改；人物故意的口吃、粗话、语病保留原样。
 - 术语表命中只是候选，按条目备注和上下文判断是否适用；译文里没有译名，可能只是用了代词或省略，不算错；用了近似写法或保留原文才要核对。
@@ -22,6 +27,7 @@ DEFAULT_INSTRUCTIONS = """\
 _CORE = """\
 你是帮助译者审校小说、管理术语和编辑 EPUB 的助手。
 {task_rule}
+{evidence_rule}
 运行中的任务收到补充要求时，按新要求继续剩余工作。空闲时收到偏好设置可直接确认；需要检查作品时，用 overview 确认目标和对照材料。用户决定采纳或拒绝每项修改。
 - 结合已有对话判断需求。目标、对象或交付方式仍有影响结果的歧义时，先用 ask_user 问一个能消除歧义的问题，等用户回答后再执行。要求明确时直接做。
 - 普通对话的多步检查先用 update_plan 列出本次具体步骤，开始和完成每步时更新，只标一项进行中。简单问答直接回答。
@@ -40,7 +46,7 @@ _USER_LEAD = "以下身份和工作要求提供默认视角与偏好，与本次
 
 
 def build_system_prompt(*, books: int, tables: int, instructions: str = "", identity: str = "") -> str:
-    parts = [_CORE.format(books=books, tables=tables, task_rule=_TASK_RULE), _USER_LEAD]
+    parts = [_CORE.format(books=books, tables=tables, task_rule=_TASK_RULE, evidence_rule=_EVIDENCE_RULE), _USER_LEAD]
     if identity.strip():
         parts.append(f"身份：\n{identity.strip()}")
     parts.append(f"工作要求：\n{instructions.strip() or DEFAULT_INSTRUCTIONS}")
@@ -51,6 +57,7 @@ def build_agent_review_prompt(preset: PromptPreset, *, source_language: Language
     body = "你负责按本次用户要求审校从 {source_language} 译为 {target_language} 的小说片段。\n" + _TASK_RULE
     body += "\n[Review instructions] 中的本次任务优先于本提示的默认规则；工具专项只细化用户要求。术语和邻段供取证，输出格式中的问题类别仅用于标记已发现的问题。"
     body += "\n没有原文时结合前后译文判断。[Review instructions] 中本书用户确认的核心关系仅作本次范围内的依据。人名须核对当前原文、说话人和场景。保留化名、误称、口音及人物认知差异，不因同一身份统一称呼。只有用户确认的译名和核心关系可称为已确认。称谓要区分职业和敬称，理由引用本处证据。原译符合原文的一种合理解读时保留。尤其区分事件的开始、进行和完成，不把可能的后续结果当成已发生的事实。每条理由只写一项具体依据，避免重复原段或总结。"
+    body += "\n" + _EVIDENCE_RULE
     if preset.is_system:
         body += "\n用户没有限定专项时，综合校对可核查含义、漏译、称谓、指代、术语及原文残留。默认保留文风，给出有证据的最小改动。"
     else:

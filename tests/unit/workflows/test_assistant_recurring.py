@@ -149,7 +149,7 @@ def test_name_uses_full_form_and_pronouns_keep_exceptions():
     rows = [_entry(i, "她", "他", issue="gender", term="", term_to="") for i in range(2)]
     index = RecurringEdits(_workspace(["她来了。", "她来了。", "她走了。", "她看着她。"]), [("1/0:0", "1/0:3")], "")
     index.refresh("1", rows, [])
-    assert index.picks([2, 3], ["gender"]) == [ReviewPick("1/0:2", "她", "他", "gender")]
+    assert index.picks([2, 3], ["gender"]) == []
 
 
 @pytest.mark.parametrize("pick", [[1, 2], [0], [True], [], ["1"], [-1]])
@@ -276,3 +276,42 @@ def test_repeated_batches_reuse_the_index_until_proposals_change(tmp_path, monke
     assert env.wait(sid)["job"]["coverage"]["reviewed_total"] == 8
     assert ["Optional corrections" in str(r) for r in transport.captured[1:]] == [False, False, True, True]
     assert builds == [0, 2]
+
+
+@pytest.mark.parametrize("issue", ["gender", "pronoun", "mistranslation", "name"])
+def test_pronouns_never_seed_another_scene_or_form_a_global_group(issue):
+    rows = [_entry(i, "他", "她", issue=issue, term="민지", term_to="她", src="민지") for i in range(2)]
+    index = RecurringEdits(_workspace(["他来了。", "他来了。", "他走了。"]), [("1/0:0", "1/0:2")], "")
+    for status in ("pending", "accepted"):
+        index.refresh("1", [dict(r, status=status) for r in rows], [])
+        assert not index.picks([2], [issue])
+    assert not any(r.get("group") for r in alternatives(rows))
+
+
+def test_gender_evidence_is_book_local_and_cannot_be_inferred_from_appearance():
+    from transoria.llm.tools import ToolCall
+    from transoria.workflows.assistant.tools import run_tool
+
+    def book(key, fact):
+        return BookInfo(key, key, "txt", Language.KOREAN, Language.CHINESE_SIMPLIFIED), [
+            {"segment_id": "0:0", "src": fact, "dst": "小夏在海边。"},
+            {"segment_id": "1:1", "src": "윤하가 웃었다.", "dst": "他笑了。"},
+        ]
+    w = Workspace.build([book("1", "윤하라는 남자가 왔다."), book("2", "윤하라는 여자가 왔다.")])
+
+    def propose(key):
+        return run_tool(w, ToolCall(id="x", name="propose_edits", arguments={"edits": [
+            {"segment_id": key + "/1:1", "issue": "mistranslation", "old": "他", "new": "她", "reason": "윤하是女性"}
+        ]}))
+    assert not propose("1").proposals
+    assert propose("2").proposals[0].suggested_dst == "她笑了。"
+
+
+def test_repeated_pronoun_replace_is_not_a_name_mapping_or_a_bulk_decision(tmp_path):
+    target = tmp_path / "draft.txt"
+    target.write_text("他到了。\n他走了。\n")
+    env = _env(tmp_path, QueuedTransport([]))
+    sid = env.call("create_workspace", {"paths": [str(target)]})["session_id"]
+    result = env.call("call_tool", {"session_id": sid, "name": "replace_text", "arguments": {
+        "find": "他", "replace": "她", "issue": "other", "reason": "统一"}})
+    assert not result["proposed"] and not env.proposals(sid)

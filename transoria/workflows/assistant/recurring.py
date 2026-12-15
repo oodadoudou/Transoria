@@ -11,9 +11,10 @@ from transoria.workflows.assistant.renames import title_change
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.translation.review import name_in_source
 from transoria.workflows.translation.review_batch import ReviewPick
+from transoria.workflows.translation.review_evidence import pronoun_swaps
 
 _PRONOUNS = {"他", "她", "它", "祂", "他们", "她们", "它们", "祂们"}
-_ISSUES = {"name", "gender", "pronoun", "address", "mistranslation"}
+_ISSUES = {"name", "address", "mistranslation"}
 
 
 _TEACHING = re.compile(r"家教|教师|教授|教室|学生|师生|授课|讲课|上课|下课|备课|教书|教学|班主任|教员|课时|가정\s*교사|교사|수업|학생|제자|교실|교직")
@@ -50,7 +51,7 @@ def correction(row: Mapping[str, object]) -> Correction | None:
             or "conflict_dst" in row or row.get("reference_kind") == "candidate"):
         return None
     before, after = str(row.get("original_dst") or ""), str(row.get("suggested_dst") or "")
-    if before == after:
+    if before == after or pronoun_swaps(before, after):
         return None
     term = str(row.get("term") or "")
     if issue == "name" and term and term not in (row.get("src") or before):
@@ -74,8 +75,8 @@ def correction(row: Mapping[str, object]) -> Correction | None:
         return None
     if before.count(old) != 1 or before.replace(old, new) != after:
         return None
-    if old in _PRONOUNS and new in _PRONOUNS:
-        return Correction(old, new)
+    if old in _PRONOUNS or new in _PRONOUNS:
+        return None
     if issue not in {"name", "address"} or not all(2 <= len(v) <= 16 and v.isalpha() for v in (old, new)):
         return None
     return Correction(old, new, term)
@@ -89,8 +90,6 @@ def _shared(change: Correction) -> Correction:
 def _category(change: Correction, issue: str) -> str:
     if title_change(change.old, change.new):
         return "address"
-    if change.old in _PRONOUNS and change.new in _PRONOUNS:
-        return "pronoun"
     return issue
 
 
@@ -206,10 +205,6 @@ class RecurringEdits:
                     continue  # Nothing would tie this rename to the paragraph's source.
                 start = seg.dst.index(change.old)
                 end = start + len(change.old)
-                if change.old in _PRONOUNS and (
-                    seg.dst[end:].startswith("们") or (change.old == "他" and seg.dst[:start].endswith(("其", "吉", "利", "排")))
-                ):
-                    continue
                 if any(start < right and left < end for left, right in seen):
                     continue
                 after = seg.dst.replace(change.old, change.new)

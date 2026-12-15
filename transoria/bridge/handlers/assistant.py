@@ -871,6 +871,7 @@ def build_assistant_handlers(
                     source_language=source_language,
                     target_language=target_language,
                     confirmed_names=[name for name, _ in workspace.books[first.book].core_names],
+                    character_facts=workspace.books[first.book].character_facts,
                     log_label="assistant review",
                 )
             except BaseException as exc:

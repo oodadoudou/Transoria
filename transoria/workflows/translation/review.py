@@ -25,6 +25,11 @@ from transoria.workflows.translation.confidence import (
     TAG_TRUNCATED,
     evaluate_segment_confidence,
 )
+from transoria.workflows.translation.review_evidence import (
+    CharacterFact,
+    removes_passage,
+    unsupported_gender,
+)
 
 ISSUE_TYPES: tuple[str, ...] = (
     "name",
@@ -283,7 +288,9 @@ def duplicates_translated_sentence(original: str, suggested: str, source: str) -
 
 _PLACEHOLDER = re.compile(r"[�-]|[□■○●◯◇◆△▲☐]{2,}")
 _NAME_PAUSES = re.compile(r"[\s…‥·・.,，、\-—~～]+")
-_EVIDENCE_TAGS = frozenset({"name_unsupported", "name_mismatch", "name_collision", "number_unsupported"})
+_EVIDENCE_TAGS = frozenset({
+    "name_unsupported", "name_mismatch", "name_collision", "number_unsupported", "gender_unsupported", "name_ambiguous",
+})
 
 
 def _placeholder_chars(text: str) -> int:
@@ -354,6 +361,7 @@ def gate_proposal(
     source_language: Language | None,
     target_language: Language | None,
     confirmed_names: Collection[str] = (),
+    character_facts: Sequence[CharacterFact] = (),
 ) -> ReviewSuggestion | ReviewRejection | None:
     """``None`` means the proposal changes nothing and is dropped silently."""
 
@@ -394,9 +402,20 @@ def gate_proposal(
     for term in glossary:
         if term.src in item.src and term.dst in item.dst and term.dst not in suggested:
             return ReviewRejection(suggestion, ("glossary_dropped",), dropped_term=term.dst)
+    if removes_passage(item.dst, suggested):
+        return ReviewRejection(suggestion, ("passage_removed",))
     unsupported = _unsupported_tags(suggestion, item.src, confirmed_names)
     if unsupported:
         return ReviewRejection(suggestion, unsupported)
+    if unsupported_gender(item.dst, suggested, item.src, proposal.reason, character_facts):
+        return ReviewRejection(suggestion, ("gender_unsupported",))
+    # A stem immediately followed by a Korean predicate ending may not be a name at all.
+    term = proposal.term
+    if (term and proposal.term_to and term not in confirmed_names and re.fullmatch("[가-힣]+", term)
+            and not any(g.src == term and g.dst == proposal.term_to for g in glossary)
+            and re.search(re.escape(term) + r"(?:네|네요|다|어요|아요|겠다|는데)(?![가-힣])", item.src)
+            and name_count(term, item.src) == 1):
+        return ReviewRejection(suggestion, ("name_ambiguous",))
     return suggestion
 
 

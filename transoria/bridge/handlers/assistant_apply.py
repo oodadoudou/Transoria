@@ -17,6 +17,7 @@ from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.assistant_store import Session, SessionStore, now
 from transoria.domain import Language
 from transoria.workflows.translation.review import duplicates_translated_sentence
+from transoria.workflows.translation.review_evidence import confirmed_facts, removes_passage
 from transoria.workflows.translation.rules import rule_flag
 from transoria.workflows.assistant import epub_ops, exports
 from transoria.workflows.assistant.align import align_books, file_sha256, normalize_work_name, original_windows
@@ -146,7 +147,8 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
     for index, (info, items) in enumerate(books):
         rows = relation_rows(records_by_id[info.id].get("core_relations"))
         names = tuple((row["name"], row["translation"]) for row in rows if row["translation"])
-        books[index] = (replace(info, core_relations=relation_lines(rows), core_names=names), items)
+        books[index] = (replace(info, core_relations=relation_lines(rows), core_names=names,
+                                character_facts=confirmed_facts(rows)), items)
     by_id = {info.id: (idx, info, items) for idx, (info, items) in enumerate(books)}
     for idx, (info, items) in enumerate(list(books)):
         if info.role != "target" or info.bilingual:
@@ -638,6 +640,11 @@ class Applier:
                     for entry in entries:
                         entry["conflict_dst"] = live
                         result.skipped.append(str(entry["id"]))
+                    continue
+                # Old pending edits and individually short deletions merged into one can bypass generation checks.
+                if allow_merge and removes_passage(live, steps[-1][2]):
+                    result.skipped.extend(str(entry["id"]) for entry, _, _ in steps)
+                    result.warnings.append("修改会删除正文，已跳过。请对照原文手动核对。")
                     continue
                 edits[local] = (live, steps[-1][2])
                 planned[local] = steps

@@ -1265,3 +1265,25 @@ def test_only_a_confirmed_name_reaches_later_requests_never_one_a_chapter_merely
     env.wait(sid)
     env.wait(env.call("send", {"session_id": sid, "message": "再查代词"})["session_id"])
     assert "헤이드 → 哈罗德" in review_requests()[-1]
+
+
+def test_whole_review_keeps_unverified_pronouns_and_predicate_names_out_of_pending(tmp_path):
+    segments = [
+        ("0:0", "수현은 문을 열었다.", "他打开了门。"),
+        ("0:1", "또 밀리네.", "又是米主管。"),
+        ("0:2", "그녀가 왔다.", "他来了。"),
+    ]
+    reply = [
+        {"id": "1/0:0", "old": "他", "new": "她", "issue": "gender", "reason": "凭名字推测"},
+        {"id": "1/0:1", "old": "米主管", "new": "米莉", "issue": "name", "term": "밀리", "term_to": "米莉", "reason": "人名"},
+        {"id": "1/0:2", "old": "他", "new": "她", "issue": "gender", "reason": "原文明确写了그녀"},
+        {"done": True, "unfinished": []},
+    ]
+    transport = QueuedTransport([_text_reply("\n".join(json.dumps(line) for line in reply))])
+    env = _env(tmp_path, transport, segments)
+    sid = env.send_with("校对全书", sources=[TASK_SOURCE], mode="proofread")
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 3
+    assert len(transport.captured) == 1
+    assert [row["segment_id"] for row in env.proposals(sid)] == ["1/0:2"]
+    assert {row["segment_id"] for row in _questions(env, sid)} == {"1/0:0", "1/0:1"}

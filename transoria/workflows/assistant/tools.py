@@ -19,6 +19,7 @@ from transoria.llm.tools import ToolCall, ToolSpec
 from transoria.tools.replacement import ReplacementRule, apply_rules
 from transoria.workflows.assistant import epub_ops, exports
 from transoria.workflows.assistant.workspace import Segment, Workspace
+from transoria.workflows.translation.review_evidence import pronoun_swaps
 from transoria.workflows.translation.review import (
     ISSUE_TYPES,
     ReviewItem,
@@ -265,6 +266,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
             "in scope where find matches; book, src_contains (original contains that text) and segment_ids "
             "narrow the scope; a name fix in books with an original needs src_contains set to the original name. "
             "A replacement repeated in several segments waits for the user to confirm it once. "
+            "For pronouns check each referent individually with propose_edits. "
             "preview returns the match count and samples without proposing. Otherwise every "
             "passing change is proposed and shown to the user as one group."
         ),
@@ -811,6 +813,7 @@ def _gated(
         source_language=source_language,
         target_language=target_language,
         confirmed_names=[name for name, _ in info.core_names] if (info := workspace.books.get(segment.book)) else (),
+        character_facts=info.character_facts if info else (),
     )
 
 
@@ -839,6 +842,9 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         ro_err = _readonly_error(workspace, segment.book)
         if ro_err:
             lines.append(f"{segment_id}: {ro_err}")
+            continue
+        if not isinstance(raw.get("new"), str):
+            lines.append(f"{segment_id}: new must be text")
             continue
         text = segment.dst
         issue = str(raw.get("issue") or "other")
@@ -938,11 +944,13 @@ def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> Tool
         scope = [segment for segment in scope if src_contains in segment.src]
     rule = ReplacementRule(src=find, dst=substitute, regex=bool(arguments.get("regex")), case_sensitive=True)
     changes: list[tuple[Segment, str]] = []
+    matches = 0
     for segment in scope:
         result = apply_rules(segment.dst, [rule])
         if result.errors:
             raise ValueError(result.errors[0])
         if result.replacement_count:
+            matches += result.replacement_count
             changes.append((segment, result.text))
     if not changes:
         return ToolOutcome(text=f"no translation in scope ({len(scope)} segments) matches", summary="0")
@@ -952,6 +960,8 @@ def _replace_text(workspace: Workspace, arguments: Mapping[str, object]) -> Tool
     if arguments.get("preview"):
         lines = [f"{len(changes)} of {len(scope)} segments in scope would change; samples:", *samples]
         return ToolOutcome(text=_bounded(lines), summary=f"{len(changes)}", sample_ids=tuple(s.segment_id for s, _ in changes[:3]))
+    if matches > 1 and any(pronoun_swaps(segment.dst, text) for segment, text in changes):
+        raise ValueError("Check pronoun references individually with propose_edits, not replace_text.")
     group = f"{find} → {substitute}"
     issue = str(arguments.get("issue") or "other")
     reason = str(arguments.get("reason", ""))

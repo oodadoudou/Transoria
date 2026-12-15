@@ -10,6 +10,7 @@ from transoria.domain import Language
 from transoria.workflows.assistant.holds import confirms, decided
 from transoria.workflows.assistant.tables import TableData
 from transoria.workflows.translation.review import GlossaryTerm
+from transoria.workflows.translation.review_evidence import CharacterFact, source_facts
 from transoria.workflows.translation.rules import Glossary, rule_flag
 
 
@@ -53,6 +54,7 @@ class BookInfo:
     aligned_unreliable: int = 0
     core_relations: tuple[str, ...] = ()
     core_names: tuple[tuple[str, str], ...] = ()
+    character_facts: tuple[CharacterFact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,10 @@ class Workspace:
             for item in items
             if isinstance(item, Mapping) and "segment_id" in item
         )
+        originals: dict[str, list[str]] = {}
+        for segment in segments:
+            if segment.src and segment.alignment_reliable and not segment.source_candidates:
+                originals.setdefault(segment.book, []).append(segment.src)
         records = tuple(dict(entry) for entry in glossary if isinstance(entry, Mapping))
 
         def term_key(row: Mapping[str, object]) -> tuple[str, bool, bool]:
@@ -131,7 +137,8 @@ class Workspace:
         all_records = (*records, *(item for items in (scoped or {}).values() for item in items))
         return cls(
             segments=segments,
-            books={info.id: info for info, _items in books},
+            books={info.id: replace(info, character_facts=info.character_facts + source_facts(originals.get(info.id, ())))
+                   for info, _items in books},
             tables={table.id: table for table in tables},
             glossary_records=all_records,
             book_records={book.id: by_book.get(book.id, records) for book, _ in books},
