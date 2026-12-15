@@ -16,10 +16,12 @@ from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage
 from transoria.workflows.assistant import sampling
 from transoria.workflows.assistant.holds import decision_lines
+from transoria.workflows.assistant.sample_index import SampleIndex, paired
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     RecheckHooks,
     ReviewPool,
+    Saved,
     TurnContext,
     message_from_dict,
     message_to_dict,
@@ -659,7 +661,8 @@ def _expand_sample(job: JobState, workspace: Workspace) -> set[str]:
         if not sample.clues or bid not in workspace.books:
             continue
         scheduled = {sid for u in job.units if u.book_id == bid for sid in u.selected}
-        hits = sample.expand(workspace.book_segments(bid), scheduled)
+        confirmed = {term: workspace.confirmed_name(bid, term) for term in sample.forms}
+        hits = sample.expand(workspace.book_segments(bid), scheduled, confirmed)
         by_chapter = {}
         for sid in hits:
             row = workspace.get(sid)
@@ -887,6 +890,18 @@ async def run_job(
     stalled: set[str] = set()
     total_segments = sum(u.segment_count for u in job.units)
 
+    indexes: dict[str, SampleIndex] = {}
+    revision = context.workspace.segments
+
+    def sample_index(book: str) -> SampleIndex:
+        nonlocal revision
+        if revision is not context.workspace.segments:
+            indexes.clear()
+            revision = context.workspace.segments
+        if book not in indexes:
+            indexes[book] = SampleIndex(context.workspace.book_segments(book))
+        return indexes[book]
+
     def emit_progress(kind: str, data: Mapping[str, object]) -> None:
         # Concurrent chapters finish out of order. Show one monotonically increasing count.
         if kind == "doing" and data.get("tool") == "batch_review" and "total" in data:
@@ -964,7 +979,29 @@ async def run_job(
                 rechecks.follow(context.workspace, [sid for sid in ids if sid in done], launched)
 
         def save_proposals(proposals):
-            saved = context.save(proposals)
+            if job.samples is None:
+                saved = context.save(proposals)
+            else:
+                # Only settle findings once the normal steering and retry checks have passed.
+                context.refresh()
+                index = sample_index(unit.book_id)
+                edits, questions, skipped = [], [], []
+                for edit in proposals:
+                    if isinstance(edit, ReviewSuggestion) and (row := context.workspace.get(edit.segment_id)):
+                        question = index.question(edit, row) if context.save_uncertainties else None
+                        if question:
+                            choice = context.workspace.confirmed_name(row.book, question.term)
+                            if not choice or choice != question.candidates[-1]:
+                                if not choice:
+                                    questions.append(question)
+                                skipped.append(edit)
+                                continue
+                        if not unit.expansion and row.dst == edit.original_dst:
+                            sample.learn(edit, row.src if paired(row) else "")
+                    edits.append(edit)
+                added = save_uncertainties(questions) if questions else 0
+                saved = context.save(edits) if edits else Saved()
+                saved = replace(saved, questions=saved.questions + added, skipped=(*saved.skipped, *skipped))
             for proposal in saved.pending:
                 if isinstance(proposal, ReviewSuggestion):
                     key = ("text", proposal.segment_id)
@@ -989,14 +1026,24 @@ async def run_job(
             async def sampled_review(positions, brief, on_usage, **options):
                 rows = [context.workspace.segments[pos] for pos in positions]
                 brief += "\n抽检段落可能不相邻，按段落位置核对各自上下文，不要跨场景连接对话。"
+                waiting = sorted(t for t in context.workspace.consistency_terms.get(unit.book_id, ())
+                                 if any(t in r.src for r in rows) and not context.workspace.confirmed_name(unit.book_id, t))
+                if waiting:
+                    brief += "\n下列术语的统一译法已提请用户确认，暂不重复建议改名，照常检查其他问题：" + "、".join(waiting)
                 if not options.get("reason"):
                     options["reason"] = "sample_check" if unit.expansion else "sample"
                 if unit.expansion:
                     brief += "\n" + sample.instruction(rows)
+                if not options.get("bare") and not options.get("select"):
+                    hint, ids = sample_index(unit.book_id).hints(rows, options.get("hidden", frozenset()))
+                    if ids:
+                        brief += hint
+                        options["evidence_ids"] = ids
                 result = await context.reviewer.review(positions, brief, on_usage, **options)
                 if unit.expansion:
-                    return sample.scoped(result, rows)
-                sample.observe(result, rows)
+                    result = sample.scoped(result, rows)
+                else:
+                    sample.observe(result, rows, learn=False)
                 return result
 
             reviewer = replace(reviewer, review=sampled_review)
@@ -1312,7 +1359,7 @@ async def run_job(
     def can_share(unit: WorkUnit) -> bool:
         if (concurrency < 2 or not (job.delegated_request or job.issues)
                 or job.budget_tokens or job.pending_turn or context.steering()
-                or unit is resume_small or unit.segment_count <= 8):
+                or unit is resume_small or (job.samples is None and unit.segment_count <= 8)):
             return False
         pos = context.workspace.position
         return all(other.book_id == unit.book_id and pos.get(other.end_id, len(pos)) < pos.get(unit.start_id, -1)

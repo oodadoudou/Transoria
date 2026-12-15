@@ -630,6 +630,7 @@ export interface AssistantJobSnapshot {
 }
 
 export interface AssistantUncertainty {
+  consistency?: boolean;
   bulk_dst?: string;
   origin: "alignment" | "model";
   alignment_end_id?: string;

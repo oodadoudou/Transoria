@@ -100,6 +100,7 @@ class Workspace:
     book_records: dict[str, tuple[Mapping[str, object], ...]] = field(default_factory=dict, compare=False)
     # The user's term decisions, set by the session that loaded this workspace.
     decisions: tuple[Mapping[str, object], ...] = field(default=(), compare=False)
+    consistency_terms: dict[str, set[str]] = field(default_factory=dict, compare=False)
 
     @classmethod
     def build(

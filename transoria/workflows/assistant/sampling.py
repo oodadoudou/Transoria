@@ -14,7 +14,8 @@ from math import ceil, comb
 from random import SystemRandom
 
 from transoria.workflows.assistant.recurring import correction
-from transoria.workflows.assistant.renames import is_rename
+from transoria.workflows.assistant.renames import is_rename, title_change
+from transoria.workflows.assistant.sample_index import SampleIndex, paired
 from transoria.workflows.assistant.workspace import Segment
 from transoria.workflows.translation.review import ReviewSuggestion, name_in_source
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
@@ -96,45 +97,100 @@ class BookSample:
     reference: str = ""
     evidence: dict[str, str] = field(default_factory=dict)
 
+    # Candidate forms are search hints, never confirmed facts.
+    forms: dict[str, set[str]] = field(default_factory=dict)
+
     def to_dict(self) -> dict:
         return {"total": self.total, "audit": sorted(self.audit), "flagged": sorted(self.flagged),
+                "forms": {term: sorted(values) for term, values in self.forms.items()},
                 "clues": sorted(self.clues), "focus": self.focus, "reference": self.reference, "evidence": self.evidence}
 
     @classmethod
     def from_dict(cls, data: Mapping) -> BookSample:
         return cls(data["total"], set(data["audit"]), set(data["flagged"]),
-                   {tuple(pair) for pair in data["clues"]}, dict(data["focus"]), data.get("reference", ""), dict(data.get("evidence", {})))
+                   {tuple(pair) for pair in data["clues"]}, dict(data["focus"]), data.get("reference", ""), dict(data.get("evidence", {})),
+                   {term: set(values) for term, values in data.get("forms", {}).items()})
 
-    def observe(self, result: ReviewBatchOutcome, rows: Sequence[Segment]) -> None:
+    def observe(self, result: ReviewBatchOutcome, rows: Sequence[Segment], *, learn: bool = True) -> None:
         source = {r.segment_id: r.src if r.alignment_reliable and not r.source_candidates else "" for r in rows}
         for item in (*result.questions, *result.rejections, *result.suggestions):
             if item.segment_id in source:
                 self.flagged.add(item.segment_id)
         self.flagged.update(p.sid for p in result.placements)
-        if result.dropped:
-            # An unlocatable finding cannot turn a batch into a clean audit.
-            self.flagged.update(source)
-        for edit in result.suggestions:
-            if (edit.segment_id in source and not edit.reference_id
-                    and (clue := _clue(edit, source[edit.segment_id]))):
-                self.clues.add(clue)
+        # Syntax/receipt failures have their own retry metrics. They cannot
+        # implicate unrelated audit rows; unresolved targets still lack coverage.
+        if learn:
+            for edit in result.suggestions:
+                if edit.segment_id in source:
+                    self.learn(edit, source[edit.segment_id])
 
-    def expand(self, rows: Sequence[Segment], scheduled: set[str]) -> list[str]:
+    def learn(self, edit: ReviewSuggestion, src: str) -> None:
+        if edit.reference_id or not (clue := _clue(edit, src)):
+            return
+        self.clues.add(clue)
+        term = clue[1]
+        if term and edit.issue == "name" and edit.term_to and not title_change(edit.original_dst, edit.suggested_dst):
+            self.forms.setdefault(term, set()).add(edit.term_to)
+
+    def expand(self, rows: Sequence[Segment], scheduled: set[str],
+               confirmed: Mapping[str, str] | None = None) -> list[str]:
         if not self.clues:
             return []
-        clues = sorted(self.clues)
+        index = SampleIndex(rows)
+        expected = {}
+        for term, forms in self.forms.items():
+            expected[term] = (confirmed or {}).get(term) or index.common(term, forms)
+        # A wrong actor can be a valid frequent name in other scenes.
+        # Only narrow the old-spelling side when the pairing itself disproves it.
+        old_forms: dict[str, set[str]] = {}
+        for old, term in self.clues:
+            old_forms.setdefault(old, set()).add(term)
+        unrelated = {
+            old for old, sources in old_forms.items()
+            if all(expected.get(t) for t in sources) and index.count(old) >= 8
+            and sum(old in r.dst for t in sources for r in index.sources(t)) * 10 < index.count(old)
+        }
+        terms = {term for _, term in self.clues if term}
         self.clues.clear()
-        hits = []
+        hits: dict[str, set[str]] = {}
+        consistent: dict[str, list[str]] = {}
         for row in rows:
-            if row.segment_id in scheduled:
+            sid = row.segment_id
+            if sid in scheduled or sid in self.focus:
                 continue
-            terms = {old for old, _ in clues if old in row.dst}
-            if row.alignment_reliable and not row.source_candidates:
-                terms.update(term for _, term in clues if term and term in row.src)
-            if terms:
-                self.focus[row.segment_id] = sorted(terms)
-                hits.append(row.segment_id)
-        return hits
+            keys = set()
+            for old, sources in old_forms.items():
+                if old not in row.dst:
+                    continue
+                if paired(row):
+                    if old in unrelated and not any(t in row.src for t in sources):
+                        continue
+                    # A shorter old spelling may be contained in the correct full name.
+                    if all((form := expected.get(t)) and t in row.src and old in form
+                           and old not in row.dst.replace(form, "") for t in sources):
+                        continue
+                keys.add(old)
+            if paired(row):
+                for term in terms:
+                    if term not in row.src:
+                        continue
+                    form = expected.get(term)
+                    if form and row.src.count(term) == row.dst.count(form):
+                        consistent.setdefault(term, []).append(sid)
+                    else:
+                        keys.add(term)
+            if keys:
+                hits[sid] = keys
+        # Audit a stable 1% of apparently matching names (up to eight per
+        # name). These are targeted checks and never enlarge the random draw.
+        for term, ids in consistent.items():
+            pool = [sid for sid in ids if sid not in hits]
+            pool.sort(key=lambda sid: hashlib.sha256(f"{term}/{sid}".encode()).digest())
+            for sid in pool[:min(8, ceil(len(ids) / 100))]:
+                hits[sid] = {term}
+        selected = [r.segment_id for r in rows if r.segment_id in hits]
+        self.focus.update({sid: sorted(hits[sid]) for sid in selected})
+        return selected
 
     def instruction(self, rows: Sequence[Segment]) -> str:
         terms = {r.segment_id: self.focus[r.segment_id] for r in rows}

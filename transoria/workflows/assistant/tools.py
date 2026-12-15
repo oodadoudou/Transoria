@@ -81,6 +81,7 @@ class UncertaintyProposal:
     base: str = ""
     # The source word a name question is about, so the user's answer records it.
     term: str = ""
+    consistency: bool = False
 
 
 Proposal = ReviewSuggestion | RowProposal | OpProposal

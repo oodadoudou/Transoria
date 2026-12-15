@@ -66,7 +66,7 @@ from transoria.workflows.assistant.holds import (
 from transoria.workflows.assistant.recheck import Rechecks
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
 from transoria.workflows.assistant.relations import MAX_ROWS, draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines, relation_rows
-from transoria.workflows.assistant.recurring import RecurringEdits
+from transoria.workflows.assistant.recurring import RecurringEdits, changed_span
 from transoria.workflows.assistant.renames import is_rename, name_conflict, name_renames, title_change
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
@@ -618,7 +618,12 @@ def build_assistant_handlers(
         with session.store_lock:
             sync_edits(session, workspace)
             # Every request states the user's latest decisions, including ones made during a run.
-            workspace.decisions = tuple(store.read_uncertainties(session)[1])
+            questions, decisions = store.read_uncertainties(session)
+            workspace.decisions = tuple(decisions)
+            workspace.consistency_terms.clear()
+            for item in questions:
+                if item.get("consistency") and item.get("term"):
+                    workspace.consistency_terms.setdefault(item["source"], set()).add(item["term"])
 
     def save(
         session: Session, workspace: Workspace, proposals: Sequence[Proposal], *, worker: bool = True,
@@ -639,8 +644,18 @@ def build_assistant_handlers(
             waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
             # Held renames are still the current claim for their name; a rival one must conflict.
             known = name_renames([*items, *waiting])
+            standards = [q for q in questions if q.get("consistency") and q.get("status") == "term_decided"]
             for proposal in proposals:
                 entry = _proposal_entry(proposal, workspace)
+                # Re-read decisions under the write lock, even on a later deep
+                # pass or when the model omitted a source word in its reply.
+                if worker and standards and isinstance(proposal, ReviewSuggestion):
+                    start, end, _ = changed_span(proposal.original_dst, proposal.suggested_dst)
+                    old = proposal.original_dst[start:end]
+                    if old and any(q.get("source") == entry.get("source") and q["term"] in entry.get("src", "")
+                                   and decided(decisions, q.get("work", ""), q["term"]) == old for q in standards):
+                        skipped.append(proposal)
+                        continue
                 if exact and isinstance(proposal, ReviewSuggestion):
                     live = workspace.get(proposal.segment_id)
                     if not live or live.dst != proposal.original_dst:
@@ -733,11 +748,28 @@ def build_assistant_handlers(
         session: Session, workspace: Workspace, uncertainties: Sequence[UncertaintyProposal]
     ) -> int:
         added = 0
+        updated = False
         with session.store_lock:
             sync_edits(session, workspace, consume=False)
             items, decisions = store.read_uncertainties(session)
             existing_keys = {(str(item.get("segment_id", "")), str(item.get("question", ""))) for item in items}
             for item in uncertainties:
+                if item.consistency:
+                    # One decision per book and spelling across batches and resumptions.
+                    # Keep all alternatives, but never reopen a closed question.
+                    book = item.segment_id.split("/", 1)[0]
+                    if decision_for(decisions, workspace.books[book].work, item.term):
+                        continue
+                    previous = next((q for q in items if q.get("source") == book and q.get("consistency")
+                                     and q.get("term") == item.term and q.get("question") == item.question), None)
+                    if previous:
+                        variants = previous["candidates"]
+                        if previous["status"] == "open":
+                            for candidate in item.candidates:
+                                if candidate not in variants:
+                                    variants.append(candidate)
+                                    updated = True
+                        continue
                 key = (item.segment_id, item.question)
                 if key in existing_keys:
                     continue
@@ -778,13 +810,14 @@ def build_assistant_handlers(
                         "reason": item.reason,
                         "missing_evidence": item.missing_evidence,
                         "candidates": list(item.candidates),
+                        **({"consistency": True} if item.consistency else {}),
                         **({"term": item.term} if item.term else {}),
                     }
                 )
                 added += 1
-            if added:
+            if added or updated:
                 store.write_uncertainties(session, items, decisions)
-        if added:
+        if added or updated:
             emit(session, "uncertainties", {"count": added})
         return added
 
@@ -895,7 +928,7 @@ def build_assistant_handlers(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0,
             can_widen: bool = True, reason: str = "", request: str = "", parent: str = "", bare: bool = False,
             hidden: frozenset[str] = frozenset(), select: Sequence[Placement] = (),
-            context_names: Mapping[str, str] | None = None,
+            context_names: Mapping[str, str] | None = None, evidence_ids: Sequence[str] = (),
         ) -> ReviewBatchOutcome:
             nonlocal indexed
             if indexed is not workspace.segments:
@@ -956,6 +989,7 @@ def build_assistant_handlers(
 
             def sent(context_ids: Sequence[str], digest: str) -> None:
                 nonlocal sent_alone
+                context_ids = list(dict.fromkeys((*context_ids, *evidence_ids)))
                 sent_alone = len(positions) == 1 and not context_ids
                 store.log_review(session, {
                     "id": request, "parent": parent, "event": "sent", "job": session.activity.get("job_id", ""),
@@ -2091,7 +2125,11 @@ def build_assistant_handlers(
                                 - {term_dst, ""})
                 aliases = sorted({*((earlier or {}).get("aliases") or ()), *(card_olds(target_item) if vouched else ())}
                                  - {term_dst, ""})
-                olds = sorted({*((earlier or {}).get("olds") or ()), *former, *card_olds(target_item)} - {term_dst, ""})
+                old_forms = card_olds(target_item)
+                if (target_item.get("consistency") and term_src == target_item.get("term") and scope == "work"
+                        and work == target_item.get("work") and target_item.get("candidates")):
+                    old_forms.add(target_item["candidates"][0])
+                olds = sorted({*((earlier or {}).get("olds") or ()), *former, *old_forms} - {term_dst, ""})
                 decision = {"src": term_src, "dst": term_dst, "note": note, "work": work, "scope": scope,
                             "olds": olds, "former": former, "aliases": aliases, "decided_at": now()}
                 decisions.append(decision)

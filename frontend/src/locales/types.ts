@@ -1277,6 +1277,7 @@ export interface Messages {
     jobPendingConfirm: string;
     jobCancelled: string;
     jobPause: string;
+    termLater: string;
     sampleContinue: string;
     sampleReused: string;
     sampleFound: string;

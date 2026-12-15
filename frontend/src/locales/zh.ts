@@ -1829,6 +1829,7 @@ export const zh: Messages = {
     jobPendingConfirm: "等待确认目标",
     jobCancelled: "任务已取消",
     jobPause: "暂停",
+    termLater: "稍后处理",
     sampleContinue: "继续深度校对",
     sampleReused: "已复用抽检 {n} 段",
     sampleFound: "发现可续接的抽检",

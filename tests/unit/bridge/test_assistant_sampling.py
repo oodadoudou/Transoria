@@ -248,3 +248,161 @@ def test_changed_book_does_not_silently_restart_the_review(tmp_path):
     state = env.wait(sid)
     assert state["job"] == original and len(transport.captured) == calls
     assert any(e["kind"] == "error" and "保留原进度" in e["message"] for e in state["events"])
+
+
+def test_sample_search_limits_consistent_hits_and_preserves_ambiguous_names_after_restart():
+    from transoria.llm.usage import TokenUsage
+    from transoria.workflows.assistant.sampling import BookSample
+    from transoria.workflows.assistant.workspace import Segment
+    from transoria.workflows.translation.review import ReviewSuggestion
+    from transoria.workflows.translation.review_batch import ReviewBatchOutcome
+
+    rows = [Segment(str(i), "신율이 왔다.", "信律来了。") for i in range(1000)]
+    rows.extend([Segment("old", "신율", "申律"), Segment("mixed", "신율", "信律与申律"),
+                 Segment("missing", "신율", "他"), Segment("twice", "신율과 신율", "信律"),
+                 Segment("unpaired", "", "申律"), Segment("unreliable", "신율", "别名", alignment_reliable=False)])
+    book = BookSample(len(rows), {"0", "1"})
+    change = ReviewSuggestion("old", "申律", "信律", "name", "音译", term="신율", term_to="信律")
+    book.observe(ReviewBatchOutcome(("0", "1", "old"), (change,), (), TokenUsage(), dropped=1), rows)
+    assert book.flagged == {"old"}
+    restored = BookSample.from_dict(json.loads(json.dumps(book.to_dict())))
+    selected = restored.expand(rows, {"0", "old"})
+    assert selected == book.expand(rows, {"0", "old"})
+    assert selected[-4:] == ["mixed", "missing", "twice", "unpaired"]
+    assert len(selected) == 12 and len(set(selected)) == 12 and "0" not in selected
+    assert book.expand(rows, set(selected)) == []
+    legacy = book.to_dict()
+    legacy.pop("forms")
+    assert BookSample.from_dict(legacy).focus == book.focus
+
+
+def test_repeated_term_challenge_opens_one_question_across_batches_and_resume(tmp_path, monkeypatch):
+    from transoria.workflows.assistant import sampling
+
+    segments = [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(100)]
+    monkeypatch.setattr(sampling, "draw", lambda _: (
+        sampling.BookSample(100, {"1/0:0"}), {f"1/0:{i}" for i in range(60)}))
+
+    def reply(i, word):
+        row = {"id": f"1/0:{i}", "old": "哨兵", "new": word, "issue": "mistranslation", "reason": "原文“에스퍼”指超能力者"}
+        return _text_reply(json.dumps(row) + '\n{"done":true,"unfinished":[]}')
+
+    transport = QueuedTransport([reply(0, "异能者"), reply(20, "超能力者"), reply(40, "异能者")])
+    env = _env(tmp_path, transport, segments)
+    sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
+    assert env.wait(sid)["job"]["status"] == "paused"
+    [first] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert first["consistency"] and "100" in first["reason"] and "bulk_dst" not in first
+    env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
+    assert env.wait(sid)["job"]["status"] == "completed"
+    [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert question["id"] == first["id"] and question["term"] == "에스퍼"
+    assert set(question["candidates"]) == {"哨兵", "异能者", "超能力者"}
+    assert "暂不重复建议改名" in str(transport.captured[1]["payload"]["messages"])
+    assert not env.proposals(sid) and len(_requests(tmp_path)) == 3
+    decision = env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "decide_term",
+                                               "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})
+    assert decision["term_decisions"][0]["dst"] == "哨兵"
+    assert len(_requests(tmp_path)) == 3 and not env.proposals(sid)
+    transport.responses.extend([reply(60, "超能力者"), *[_text_reply("OK") for _ in range(10)]])
+    env.send_with("深度校对", session_id=sid, mode="proofread")
+    assert env.wait(sid)["job"]["inherited"] == 60
+    assert "에스퍼 → 哨兵" in str(transport.captured[3]["payload"]["messages"])
+    assert not env.proposals(sid)
+
+
+def test_sample_kinship_hints_are_local_logged_and_cannot_be_bulk_accepted(tmp_path, monkeypatch):
+    from transoria.workflows.assistant import sampling
+
+    monkeypatch.setattr(sampling, "draw", lambda _: (sampling.BookSample(2, {"1/1:1"}), {"1/1:1"}))
+    edit = {"id": "1/1:1", "old": "老爸", "new": "混蛋", "issue": "mistranslation", "reason": "애비是骂人的词"}
+    transport = QueuedTransport([_text_reply(json.dumps(edit) + '\n{"done":true,"unfinished":[]}')])
+    env = _env(tmp_path, transport, [("0:0", "아비에게 칼을 맞았다.", "被父亲刺伤。"),
+                                    ("1:1", "찌른 애비는 어딨대?", "捅我的老爸在哪儿？")])
+    sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE])
+    [request] = _requests(tmp_path)
+    assert request["targets"] == ["1/1:1"] and request["context"] == ["1/0:0"]
+    assert "아비에게" in str(transport.captured[0]["payload"]["messages"])
+    [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert "老爸" in question["question"] and not question.get("bulk_dst") and not env.proposals(sid)
+
+
+def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from transoria.workflows.assistant import sampling
+
+    monkeypatch.setattr(sampling, "draw", lambda _: (
+        sampling.BookSample(300, {"1/0:0"}), {f"1/0:{i}" for i in range(60)}))
+    # Make the third request wait behind the second one until the decision is saved.
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
+    ready, decided = threading.Event(), threading.Event()
+
+    class MidReview(QueuedTransport):
+        async def execute(self, *args, **kwargs):
+            result = await super().execute(*args, **kwargs)
+            if len(self.captured) == 2:
+                ready.set()
+                assert await asyncio.to_thread(decided.wait, 6)
+            return result
+
+    def reply(index):
+        row = {"id": f"1/0:{index}", "old": "哨兵", "new": "异能者", "issue": "mistranslation", "reason": "에스퍼指异能者"}
+        return _text_reply(json.dumps(row) + '\n{"done":true,"unfinished":[]}')
+
+    transport = MidReview([reply(0), reply(20), _text_reply("OK")])
+    env = _env(tmp_path, transport, [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(300)])
+    sid = env.call("send", {"message": "抽检", "mode": "sample", "sources": [TASK_SOURCE],
+                            "budget_tokens": 50000})["session_id"]
+    try:
+        assert ready.wait(5)
+        [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+        assert env.call("poll", {"session_id": sid})["running"]
+        env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "decide_term",
+                                         "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})
+    finally:
+        decided.set()
+    assert env.wait(sid)["job"]["status"] == "completed"
+    assert not env.proposals(sid) and len(transport.captured) == 3
+    assert "에스퍼 → 哨兵" in str(transport.captured[-1]["payload"]["messages"])
+    [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert question["status"] == "term_decided"
+
+
+def test_wrong_actor_does_not_expand_every_other_character_or_drop_unpaired_hits():
+    from transoria.workflows.assistant.sampling import BookSample
+    from transoria.workflows.assistant.workspace import Segment
+
+    rows = [Segment(f"a{i}", "태성", "泰成") for i in range(50)]
+    rows += [Segment(f"b{i}", "신율", "信律") for i in range(100)]
+    rows += [Segment("both", "신율", "泰成和信律"), Segment("solo", "", "泰成")]
+    sample = BookSample(len(rows), set(), clues={("泰成", "신율")}, forms={"신율": {"信律"}})
+    hits = sample.expand(rows, set())
+    assert {"both", "solo"} <= set(hits)
+    assert not any(key.startswith("a") for key in hits)
+
+
+def test_refused_role_context_is_never_reintroduced_and_mixed_usage_is_not_a_standard():
+    from transoria.workflows.assistant.sample_index import SampleIndex
+    from transoria.workflows.assistant.workspace import Segment
+    from transoria.workflows.translation.review import ReviewSuggestion
+
+    role = Segment("1/1:1", "아저씨라고 불러라.", "叫大叔。")
+    next_role = Segment("1/2:2", "네, 아저씨.", "是，大叔。")
+    index = SampleIndex([role, next_role])
+    assert index.hints([next_role], frozenset({"1/1:1"})) == ("", [])
+    rows = [Segment(str(i), "에스퍼", "哨兵" if i < 10 else "能力者") for i in range(20)]
+    change = ReviewSuggestion("0", "哨兵", "异能者", "mistranslation", "原文에스퍼")
+    assert SampleIndex(rows).question(change, rows[0]) is None
+
+
+def test_old_name_inside_full_spelling_is_not_a_separate_occurrence():
+    from transoria.workflows.assistant.sampling import BookSample
+    from transoria.workflows.assistant.workspace import Segment
+
+    rows = [Segment(str(i), "한신율", "韩信律") for i in range(40)]
+    rows.append(Segment("mixed", "한신율", "韩信律和信律"))
+    book = BookSample(len(rows), set(), clues={("信律", "한신율")}, forms={"한신율": {"韩信律"}})
+    hits = book.expand(rows, set())
+    assert len(hits) == 2 and "mixed" in hits

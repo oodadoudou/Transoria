@@ -59,6 +59,38 @@ function ContextRing({ share }: { share: number }) {
   );
 }
 
+export function TermPrompt({ item, busy, onConfirm, onLater }: {
+  item: AssistantUncertainty;
+  busy: boolean;
+  onConfirm: (value: string) => void;
+  onLater: () => void;
+}) {
+  const m = useMessages().assistant;
+  const [value, setValue] = useState(item.candidates[0] ?? "");
+  return (
+    <form className={styles.termPrompt} onSubmit={event => {
+      event.preventDefault();
+      if (!busy && value.trim()) onConfirm(value.trim());
+    }}>
+      <details>
+        <summary aria-live="polite">{item.question} <span>{item.work || item.source_label}</span></summary>
+        <div>{item.reason}</div>
+        <div>{item.src}</div>
+        <div>{item.dst}</div>
+      </details>
+      <div className={styles.termChoices}>
+        {item.candidates.map(word => (
+          <button type="button" className={styles.jobBtn} key={word} aria-pressed={word === value}
+            onClick={() => setValue(word)}>{word}</button>
+        ))}
+        <input aria-label={m.termDst} value={value} onChange={event => setValue(event.target.value)} />
+        <button type="submit" className={styles.jobBtnPrimary} disabled={busy || !value.trim()}>{m.decideTerm}</button>
+        <button type="button" className={styles.jobBtn} disabled={busy} onClick={onLater}>{m.termLater}</button>
+      </div>
+    </form>
+  );
+}
+
 export function AssistantPage() {
   const messages = useMessages();
   const m = messages.assistant;
@@ -75,6 +107,7 @@ export function AssistantPage() {
   const proposalRequest = useRef(0);
   const uncertaintyRequest = useRef(0);
   const [uncertainties, setUncertainties] = useState<AssistantUncertainty[]>([]);
+  const [deferredTerms, setDeferredTerms] = useState<string[]>([]);
   const [reviewTab, setReviewTab] = useState<"proposals" | "uncertainties">("proposals");
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -147,6 +180,7 @@ export function AssistantPage() {
     setPending(null);
     setBusy(false);
     setUncertainties([]);
+    setDeferredTerms([]);
     setNotice(null);
     const view = session.sessionId ? readReviewView(session.sessionId) : null;
     setReviewTab(view?.tab ?? "proposals");
@@ -405,6 +439,8 @@ export function AssistantPage() {
   const hasNote = (text: string) => instructions.split("\n").some((line) => line.trim() === text.trim());
   const counts = proposalCounts(proposals, rejected);
   const pendingCount = counts.pending;
+  const termPrompt = uncertainties.find(item => item.consistency && item.term && item.status === "open"
+    && !deferredTerms.includes(item.id));
   const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
   const reviewTitle = reviewLabel(m, counts);
   const reviewTotal = pendingCount + openUncertainties;
@@ -606,6 +642,13 @@ export function AssistantPage() {
             </span>
           </div>
         ) : null}
+        {termPrompt && (
+          <TermPrompt key={termPrompt.id} item={termPrompt} busy={busy}
+            onConfirm={value => void resolveUncertainty(termPrompt.id, "decide_term", {
+              term_src: termPrompt.term, term_dst: value, work: termPrompt.work, scope: "work",
+            })}
+            onLater={() => setDeferredTerms(current => [...current, termPrompt.id])} />
+        )}
         {chatStart !== undefined ? (
           <ProgressPlan key={`chat-${session.sessionId}-${chatStart}`} events={session.events}
             chatStart={chatStart} doing={session.doing} stopping={session.stopping} />

@@ -1873,6 +1873,7 @@ export const en: Messages = {
     jobPendingConfirm: "Confirm target",
     jobCancelled: "Cancelled",
     jobPause: "Pause",
+    termLater: "Decide later",
     sampleContinue: "Continue with deep review",
     sampleReused: "Reused {n} sampled passages",
     sampleFound: "Previous spot check available",

@@ -353,3 +353,23 @@ def test_refused_wider_context_is_not_a_refusal_and_new_editions_forget_old_reco
     job.refused = ["1/0:6"]
     job.invalidate_book("1", "new", ws)
     assert job.refused == job.context_unavailable == []
+
+
+def test_short_sample_chapters_share_the_pool_without_resending_targets():
+    ws = _workspace(chapters=10, size=5)
+    job = build_job(ws, goal="抽检", issues=["name"], sampled=True)
+    calls = []
+    peak = live = 0
+
+    async def review(group, brief, on_usage, **options):
+        nonlocal peak, live
+        live += 1
+        peak = max(peak, live)
+        calls.extend(group)
+        await asyncio.sleep(0)
+        live -= 1
+        return _ok(ws, group)
+
+    asyncio.run(run_job(job, _context(ws, review, limit=3), persist_job=lambda _: None))
+    assert 1 < peak <= 3 and job.status == "completed"
+    assert sorted(calls) == sorted(ws.position[sid] for unit in job.units for sid in unit.selected)
