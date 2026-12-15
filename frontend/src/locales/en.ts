@@ -1879,6 +1879,7 @@ export const en: Messages = {
     sampleReused: "Reused {n} sampled passages",
     sampleFound: "Previous spot check available",
     sampleJob: "Spot check",
+    sampleRate: "Sample rate {rate}%",
     sampleProgress: "Sampled {done}/{planned} · Follow-up {checked} · Book total {total}",
     sampleExpand: "Follow-up",
     sampleResult: "Spot check results",

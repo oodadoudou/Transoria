@@ -597,6 +597,7 @@ export interface RefusedPassage {
 }
 
 interface SamplingReport {
+  rate?: number;
   total: number;
   planned: number;
   reviewed: number;

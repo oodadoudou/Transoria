@@ -428,10 +428,6 @@ def test_old_name_inside_full_spelling_is_not_a_separate_occurrence():
 
 
 def test_half_sample_resumes_frozen_draw_then_deep_only_fills_remaining_half(tmp_path):
-    import pytest
-
-    from transoria.bridge.errors import BridgeError
-
     env = _env(tmp_path, transport := QueuedTransport([_text_reply("OK") for _ in range(80)]),
                [(f"{i // 100}:{i}", "봄이 왔다.", "春天来了。") for i in range(400)])
     prompt = "抽检比例：５０％\n按章抽检，保留叙事视角。"
@@ -442,9 +438,6 @@ def test_half_sample_resumes_frozen_draw_then_deep_only_fills_remaining_half(tmp
     checkpoint = json.loads(path.read_text())
     selected = {s for u in checkpoint["units"] for s in u["selected"]}
     assert len(selected) == 200 and checkpoint["goal"] == prompt
-    with pytest.raises(BridgeError, match="已保留原抽检进度"):
-        env.send_with(prompt.replace("５０", "30"), session_id=sid, mode="sample")
-    assert json.loads(path.read_text()) == checkpoint
     env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
     assert env.wait(sid)["job"]["sampling"]["reviewed"] == 200
     first = [s for call in _requests(tmp_path) for s in call["targets"]]
@@ -513,3 +506,130 @@ def test_explicit_default_finds_and_resumes_existing_legacy_draw(tmp_path):
     assert not changed["checkpoint"]
     env.send_with(prompt, session_id=sid, mode="sample")
     assert env.wait(sid)["job"]["id"] == job["id"]
+
+
+def test_replan_from_pause_keeps_receipts_budget_and_original_audit(tmp_path):
+    transport = QueuedTransport([_text_reply("OK") for _ in range(50)])
+    env = _env(tmp_path, transport, [(f"{i // 100}:{i}", "봄", "春天") for i in range(400)])
+    sid = env.send_with("抽检比例：30%\n按章抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
+    path = next(tmp_path.rglob("job.json"))
+    before = json.loads(path.read_text())
+    assert before["pause_reason"] == "budget_exceeded"
+    env.send_with("抽检比例：40%\n只检查性别", mode="sample", session_id=sid)
+    after = json.loads(path.read_text())
+    assert after["id"] == before["id"] and after["pause_reason"] == "budget_exceeded"
+    assert after["coverage"] == before["coverage"] and after["tokens_used"] == before["tokens_used"]
+    assert after["samples"]["1"]["audit"] == before["samples"]["1"]["audit"]
+    assert env.wait(sid)["job"]["sampling"]["planned"] == 160
+    assert len(transport.captured) == 1
+    env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
+    report = env.wait(sid)["job"]["sampling"]
+    assert report["reviewed"] == 160 and report["verdict"] == "insufficient"
+    targets = [key for req in _requests(tmp_path) for key in req["targets"]]
+    assert len(set(targets)) == len(targets) == 160
+    assert {s.split(":")[0] for s in targets} == {"1/0", "1/1", "1/2", "1/3"}
+    assert all("只检查性别" in str(req["payload"]) and "抽检比例" not in str(req["payload"])
+               for req in transport.captured[1:])
+
+
+def test_live_rate_steering_drains_then_resizes_without_replaying(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
+    ready, release = threading.Event(), threading.Event()
+
+    class HeldTransport(QueuedTransport):
+        async def execute(self, *args, **kwargs):
+            result = await super().execute(*args, **kwargs)
+            if len(self.captured) == 1:
+                ready.set()
+                assert await asyncio.to_thread(release.wait, 6)
+            return result
+
+    transport = HeldTransport([_text_reply("OK") for _ in range(40)])
+    env = _env(tmp_path, transport, [(f"{i // 100}:{i}", "봄", "春天") for i in range(400)])
+    sid = env.call("send", {"message": "抽检比例：30%\n按章抽检", "mode": "sample", "sources": [TASK_SOURCE]})["session_id"]
+    assert ready.wait(5)
+    first = env.call("poll", {"session_id": sid})["job"]
+    try:
+        env.call("send", {"message": "抽检比例：50%\n只检查性别", "mode": "sample", "session_id": sid})
+        env.call("send", {"message": "把抽检比例改成 40%", "session_id": sid})
+    finally:
+        release.set()
+    done = env.wait(sid)["job"]
+    assert done["id"] == first["id"] and done["status"] == "completed"
+    assert done["sampling"]["planned"] == done["sampling"]["reviewed"] == 160
+    assert all("只检查性别" in str(req["payload"]) and "抽检比例" not in str(req["payload"])
+               for req in transport.captured[1:])
+    targets = [key for req in _requests(tmp_path) for key in req["targets"]]
+    assert len(targets) == len(set(targets)) == 160
+
+
+def test_reduce_sample_below_already_checked_then_deep_review(tmp_path):
+    transport = QueuedTransport([_text_reply("OK") for _ in range(30)])
+    env = _env(tmp_path, transport, [(f"0:{i}", "봄", "春天") for i in range(200)])
+    sid = env.send_with("抽检比例：50%\n按章抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
+    checked = env.wait(sid)["job"]["sampling"]["reviewed"]
+    assert checked == 20
+    env.send_with("抽检改到 5%", session_id=sid)
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed"
+    assert job["sampling"]["reviewed"] == job["sampling"]["planned"] == checked
+    assert len(transport.captured) == 1
+    env.send_with("深度校对", session_id=sid, mode="proofread")
+    assert env.wait(sid)["job"]["inherited"] == checked
+    targets = [key for req in _requests(tmp_path) for key in req["targets"]]
+    assert len(targets) == len(set(targets)) == 200
+
+
+def test_replan_while_awaiting_term_never_bypasses_user(tmp_path):
+    transport = QueuedTransport([_text_reply("OK") for _ in range(10)])
+    rows = [(f"0:{i}", "김하늘 씨가 왔다.", ("金" if i < 60 else "今") + "夏宁先生来了。")
+            for i in range(65)]
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("抽检比例：30%\n按章抽检", mode="sample", sources=[TASK_SOURCE])
+    [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    env.send_with("抽检比例：40%\n按章抽检", session_id=sid, mode="sample")
+    env.send_with("后续保留角色口癖", session_id=sid)
+    pending = env.wait(sid)["job"]
+    assert pending["pause_reason"] == "term_confirmation" and not transport.captured
+    assert pending["sampling"]["rate"] == 40 and pending["sampling"]["planned"] == 26
+    env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "decide_term",
+                                     "term_src": question["term"], "term_dst": question["candidates"][0]})
+    assert env.wait(sid)["job"]["sampling"]["reviewed"] == 26
+    assert all("后续保留角色口癖" in str(req["payload"]) for req in transport.captured)
+
+
+def test_resize_preserves_expansion_until_general_check_needs_it(tmp_path, monkeypatch):
+    from transoria.workflows.assistant import sampling
+
+    monkeypatch.setattr(sampling, "draw", lambda chapters, rate: (
+        sampling.BookSample(30, {"1/0:0"}), {"1/0:0", "1/0:1"}))
+    rows = [(f"0:{i}", "선생님!", "老师！") if i < 4 else (f"0:{i}", "비", "雨") for i in range(30)]
+    edit = {"id": "1/0:0", "old": "老师", "new": "先生", "issue": "address", "reason": "此处为求救敬称"}
+    transport = QueuedTransport([_text_reply(json.dumps(edit) + '\n{"done":true,"unfinished":[]}'),
+                                 *[_text_reply("OK") for _ in range(10)]])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE])
+    assert env.wait(sid)["job"]["sampling"]["checked"] == 2
+    env.send_with("抽检改为 50%", session_id=sid)
+    report = env.wait(sid)["job"]["sampling"]
+    assert report["checked"] == 2 and report["reviewed"] == 15
+    first = [sid for call in _requests(tmp_path) for sid in call["targets"]]
+    assert len(set(first)) == len(first) == 17
+    env.send_with("提高抽检比例到 100%", session_id=sid)
+    report = env.wait(sid)["job"]["sampling"]
+    assert report["checked"] == 0 and report["reviewed"] == 30
+    assert "已专项核查" in str(transport.captured[-1]["payload"])
+    assert len(env.proposals(sid)) == 1
+
+
+def test_rate_phrases_and_questions_stay_distinct():
+    from transoria.workflows.assistant.sampling import sample_request, sample_update
+
+    before = "抽检比例：30%\n保留叙事视角"
+    for text in ["把抽检比例从30%改成40%", "抽检改到 40%", "Sample rate: 40%", "改成４０％"]:
+        assert sample_request(sample_update(text, before)) == sample_request("抽检比例：40%\n保留叙事视角")
+    for question in ["是否要改成40%？", "这本书有40%是对话", "后续先暂停", "只看前30%可以吗？"]:
+        assert not sample_update(question, before, paused=True)

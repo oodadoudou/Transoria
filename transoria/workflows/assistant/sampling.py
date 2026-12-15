@@ -7,6 +7,7 @@ for human review, never a ground-truth label of a serious translation error.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import re
 import unicodedata
@@ -42,6 +43,42 @@ def sample_request(text: str) -> tuple[Fraction, str]:
         if not value or not 0 < (rate := Fraction(value[1]) / 100) <= 1:
             raise ValueError("抽检比例须大于 0% 且不超过 100%，最多两位小数。")
     return rate or DEFAULT_RATE, "\n".join(instructions).strip()
+
+
+_ADJUST = re.compile(
+    r"(?:(?:请|帮我|麻烦|把|将|这次|还是|现在|我想|先)\s*)*"
+    r"(?:(?:调整|提高|增加|降低|减少|修改|更改)\s*)?(?:(?:抽检|抽查|采样|抽样)(?:的?比例|率)?|比例|(?:change |set )?(?:the )?sample rate)?"
+    r"\s*(?:(?:从|from)\s*[0-9.]+\s*%\s*)?"
+    r"(?:调整|提高|增加|降低|减少|修改|改|调|设|换|降|增|升|提|用|按|到|to)?"
+    r"\s*(?:一下)?\s*(?:到|至|成|为|用|:|to)?\s*([+-]?[0-9.]+)\s*%\s*(?:抽检|抽查|继续|吧)?[。.!！]?",
+    re.IGNORECASE,
+)
+_FOLLOWUP = re.compile(
+    r"^(?:后续|接下来|剩下的|之后|继续|只查|只看|只检查|只校对|仅查|不要|别再|改为|"
+    r"from now on\b|only check\b|focus on\b|/steer\s+)", re.IGNORECASE,
+)
+
+
+def sample_update(text: str, previous: str, *, template: bool = False, paused: bool = False) -> str:
+    """A rate-only command keeps the prior brief. Never infer a rate from arbitrary prose."""
+    line, _, rest = text.strip().partition("\n")
+    command, *extra = re.split("[,，;；]", line, maxsplit=1)
+    normalized = unicodedata.normalize("NFKC", command.strip())
+    change = _ADJUST.fullmatch(normalized)
+    if change and (extra or not _RATE.fullmatch(normalized)):
+        body = "\n".join(filter(None, [*extra, rest])).strip()
+        text = f"抽检比例：{change[1]}%\n{body}".strip()
+    elif not template and not _RATE.fullmatch(normalized):
+        if (paused and _FOLLOWUP.match(text) and not text.endswith(("?", "？"))
+                and not re.search(r"暂停|停止|取消|别跑|别查|不要继续", text)):
+            updated = previous + "\n" + text.removeprefix("/steer ").strip()
+            sample_request(updated)
+            return updated
+        return ""
+    _, body = sample_request(text)
+    if not body and (prior := sample_request(previous)[1]):
+        return text + "\n" + prior
+    return text
 
 
 def same_sample_request(text: str, goal: str) -> bool:
@@ -80,13 +117,54 @@ def draw(chapters: Mapping[str, list[str]], rate: Fraction = DEFAULT_RATE) -> tu
             ch = min((k for k in order if draws[k]), key=lambda k: quotas[k] - draws[k])
             draws[ch] -= 1
 
+    _fill_windows(chapters, draws, chosen, rng)
+    return BookSample(n, audit), chosen
+
+
+def resize(chapters: Mapping[str, list[str]], rate: Fraction, previous: set[str], fixed: set[str],
+           audit: set[str], expansion: set[str]) -> set[str]:
+    """Keep receipts first, then the original random audit. Only change the outstanding quota."""
+    rng = SystemRandom()
+    n = sum(map(len, chapters.values()))
+    target = max(len(fixed), ceil(n * rate))
+    chosen = set(previous if target >= len(previous) else fixed)
+    if target <= len(chosen):
+        return chosen
+    # Keep the independent audit intact when possible. A partial audit can never support a verdict.
+    remaining_audit = sorted(audit - chosen)
+    chosen.update(rng.sample(remaining_audit, min(len(remaining_audit), target - len(chosen))))
+    if target == len(chosen):
+        return chosen
+    # On a decrease, take a subset of the existing draw. On an increase, prefer unseen
+    # paragraphs to those already checked for a single name or title.
+    available = {ch: [s for s in ids if s not in chosen and s not in expansion
+                      and (target > len(previous) or s in previous)] for ch, ids in chapters.items()}
+    if sum(map(len, available.values())) < target - len(chosen):
+        chosen.update(s for ids in available.values() for s in ids)
+        available = {ch: [s for s in ids if s in expansion and s not in chosen] for ch, ids in chapters.items()}
+
+    # Fill the largest relative chapter deficits without rounding each chapter up separately.
+    counts = {ch: len(chosen.intersection(ids)) for ch, ids in chapters.items()}
+    draws = dict.fromkeys(chapters, 0)
+    queue = [(counts[ch] / len(chapters[ch]), rng.random(), ch) for ch, ids in available.items() if ids]
+    heapq.heapify(queue)
+    for _ in range(target - len(chosen)):
+        _, _, ch = heapq.heappop(queue)
+        draws[ch] += 1
+        if draws[ch] < len(available[ch]):
+            heapq.heappush(queue, ((counts[ch] + draws[ch]) / len(chapters[ch]), rng.random(), ch))
+    _fill_windows(available, draws, chosen, rng)
+    return chosen
+
+
+def _fill_windows(chapters: Mapping[str, list[str]], draws: dict[str, int], chosen: set[str], rng: SystemRandom) -> None:
     for chapter, ids in chapters.items():
         remaining = draws[chapter]
         if remaining <= 0:
             continue
         # Partition only unused IDs. Assign both remainders to the leading
         # windows so even at 100% a window can never be shorter than its draw.
-        available = [sid for sid in ids if sid not in audit]
+        available = [sid for sid in ids if sid not in chosen]
         windows = ceil(remaining / 8)
         size, longer = divmod(len(available), windows)
         width, wider = divmod(remaining, windows)
@@ -97,7 +175,6 @@ def draw(chapters: Mapping[str, list[str]], rate: Fraction = DEFAULT_RATE) -> tu
             start = offset + rng.randrange(length - take + 1)
             chosen.update(available[start:start + take])
             offset += length
-    return BookSample(n, audit), chosen
 
 
 def supports_target(total: int, n: int, flagged: int, books: int = 1) -> bool:
@@ -153,9 +230,11 @@ class BookSample:
 
     # Candidate forms are search hints, never confirmed facts.
     forms: dict[str, set[str]] = field(default_factory=dict)
+    mixed_brief: bool = False
 
     def to_dict(self) -> dict:
         return {"total": self.total, "audit": sorted(self.audit), "flagged": sorted(self.flagged),
+                "mixed_brief": self.mixed_brief,
                 "forms": {term: sorted(values) for term, values in self.forms.items()},
                 "clues": sorted(self.clues), "focus": self.focus, "reference": self.reference, "evidence": self.evidence}
 
@@ -163,7 +242,7 @@ class BookSample:
     def from_dict(cls, data: Mapping) -> BookSample:
         return cls(data["total"], set(data["audit"]), set(data["flagged"]),
                    {tuple(pair) for pair in data["clues"]}, dict(data["focus"]), data.get("reference", ""), dict(data.get("evidence", {})),
-                   {term: set(values) for term, values in data.get("forms", {}).items()})
+                   {term: set(values) for term, values in data.get("forms", {}).items()}, bool(data.get("mixed_brief")))
 
     def observe(self, result: ReviewBatchOutcome, rows: Sequence[Segment], *, learn: bool = True) -> None:
         source = {r.segment_id: r.src if r.alignment_reliable and not r.source_candidates else "" for r in rows}
@@ -289,7 +368,7 @@ def summary(books: Mapping[str, BookSample], reviewed: Mapping[str, set[str]], p
         audit += len(sample.audit & primary)
         hits = len(sample.audit & sample.flagged)
         signals += hits
-        if (not sample.audit <= primary or len(primary & sample.flagged) * 5 > len(primary)
+        if (sample.mixed_brief or not sample.audit <= primary or len(primary & sample.flagged) * 5 > len(primary)
                 or len(seen & sample.flagged) * 5 > sample.total
                 or not supports_target(sample.total, len(sample.audit), hits, len(books))):
             supported = False

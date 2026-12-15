@@ -580,6 +580,7 @@ export function AssistantPage() {
                 {[
                   !!job.coverage.scanned_books.length && format(m.coverageScanned, { n: job.coverage.scanned_books.length }),
                   !!job.coverage.read_total && format(m.coverageRead, { n: job.coverage.read_total }),
+                  job.sampling?.rate && format(m.sampleRate, { rate: job.sampling.rate }),
                   job.sampling ? format(m.sampleProgress, {
                     done: job.sampling.reviewed, planned: job.sampling.planned, checked: job.sampling.checked, total: job.sampling.total,
                   }) : format(m.coverageReviewed, { n: [job.coverage.reviewed_total, job.units.reduce((n, unit) => n + unit.segment_count, 0)].join("/") }),

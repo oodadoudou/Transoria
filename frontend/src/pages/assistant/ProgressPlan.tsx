@@ -36,7 +36,7 @@ export function ProgressPlan(props: Props) {
     let plan: PlanStep[] = [];
     for (let i = props.events.length - 1; i >= 0; i--) {
       const event = props.events[i];
-      if (event.seq < props.chatStart) break;
+      if (event.seq < props.chatStart || event.kind === "user") break;
       if (event.kind === "plan") { plan = event.steps; break; }
       if (event.kind === "tool") calls++;
     }

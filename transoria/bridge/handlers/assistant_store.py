@@ -201,6 +201,7 @@ class Session:
     # The event log is the durable source. Keep a small immutable snapshot for tool boundaries.
     steering: tuple[tuple[int, str], ...] = ()
     steering_seen: int = 0
+    sample_goal: str = ""
 
     def mark_steering_seen(self, seq: int) -> None:
         with self.lock:
@@ -222,7 +223,9 @@ class Session:
             if previous and event.get("steer_for") == previous:
                 event["steer_for"] = job_id
         self.activity = {"kind": "job", "job_id": job_id}
-        self.steering = tuple((int(e["seq"]), str(e["text"])) for e in self.events if e.get("steer_for") == job_id)
+        updates = [e for e in self.events if e.get("steer_for") == job_id]
+        self.sample_goal = next((e["sample_goal"] for e in reversed(updates) if e.get("sample_goal")), "")
+        self.steering = tuple((int(e["seq"]), str(e["text"])) for e in updates if not e.get("sample_goal"))
 
     def summary(self) -> dict[str, object]:
         return {

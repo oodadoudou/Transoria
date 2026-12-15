@@ -1835,6 +1835,7 @@ export const zh: Messages = {
     sampleReused: "已复用抽检 {n} 段",
     sampleFound: "发现可续接的抽检",
     sampleJob: "普通校对（抽检）",
+    sampleRate: "抽检比例 {rate}%",
     sampleProgress: "已抽检 {done}/{planned} 段 · 扩查 {checked} 段 · 全书 {total} 段",
     sampleExpand: "扩查",
     sampleResult: "抽检结果",

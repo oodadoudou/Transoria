@@ -1283,6 +1283,7 @@ export interface Messages {
     sampleReused: string;
     sampleFound: string;
     sampleJob: string;
+    sampleRate: string;
     sampleProgress: string;
     sampleExpand: string;
     sampleResult: string;

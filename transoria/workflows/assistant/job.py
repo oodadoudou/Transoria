@@ -272,6 +272,9 @@ class JobState:
             self.inherited[bid] = len(full)
             self.coverage.record("review", sorted(full), self.focus)
             self.checked_terms.update({sid: sample.focus[sid] for sid in valid - full})
+            self.checked_terms.update({sid: terms for sid, terms in earlier.checked_terms.items()
+                                       if sid.startswith(bid + "/") and (row := workspace.get(sid))
+                                       and sample.evidence.get(sid) == sampling.evidence_key(row)})
             self.refused.extend(sid for sid in earlier.refused if sid.startswith(bid + "/"))
             self.refusal_resolutions.update({sid: earlier.refusal_resolutions[sid] for sid in self.refused
                                              if sid in earlier.refusal_resolutions})
@@ -286,7 +289,9 @@ class JobState:
             return {"inherited": sum(self.inherited.values())} if self.inherited else {}
         reviewed = self.coverage.reviewed_by_check.get(self.focus, {})
         planned = sum(u.segment_count for u in self.units if not u.expansion)
-        return {"sampling": sampling.summary(self.samples, reviewed, planned, self.status)}
+        report = sampling.summary(self.samples, reviewed, planned, self.status)
+        report["rate"] = float(sampling.sample_request(self.goal)[0] * 100)
+        return {"sampling": report}
 
     def next_pending(self) -> WorkUnit | None:
         return next((unit for unit in self.units if unit.status == "pending"), None)
@@ -538,6 +543,7 @@ def build_job(
     ranges: Sequence[Mapping[str, str]] = (),
     issues: Sequence[str] = (),
     sampled: bool = False,
+    selections: Mapping[str, set[str]] | None = None,
 ) -> JobState:
     """Builds an ordered work-unit queue: work -> target book -> chapter/segment range."""
 
@@ -586,7 +592,11 @@ def build_job(
         if not by_chapter:
             add_gap(info.id, info.label, info.work, "目标文件没有可审段落。")
             continue
-        if samples is not None and rate is not None:
+        if selections is not None:
+            if info.id not in selections:
+                continue
+            selected = selections[info.id]
+        elif samples is not None and rate is not None:
             samples[info.id], selected = sampling.draw(by_chapter, rate)
             samples[info.id].reference = info.pair_with
         for chap, seg_ids in by_chapter.items():
@@ -654,6 +664,61 @@ def _unit_segment_ids(unit: WorkUnit, workspace: Workspace) -> list[str]:
         return []
     lo, hi = sorted((start_pos, end_pos))
     return [workspace.segments[pos].segment_id for pos in range(lo, hi + 1)]
+
+
+def _replan_sample(job: JobState, workspace: Workspace, goal: str) -> None:
+    """Replace only the unstarted draw. Never treat a targeted expansion as a general receipt."""
+    rate, brief = sampling.sample_request(goal)
+    old_rate, old_brief = sampling.sample_request(job.goal)
+    if brief != old_brief:
+        for book, sample in job.samples.items():
+            if job.coverage.reviewed_for(job.focus, book):
+                sample.mixed_brief = True
+    if rate == old_rate:
+        job.goal = job.delegated_request = goal
+        return
+    selections = {}
+    blocked = set(job.refused) | set(job.context_unavailable) | set(job.refusal_resolutions)
+    for book, sample in job.samples.items():
+        chapters = {}
+        for row in workspace.book_segments(book):
+            chapters.setdefault(row.chapter, []).append(row.segment_id)
+        previous = {sid for u in job.units if u.book_id == book and not u.expansion for sid in u.selected}
+        fixed = previous & (job.coverage.reviewed_for(job.focus, book) | blocked)
+        selections[book] = sampling.resize(chapters, rate, previous, fixed, sample.audit, set(sample.focus))
+
+    plan = build_job(workspace, goal=goal, focus=job.focus, sampled=True, selections=selections)
+    old = {(u.book_id, u.chapter): u for u in job.units if not u.expansion and u.start_id}
+    for unit in plan.units:
+        prior = old.get((unit.book_id, unit.chapter))
+        unit.id = prior.id if prior else uuid.uuid4().hex[:12]
+        if prior:
+            unit.proposals, unit.uncertainties = prior.proposals, prior.uncertainties
+    prior_ids = {sid for u in job.units for sid in u.selected}
+    for book, selected in selections.items():
+        sample = job.samples[book]
+        if job.unsourced is not None:
+            # Newly admitted passages have no old source baseline to lose.
+            job.unsourced.extend(sid for sid in selected - prior_ids if not workspace.get(sid).src)
+        reviewed = job.coverage.reviewed_by_check.get(job.focus, {}).get(book, set())
+        for sid in selected.intersection(sample.focus):
+            terms = sample.focus.pop(sid)
+            if sid in reviewed:
+                job.checked_terms[sid] = terms
+                reviewed.remove(sid)
+    for unit in job.units:
+        if not unit.start_id:
+            plan.units.append(unit)
+        elif unit.expansion:
+            ids = [sid for sid in unit.selected if sid not in selections[unit.book_id]]
+            if ids:
+                plan.units.append(replace(unit, selected=ids, segment_count=len(ids), start_id=ids[0], end_id=ids[-1]))
+    for unit in plan.units:
+        if unit.selected and not _uncovered_ids(job, unit, unit.selected):
+            unit.status = "done"
+    job.goal = job.delegated_request = goal
+    job.units = plan.units
+    job.pending_turn.clear()
 
 
 def _expand_sample(job: JobState, workspace: Workspace) -> set[str]:
@@ -860,6 +925,22 @@ async def run_job(
         job.updated_at = _now()
         persist_job(job)
         return job
+
+    def new_sample_goal() -> str:
+        goal = context.sample_goal() if job.samples else ""
+        return goal if goal != job.goal else ""
+
+    if update := new_sample_goal():
+        if any((info := context.workspace.books.get(book)) is None or info.role != "target"
+               or info.pair_with != sample.reference or (sample.reference and sample.reference not in context.workspace.books)
+               or len(context.workspace.book_segments(book)) != sample.total
+               for book, sample in job.samples.items()):
+            job.status = "paused"
+            job.pause_reason = "sample_sources_changed"
+            job.recovery_hint = "抽检资料或原文配对已变化。请先核对资料，原抽检进度已保留。"
+            persist_job(job)
+            return job
+        _replan_sample(job, context.workspace, update)
 
     if _evidence_lost(job, context.workspace):
         persist_job(job)
@@ -1093,13 +1174,15 @@ async def run_job(
                 return result
 
             reviewer = replace(reviewer, review=sampled_review)
-        elif job.checked_terms:
+        if job.checked_terms:
+            underlying = reviewer
+
             async def remaining_review(positions, brief, on_usage, **options):
                 done = {sid: job.checked_terms[sid] for pos in positions
                         if (sid := context.workspace.segments[pos].segment_id) in job.checked_terms}
                 if done:
                     brief += "\n下列段落已专项核查对应名称或称谓，跳过这些词，继续检查其他内容：" + json.dumps(done, ensure_ascii=False)
-                result = await context.reviewer.review(positions, brief, on_usage, **options)
+                result = await underlying.review(positions, brief, on_usage, **options)
                 if not done:
                     return result
                 return sampling.restrict_terms(result, [context.workspace.segments[pos] for pos in positions],
@@ -1112,9 +1195,9 @@ async def run_job(
             model=context.model,
             workspace=context.workspace,
             emit=emit_progress if parallel else context.emit,
-            review_pool=pool if parallel else None,
+            review_pool=pool if parallel else None, commit_guard=context.commit_guard,
             save=save_proposals,
-            should_stop=lambda: job.pause_reason in {"term_confirmation", "provider_errors"} or context.should_stop(),
+            should_stop=lambda: bool(new_sample_goal()) or job.pause_reason in {"term_confirmation", "provider_errors"} or context.should_stop(),
             reviewer=reviewer,
             scattered=bool(unit.selected or job.inherited.get(unit.book_id)),
             refresh=context.refresh,
@@ -1179,7 +1262,7 @@ async def run_job(
         consecutive_no_progress = 0
 
         while not unit_finished:
-            if job.pause_reason == "provider_errors" or (parallel and (job.status != "running" or pool.halted or context.steering())):
+            if new_sample_goal() or job.pause_reason == "provider_errors" or (parallel and (job.status != "running" or pool.halted or context.steering())):
                 unit.status = "pending"
                 return
             if context.should_stop():
@@ -1263,7 +1346,7 @@ async def run_job(
                         max_steps=job.max_steps_per_round,
                     )
             except LlmRequestError as exc:
-                if job.pause_reason in {"term_confirmation", "provider_errors"} or (parallel and job.status != "running"):
+                if new_sample_goal() or job.pause_reason in {"term_confirmation", "provider_errors"} or (parallel and job.status != "running"):
                     unit.status = "pending"
                     return
                 if (exc.code == "llm.length_truncated" and not quota_hint(exc)
@@ -1338,7 +1421,7 @@ async def run_job(
                 fragments.clear()
                 delivered.clear()
             job.rounds += 1
-            if job.pause_reason in {"term_confirmation", "provider_errors"} or (parallel and pending_ids and (job.status != "running" or pool.halted or context.steering())):
+            if new_sample_goal() or job.pause_reason in {"term_confirmation", "provider_errors"} or (parallel and pending_ids and (job.status != "running" or pool.halted or context.steering())):
                 unit.status = "pending"
                 return
             if result.budget_exceeded:
@@ -1416,7 +1499,7 @@ async def run_job(
     job_scope = _job_scope(job, context.workspace) - refused_ids if rechecks is not None else set()
 
     def recheck_halted() -> bool:
-        return job.status != "running" or context.should_stop() or pool.halted or _check_budget(job, get_tokens_used)
+        return bool(new_sample_goal()) or job.status != "running" or context.should_stop() or pool.halted or _check_budget(job, get_tokens_used)
 
     def recheck_ready() -> bool:
         return (rechecks is not None and context.reviewer is not None and names_in_scope
@@ -1461,7 +1544,8 @@ async def run_job(
         hooks = RecheckHooks(request=lambda group: rechecks.request(context.workspace, group), settle=settle, dispatch=dispatch)
         recheck_context = TurnContext(
             client=context.client, model=context.model, workspace=context.workspace, emit=emit, save=save_and_pause,
-            should_stop=context.should_stop, reviewer=context.reviewer, refresh=context.refresh,
+            should_stop=lambda: bool(new_sample_goal()) or context.should_stop(),
+            reviewer=context.reviewer, refresh=context.refresh,
             steering=context.steering, steering_seen=context.steering_seen, instructions=context.instructions,
             identity=context.identity, context_window=context.context_window,
             save_uncertainties=context.save_uncertainties, review_scope=set(ids), recheck=hooks,
@@ -1506,6 +1590,22 @@ async def run_job(
 
     try:
         while job.status == "running":
+            if new_sample_goal() and not context.should_stop():
+                # Stop admitting work, but do not discard receipts from calls already paid for.
+                if active or recheck_task:
+                    await asyncio.gather(*active, *([recheck_task] if recheck_task else []))
+                    active.clear()
+                    recheck_task = None
+                    continue
+                context.refresh()
+                _replan_sample(job, context.workspace, context.sample_goal())
+                total_segments = sum(u.segment_count for u in job.units)
+                review_goal = sampling.sample_request(job.goal)[1]
+                job_scope = _job_scope(job, context.workspace) - refused_ids if rechecks is not None else set()
+                job.updated_at = _now()
+                persist_job(job)
+                context.emit("plan", {"steps": job.plan_steps()})
+                continue
             if recheck_task is None and recheck_ready():
                 recheck_task = asyncio.create_task(guarded())
             unit = job.next_pending()

@@ -8,7 +8,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -158,6 +158,8 @@ class TurnContext:
     emit_step_limit: bool = True
     budget_exhausted: Callable[[], bool] = lambda: False
     steering: Callable[[], Steering] = lambda: ()
+    sample_goal: Callable[[], str] = lambda: ""
+    commit_guard: AbstractContextManager = field(default_factory=nullcontext)
     steering_seen: Callable[[int], None] = lambda seq: None
     newer_instructions: Callable[[], bool] = lambda: False
     max_duplicate_calls: int = 3
@@ -578,8 +580,12 @@ async def _run_calls(
         if call.name == "batch_review":
             outcome = await _batch_review(context, call, batch_errors)
         elif call.name == "review_job":
-            outcome = _review_job(context, call)
-            handed_off = outcome.ok
+            with context.commit_guard:
+                if context.newer_instructions() or context.should_stop():
+                    results.append(_tool_message(call, "Superseded by new user instructions."))
+                    continue
+                outcome = _review_job(context, call)
+                handed_off = outcome.ok
         elif context.review_scope is not None and call.name in {"book_export", "epub_fix", "table_edit"}:
             outcome = ToolOutcome(text="This operation is outside the current chapter review.", summary="outside scope", ok=False)
         elif context.review_scope is not None and call.name == "ask_user":
@@ -592,7 +598,11 @@ async def _run_calls(
             outcome = ToolOutcome(text="The job tracks its chapter plan automatically. Continue the current range.",
                                   summary="job plan")
         elif call.name in _USER_TOOLS:
-            outcome = _USER_TOOLS[call.name](call, context.emit)
+            with context.commit_guard:
+                if context.newer_instructions() or context.should_stop():
+                    results.append(_tool_message(call, "Superseded by new user instructions."))
+                    continue
+                outcome = _USER_TOOLS[call.name](call, context.emit)
             if call.name == "ask_user" and outcome.ok:
                 asked_user = True
         else:
@@ -609,10 +619,16 @@ async def _run_calls(
                 if proposals != outcome.proposals or doubts != outcome.uncertainties:
                     outcome = replace(outcome, proposals=proposals, uncertainties=doubts,
                                       text=outcome.text + "\nEntries outside the current unit were skipped.")
-            if outcome.proposals:
-                outcome = _as_saved(outcome, context.save(outcome.proposals))
-            if outcome.uncertainties and context.save_uncertainties is not None:
-                new_doubts = context.save_uncertainties(tuple(replace(item, model_reply=model_reply) for item in outcome.uncertainties))
+            # A user can steer while the tool is computing. Serialize only publication with
+            # incoming instructions, never the slow lookup or EPUB inspection itself.
+            with context.commit_guard:
+                if context.newer_instructions() or context.should_stop():
+                    results.append(_tool_message(call, "Superseded by new user instructions."))
+                    continue
+                if outcome.proposals:
+                    outcome = _as_saved(outcome, context.save(outcome.proposals))
+                if outcome.uncertainties and context.save_uncertainties is not None:
+                    new_doubts = context.save_uncertainties(tuple(replace(item, model_reply=model_reply) for item in outcome.uncertainties))
         fragment_advanced = False
         if outcome.fragment:
             sid, start, end, total = outcome.fragment

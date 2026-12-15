@@ -69,7 +69,7 @@ from transoria.workflows.assistant.relations import MAX_ROWS, draft_relations, g
 from transoria.workflows.assistant.recurring import RecurringEdits
 from transoria.workflows.assistant.sample_index import literary_risk, protected_term
 from transoria.workflows.assistant.renames import is_rename, name_conflict, name_renames, title_change
-from transoria.workflows.assistant.sampling import same_sample_request, sample_request
+from transoria.workflows.assistant.sampling import same_sample_request, sample_request, sample_update
 from transoria.workflows.assistant.session import (
     MAX_STEPS_PER_TURN,
     SUMMARY_LEAD,
@@ -85,7 +85,7 @@ from transoria.workflows.assistant.session import (
     summarize_partial_turn,
 )
 from transoria.workflows.assistant.tools import (
-    WORKSPACE_TOOL_SPECS, OpProposal, Proposal, RowProposal, UncertaintyProposal, run_tool, describe_arguments,
+    WORKSPACE_TOOL_SPECS, OpProposal, Proposal, RowProposal, UncertaintyProposal, run_tool, describe_arguments, user_revision,
 )
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.merge import Edit, marks, merge, quoted, rivals
@@ -642,6 +642,7 @@ def build_assistant_handlers(
     def save(
         session: Session, workspace: Workspace, proposals: Sequence[Proposal], *, worker: bool = True,
         expected_revision: int | None = None, verified_spellings: frozenset[str] = frozenset(),
+        user_supplied: bool = False,
     ) -> Saved:
         conflicts: list[UncertaintyProposal] = []
         with session.store_lock:
@@ -665,7 +666,9 @@ def build_assistant_handlers(
                     live = workspace.get(proposal.segment_id)
                     if not live or live.dst != proposal.original_dst:
                         raise BridgeError.invalid_argument("译文已变化，请重新生成建议。")
-                if any(_same_change(entry, old) for old in rejected):
+                if user_supplied:
+                    entry["user_supplied"] = True
+                elif any(_same_change(entry, old) for old in rejected):
                     skipped.append(proposal)
                     continue
                 if entry["kind"] == "text":
@@ -684,7 +687,7 @@ def build_assistant_handlers(
                         # A response can arrive after the translator applied an edit.
                         skipped.append(proposal)
                         continue
-                    if (isinstance(proposal, ReviewSuggestion) and (worker or standards.get(segment.book))
+                    if (isinstance(proposal, ReviewSuggestion) and not user_supplied and (worker or standards.get(segment.book))
                             and proposal.segment_id not in verified_spellings):
                         before, after = proposal.original_dst, proposal.suggested_dst
                         if risk := literary_risk(before, after, proposal.reason):
@@ -1183,6 +1186,14 @@ def build_assistant_handlers(
                         budget_paused = any(e["kind"] == "turn_report" and e.get("reason") == "budget"
                                             for e in session.events[int(session.activity.get("from_seq", 1)) - 1:])
                         follow_up = bool(pending and completed and not session.stop.is_set() and not budget_paused)
+                    if job_run and session.sample_goal and completed and not session.stop.is_set():
+                        # An update can arrive between the scheduler's last check and worker shutdown.
+                        with session.store_lock:
+                            saved = store.read_job(session)
+                        if (saved and saved.id == job_run and saved.samples and saved.status in {"completed", "partial"}
+                                and saved.goal != session.sample_goal):
+                            work = lambda job=saved: _run_job_worker(session, job)
+                            continue
                     if pending and job_run and completed and not session.stop.is_set():
                         with session.store_lock:
                             saved = store.read_job(session)
@@ -1236,7 +1247,12 @@ def build_assistant_handlers(
         finally:
             with session.lock:
                 session.loop = session.task = None
-            loop.close()
+            # A streaming response may finish on [DONE] before the nested HTTP
+            # iterators reach EOF. Let their asynchronous close handlers finish.
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            finally:
+                loop.close()
 
     def _pending_counts(session: Session) -> tuple[int, int]:
         with session.store_lock:
@@ -1323,6 +1339,7 @@ def build_assistant_handlers(
                         reviewer=reviewer(session, workspace, model, client, recurring),
                         refresh=lambda: refresh(session, workspace),
                         steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
+                        sample_goal=lambda: session.sample_goal, commit_guard=session.command_lock,
                         instructions=settings.assistant.instructions,
                         identity=identity,
                         context_window=window,
@@ -1423,8 +1440,27 @@ def build_assistant_handlers(
             workspace, errors = load_workspace(service, sources, tasks)
             workspace.decisions = tuple(store.read_uncertainties(session)[1])
             session.text_updates.clear()
+            revision = session.edit_revision
         if errors:
             emit(session, "warning", {"messages": errors})
+
+        if explicit_mode in {"", "chat"} and (requested_edit := user_revision(workspace, text)):
+            # Use only the user's actual message, never a tool argument or a passage from a book.
+            with session.command_lock:
+                if not session.steering and not session.stop.is_set():
+                    if errors:
+                        answer = "部分资料未能读取，请先确认目标文件。"
+                    elif isinstance(requested_edit, str):
+                        answer = requested_edit
+                    else:
+                        result = save(session, workspace, [requested_edit], worker=False,
+                                      expected_revision=revision, user_supplied=True)
+                        answer = ("已按你提供的译文生成一条替换建议，采纳后写入。"
+                                  if result.pending else "未新增替换建议，请核对这段已有的建议和存疑。")
+                    record(session, ChatMessage(role="user", content=text))
+                    record(session, ChatMessage(role="assistant", content=answer))
+                    emit(session, "assistant", {"text": answer})
+                    return
 
         def prepare_job(
             goal: str, *, ranges: Sequence[Mapping[str, str]] = (), issues: Sequence[str] = (),
@@ -1543,7 +1579,7 @@ def build_assistant_handlers(
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
                 reviewer=reviewer(session, workspace, model, client),
                 review_brief=brief, receipts=receipts, refresh=lambda: refresh(session, workspace),
-                start_job=request_job,
+                start_job=request_job, commit_guard=session.command_lock,
                 steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
                 instructions=settings.assistant.instructions, identity=identity, context_window=window, emit_step_limit=False,
                 budget_exhausted=lambda: bool(budget_tokens and session.usage.input_tokens - before.input_tokens
@@ -1626,17 +1662,51 @@ def build_assistant_handlers(
                 del sent_requests[next(iter(sent_requests))]
             return result
 
+    def steer_sample(session: Session, text: str, mode: str, backoff: float) -> dict | None:
+        """Rate changes are scheduling events, not extra model instructions or a new chat."""
+        if mode not in {"", "sample"} or _is_resume(text):
+            return None
+        with session.store_lock:
+            job = store.read_job(session)
+        with session.lock:
+            running = session.running
+            owner = session.activity.get("job_id") or session.activity.get("from_seq")
+            if running and isinstance(owner, int):
+                # The initial request may still be loading the workspace.
+                initial = session.events[owner - 1]
+                if not initial.get("sample_start"):
+                    return None
+                previous = initial["text"]
+            elif job and job.samples and (job.id == owner if running else job.status in {"paused", "partial", "completed"}):
+                owner, previous = job.id, job.goal
+            else:
+                return None
+            previous = next((e["sample_goal"] for e in reversed(session.events)
+                             if e.get("steer_for") == owner and e.get("sample_goal")), previous)
+            try:
+                goal = sample_update(text, previous, template=mode == "sample",
+                                     paused=not running and job.status in {"paused", "partial"})
+            except ValueError as exc:
+                raise BridgeError.invalid_argument(str(exc), field="message") from exc
+            if not goal or (not running and mode == "sample" and same_sample_request(text, previous)):
+                return None
+            if len(goal) > MAX_MESSAGE_CHARS:
+                raise BridgeError.invalid_argument("抽检要求过长，请精简后发送。", field="message")
+            session.updated_at = now()
+            session.events.append({"seq": len(session.events) + 1, "kind": "user", "at": session.updated_at,
+                                   "text": text, "steer_for": owner, "sample_goal": goal})
+            session.sample_goal = goal
+        store.persist(session)
+        if not running:
+            start(session, lambda: _run_job_worker(session, job, backoff_base=backoff), job_id=job.id)
+        return session.summary()
+
     def submit(payload: Mapping[str, object]) -> dict[str, object]:
         text = expect_string(payload, "message").strip()
         if not text or len(text) > MAX_MESSAGE_CHARS:
             raise BridgeError.invalid_argument(f"message must be 1 to {MAX_MESSAGE_CHARS} characters.", field="message")
         assistant_model()
         explicit_mode = str(payload.get("mode") or "")
-        if explicit_mode == "sample":
-            try:
-                sample_request(text)
-            except ValueError as exc:
-                raise BridgeError.invalid_argument(str(exc), field="message") from exc
         raw_steps = payload.get("max_steps_per_round")
         max_steps_per_round = int(raw_steps) if isinstance(raw_steps, int) and raw_steps > 0 else MAX_STEPS_PER_TURN
         raw_budget = payload.get("budget_tokens")
@@ -1646,6 +1716,18 @@ def build_assistant_handlers(
         raw_session = payload.get("session_id")
         if isinstance(raw_session, str) and raw_session:
             session = store.load(raw_session)
+            with session.command_lock:
+                changed = steer_sample(session, text, explicit_mode, backoff_base)
+                if changed is not None:
+                    return changed
+        else:
+            session = None
+        if explicit_mode == "sample":
+            try:
+                sample_request(text)
+            except ValueError as exc:
+                raise BridgeError.invalid_argument(str(exc), field="message") from exc
+        if session is not None:
             if not session.running and explicit_mode != "chat" and (_is_resume(text) or explicit_mode in {"sample", "job", "proofread"}):
                 with session.store_lock:
                     saved = store.read_job(session)
@@ -1657,9 +1739,8 @@ def build_assistant_handlers(
                 if _is_resume(text):
                     if not saved or not (saved.status in {"partial", "paused"} or (saved.status == "completed" and saved.refused)):
                         raise BridgeError.invalid_argument("当前对话没有可继续的校对断点。", field="message")
-                elif (unfinished and saved.samples is not None and explicit_mode == "sample"
-                      and not same_sample_request(text, saved.goal)):
-                    raise BridgeError.invalid_argument("已保留原抽检进度，请在新对话中更改抽检比例或要求。", field="message")
+                elif saved and saved.status == "pending_confirm" and explicit_mode == "sample":
+                    raise BridgeError.invalid_argument("请先确认修改目标。", field="message")
                 elif unfinished and explicit_mode != "proofread" and (saved.samples is not None) != (explicit_mode == "sample"):
                     raise BridgeError.invalid_argument("当前任务尚未完成，请在新对话中切换校对模式。", field="message")
         else:
@@ -1694,7 +1775,7 @@ def build_assistant_handlers(
                     budget_tokens=budget_tokens,
                     backoff_base=backoff_base,
                 ),
-                before=lambda: emit(session, "user", {"text": text}),
+                before=lambda: emit(session, "user", {"text": text, **({"sample_start": True} if explicit_mode == "sample" else {})}),
             )
         return session.summary()
 
@@ -2530,7 +2611,8 @@ def build_assistant_handlers(
                 if edited is None or (listed and edited == listed[0].get("suggested_dst")):
                     # Existing cards can predate the shared checks. Never silently
                     # apply a contrary spelling or a change of narrative perspective.
-                    guarded = [item for item in picked if item.get("kind") == "text" and (
+                    guarded = [item for item in picked if item.get("kind") == "text"
+                               and not (len(picked) == 1 and item.get("user_supplied")) and (
                         protected_term(item["original_dst"], item["suggested_dst"], item.get("src", ""),
                                        _standards(questions, decisions, item["source"]))
                         or literary_risk(item["original_dst"], item["suggested_dst"], item.get("reason", ""))

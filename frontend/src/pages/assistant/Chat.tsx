@@ -69,7 +69,10 @@ export function buildBlocks(events: AssistantEvent[]): Block[] {
     }
     if (event.kind === "user" && !event.steer_for) closeTurn(String(event.seq));
     // Only the latest plan of a turn is shown; earlier ones are superseded.
-    if (event.kind === "plan" && planAt >= 0) blocks.splice(planAt, 1);
+    if ((event.kind === "plan" || event.kind === "user") && planAt >= 0) {
+      blocks.splice(planAt, 1);
+      planAt = -1;
+    }
     if (event.kind === "plan") planAt = blocks.length;
     blocks.push({ key: String(event.seq), event });
   }

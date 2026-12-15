@@ -342,7 +342,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         name="epub_fix",
-        description="Preview or propose an EPUB editor operation. Use epub_inspect view=tools for argument names and files for internal paths. options_json is a JSON object encoded as text. Use preview=true to inspect before proposing.",
+        description="Propose an EPUB edit for approval. For metadata, use set_metadata with only the requested title, author or description in options_json (JSON encoded as text). For other operations inspect view=tools as needed. preview=true only reports the effect without proposing.",
         parameters=_object(
             {
                 "book": _STR,
@@ -821,6 +821,34 @@ def _gated(
 def _rejection_text(rejection: ReviewRejection) -> str:
     detail = f" (dropped glossary term {rejection.dropped_term!r})" if rejection.dropped_term else ""
     return f"rejected by checks: {', '.join(rejection.failed)}{detail}"
+
+
+def user_revision(workspace: Workspace, message: str) -> ReviewSuggestion | str | None:
+    """Only verbatim, single-place requests from the user. Never expose this as a model tool."""
+    if not workspace.books:
+        return None
+    pair = re.fullmatch(
+        r"(?:原译文?|当前译文|修改前|原句|before)[:：][ \t]*(.+)\r?\n"
+        r"(?:新译文?|改为|改成|修改后|替换为|after)[:：][ \t]*(.+)", message, re.IGNORECASE,
+    )
+    if not pair and not workspace.tables:
+        pair = re.fullmatch(
+            r"(?:请|帮我|请帮我)?\s*[把将]\s*[「“\"]([^」”\"\n]+)[」”\"]\s*"
+            r"(?:替换为|替换成|改为|改成|换成)\s*[「“\"]([^」”\"\n]+)[」”\"][。.]?", message,
+        )
+    if not pair:
+        return None
+    old, new = (value.strip() for value in pair.groups())
+    if not old or not new or old == new:
+        return "请提供需要替换的原句和不同的新译文。"
+    hits = [row for row in workspace.segments if workspace.is_editable_book(row.book) and old in row.dst]
+    if not hits:
+        return "当前译文中找不到这句。请复制最新译文中的原句和上下文。"
+    if len(hits) != 1 or hits[0].dst.find(old, hits[0].dst.find(old) + 1) >= 0:
+        return "当前译文中有多处匹配。请补充上下文，提供能唯一定位的原句和对应的新译文。"
+    row = hits[0]
+    return ReviewSuggestion(row.segment_id, row.dst, apply_fragment(row.dst, old, new),
+                            "other", "按你提供的译文替换这一处。", quotes=(old,))
 
 
 def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOutcome:
