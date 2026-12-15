@@ -1,3 +1,4 @@
+import { AskButton } from "./DiscussionContext";
 import { useState } from "react";
 import type { AmbiguousWork, AssistantEvent, AssistantJobSnapshot, AssistantPoll, AssistantProposal, PlanStep, TextProposal } from "@/bridge";
 import { CheckIcon, ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
@@ -173,6 +174,7 @@ export function Chat({
                   {[!item.src?.trim() && m.contextOnly, item.source_label].filter(Boolean).join(" · ")}
                 </span>
                 <span className={styles.inlineProposalActions}>
+                  <AskButton threadKey={"proposal:" + item.id} />
                   <button
                     type="button"
                     className={styles.inlineAction}

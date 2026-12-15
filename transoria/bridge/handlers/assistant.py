@@ -33,6 +33,7 @@ from transoria.bridge.handlers.assistant_apply import (
     restore_superseded,
     undone_texts,
 )
+from transoria.bridge.handlers.assistant_discussion import build_discussion_handler
 from transoria.bridge.handlers.assistant_store import RECHECKS_FILE, Session, SessionStore, now, visible_uncertainties
 from transoria.llm.client import LlmRequestError
 from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
@@ -49,6 +50,7 @@ from transoria.workflows.assistant.align import (
     suggest_workspace_roles,
 )
 from transoria.workflows.assistant.books import BOOK_SUFFIXES
+from transoria.workflows.assistant.discussion import SharedClient
 from transoria.workflows.assistant.job import (
     JobState,
     changed_versions,
@@ -595,9 +597,13 @@ def build_assistant_handlers(
 
     def save(
         session: Session, workspace: Workspace, proposals: Sequence[Proposal], *, worker: bool = True,
-    ) -> list[Proposal]:
+        expected_revision: int | None = None,
+    ) -> Saved:
         conflicts: list[UncertaintyProposal] = []
         with session.store_lock:
+            exact = expected_revision is not None
+            if exact and expected_revision != session.edit_revision:
+                raise BridgeError.invalid_argument("校对期间正文已变动，请再次核对。")
             sync_edits(session, workspace, consume=worker)
             questions, decisions = store.read_uncertainties(session)
             # A decision made while this turn runs must already count for its later batches.
@@ -611,6 +617,11 @@ def build_assistant_handlers(
             variants = name_variants([row for row in [*items, *waiting] if row.get("status") in {"pending", "accepted"}])
             for proposal in proposals:
                 entry = _proposal_entry(proposal, workspace)
+                expected = entry.get("suggested_dst")
+                if exact and isinstance(proposal, ReviewSuggestion):
+                    live = workspace.get(proposal.segment_id)
+                    if not live or live.dst != proposal.original_dst:
+                        raise BridgeError.invalid_argument("译文已变化，请重新生成建议。")
                 if found := introduced(entry, variants):
                     # Fixing an omission or pronoun must not spread a spelling the user has not confirmed.
                     entry, proposal = _settled_name(entry, proposal, found, workspace)
@@ -618,6 +629,8 @@ def build_assistant_handlers(
                         skipped.append(entry["proposal"])
                         conflicts.append(entry["question"])
                         continue
+                if exact and entry["suggested_dst"] != expected:
+                    raise BridgeError.invalid_argument("译名决定已变化，请重新生成建议。")
                 if any(_same_change(entry, old) for old in rejected):
                     skipped.append(proposal)
                     continue
@@ -646,6 +659,8 @@ def build_assistant_handlers(
                         scoped = {(book.work, proposal.term): next(iter(forms))} if len(forms) == 1 else {}
                 if (entry.get("basis") in (None, "decision") and (key := rename_key(entry))
                         and (choice := decided(decisions, key[0], key[1]))):
+                    if exact and choice != key[2]:
+                        raise BridgeError.invalid_argument("译名决定已变化，请重新生成建议。")
                     if choice != key[2]:
                         # The user already chose another name for this source word; never offer a rival one.
                         moved = redirect(entry, choice)
@@ -980,7 +995,9 @@ def build_assistant_handlers(
                 # after the final model boundary still receives an answer.
                 with session.command_lock:
                     with session.lock:
-                        pending = [(seq, text) for seq, text in session.steering if seq > session.steering_seen]
+                        # A discussion rule applies to remaining work only. A late one must never start a new turn.
+                        pending = [(seq, text) for seq, text in session.steering if seq > session.steering_seen
+                                   and not session.events[seq - 1].get("discussion_instruction")]
                         job_run = session.activity.get("job_id")
                         budget_paused = any(e["kind"] == "turn_report" and e.get("reason") == "budget"
                                             for e in session.events[int(session.activity.get("from_seq", 1)) - 1:])
@@ -1063,7 +1080,7 @@ def build_assistant_handlers(
             workspace.decisions = tuple(store.read_uncertainties(session)[1])
         if errors:
             emit(session, "warning", {"messages": errors})
-        client = service.llm_client_factory()
+        client = SharedClient(service.llm_client_factory(), session.slots)
 
         def persist_job(state: JobState) -> None:
             with session.store_lock:
@@ -1258,7 +1275,7 @@ def build_assistant_handlers(
 
         notes = feedback(session)
         user_text = "\n\n".join(part for part in (notes, f"[无法读取的来源]\n" + "\n".join(errors) if errors else "", text) if part)
-        client = service.llm_client_factory()
+        client = SharedClient(service.llm_client_factory(), session.slots)
         brief = text
         if text.strip().rstrip("。.!！").casefold() in _CONTINUE_REQUESTS:
             with session.lock:
@@ -1512,10 +1529,10 @@ def build_assistant_handlers(
                 session = store.load(session_id)
             except BridgeError:
                 continue
-            with session.lock:
-                if session.running:
+            with session.discussion_lock, session.lock:
+                if session.running or session.discussions:
                     continue
-            store.delete(session_id)
+                store.delete(session_id)
             deleted.append(session_id)
         return {"deleted": deleted}
 
@@ -2330,6 +2347,9 @@ def build_assistant_handlers(
         }
 
     return {
+        "assistant.discuss": build_discussion_handler(
+            service, store, tasks, assistant_model, save, _effective_identity,
+        ),
         "assistant.draft_relations": generate_relations,
         "assistant.create_workspace": create_workspace,
         "assistant.list_tools": list_tools,

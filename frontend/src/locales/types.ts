@@ -1074,6 +1074,26 @@ export interface Messages {
     };
   };
   assistant: {
+    askAgain: string;
+    askHistory: string;
+    askDraft: string;
+    askGenerate: string;
+    askRequest: string;
+    askPublish: string;
+    askRule: string;
+    askConfirm: string;
+    askSent: string;
+    askPending: string;
+    askHeld: string;
+    askSkipped: string;
+    askSend: string;
+    askStop: string;
+    askStopped: string;
+    askEmpty: string;
+    askClose: string;
+    askSearch: string;
+    askCancel: string;
+    askWaiting: string;
     sessions: string;
     noSessions: string;
     newSession: string;

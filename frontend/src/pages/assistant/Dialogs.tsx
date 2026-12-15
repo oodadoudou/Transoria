@@ -1,3 +1,4 @@
+import { AskButton } from "./DiscussionContext";
 import { useEffect, useState, type ReactNode } from "react";
 import { assistantBridge, dialogsBridge, type AssistantChange, type AssistantContext, type QuickPrompt } from "@/bridge";
 import { Button } from "@/components/Button";
@@ -55,6 +56,7 @@ function ChangeItem({ item, kind, partial, onReveal }: {
       {[label, partial && item.undone ? m.undone : ""].filter(Boolean).join(" · ")}
     </span>}
     {content}
+    {kind === "text" && item.proposal && <AskButton threadKey={"proposal:" + item.proposal} />}
     {item.output && <div className={styles.historyOutput}>
       <span className={styles.changeMeta}>{item.output}</span>
       {onReveal && !item.undone && <button type="button" className={styles.action}

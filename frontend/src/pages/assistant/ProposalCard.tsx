@@ -1,3 +1,4 @@
+import { AskButton } from "./DiscussionContext";
 import { BookOpen } from "lucide-react";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import type { AssistantProposal, OpProposal, RowProposal } from "@/bridge";
@@ -181,6 +182,7 @@ export function ProposalCard({
         ) : null}
         {accepted ? <CheckIcon size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
         <span className={styles.cardActions}>
+          {item.kind === "text" && <AskButton threadKey={"proposal:" + item.id} />}
           {onLocate && <Action label={m.locate} onClick={onLocate}><BookOpen size={14} /></Action>}
           {item.kind === "text" && item.already_current ? <span className={styles.targetMeta}>{m.alreadyCurrent}</span> :
            item.kind === "text" && item.superseded_by ? <span className={styles.targetMeta}>{m.otherVersionTaken}</span> :

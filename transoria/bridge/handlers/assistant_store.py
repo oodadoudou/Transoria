@@ -19,6 +19,7 @@ from transoria.llm.tools import ChatMessage
 from transoria.workflows.translation.review import duplicates_translated_sentence
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.books import matches_previous_edition
+from transoria.workflows.assistant.discussion import RequestSlots
 from transoria.workflows.assistant.holds import card_olds
 from transoria.workflows.assistant.job import JobState
 from transoria.workflows.assistant.relations import pending_cast, relation_rows
@@ -152,6 +153,10 @@ class Session:
     persist_lock: threading.Lock = field(default_factory=threading.Lock)
     # Proposals and changes are written by the agent thread and by the user's actions.
     store_lock: threading.Lock = field(default_factory=threading.Lock)
+    edit_revision: int = 0
+    discussion_lock: threading.RLock = field(default_factory=threading.RLock)
+    discussions: dict[str, threading.Event] = field(default_factory=dict)
+    slots: RequestSlots = field(default_factory=RequestSlots)
     recheck_lock: threading.Lock = field(default_factory=threading.Lock)
     # A name decision queued rechecks while a worker ran; the worker resumes its job once when it closes.
     recheck_due: bool = False
@@ -442,6 +447,7 @@ class SessionStore:
         return [dict(item) for item in data.get("changes") or [] if isinstance(item, Mapping)]
 
     def write_changes(self, session: Session, changes: Sequence[Mapping[str, object]]) -> None:
+        session.edit_revision += 1
         _write_json(session.directory / CHANGES_FILE, {"changes": list(changes)})
 
     def record_text_revision(self, session: Session, source: str, before: str, after: str, ids: list[str]) -> None:

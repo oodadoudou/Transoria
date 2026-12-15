@@ -866,7 +866,27 @@ export interface AssistantContext {
   sources: AssistantSource[];
 }
 
+export type DiscussionAction = "get" | "send" | "generate" | "publish" | "cancel" | "direct";
+export interface DiscussionThread {
+  version: string;
+  messages: Array<{ role: "user" | "assistant"; text: string; failed?: boolean }>;
+  label: string;
+  running: boolean;
+  usage: { total_tokens: number };
+  error?: string;
+  result?: "pending" | "held" | "skipped" | "directed" | "stopped" | "";
+  preview?: { before: string; after: string; reason: string } | null;
+}
+
 export const assistantBridge = {
+  listDiscussions(sessionId: string): Promise<{ threads: Array<{ key: string; label: string; running: boolean }> }> {
+    return call("assistant.discuss", { session_id: sessionId, action: "list" });
+  },
+  discuss(sessionId: string, key: string, action: DiscussionAction, extra: {
+    message?: string; version?: string; job_id?: string;
+  } = {}): Promise<DiscussionThread> {
+    return call("assistant.discuss", { session_id: sessionId, key, action, ...extra });
+  },
   draftRelations(source: AssistantSource): Promise<{ rows: CoreRelation[]; usage: AssistantUsage }> {
     return call("assistant.draft_relations", { source });
   },

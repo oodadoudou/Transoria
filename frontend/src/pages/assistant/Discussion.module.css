@@ -1,0 +1,54 @@
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: auto;
+  width: min(540px, 92vw);
+  max-height: 84vh;
+  padding: 14px 18px;
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 16px 70px #0002;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.dialog::backdrop { background: rgb(0 0 0 / 15%); }
+.dialog header, .dialog footer { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dialog footer { justify-content: flex-end; }
+.dialog header strong, .dialog footer span { margin-right: auto; }
+.dialog footer span, .log > span { color: var(--muted); font-size: 12px; }
+.dialog button {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 8px;
+  font: inherit;
+}
+.dialog button:hover { background: var(--hover-wash); }
+.dialog button:disabled { opacity: .46; cursor: default; }
+.dialog button.primary { color: var(--action-fg); background: var(--action); }
+.dialog button.primary:hover { background: var(--action-hover); }
+.dialog input, .dialog textarea {
+  width: 100%;
+  flex: none;
+  padding: 10px;
+  background: var(--field-bg);
+  color: inherit;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  font: inherit;
+  line-height: 1.55;
+  resize: vertical;
+  max-height: 30vh;
+}
+.dialog [role="alert"] { color: var(--danger); max-height: 15vh; overflow: auto; }
+.log { min-height: 44px; overflow-y: auto; overscroll-behavior: contain; line-height: 1.65; }
+.log > strong { display: block; color: var(--muted); font-weight: 500; }
+.user { margin-left: auto; padding: 8px 12px; border-radius: 12px; width: fit-content; max-width: 90%; background: var(--surface-quiet); white-space: pre-wrap; }
+.dialog .topic { display: block; width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

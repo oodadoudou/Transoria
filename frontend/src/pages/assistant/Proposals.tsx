@@ -1,3 +1,4 @@
+import { AskButton } from "./DiscussionContext";
 import { BookA } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
@@ -528,6 +529,7 @@ function UncertaintyCard({
           {item.question}
         </h3>
         <span className={styles.cardActions}>
+          {!isRange && <AskButton threadKey={"question:" + item.id + ":" + item.segment_id} />}
           {resolve && <>
             {!alignment && <Action label={m.decideTerm} disabled={busy} onClick={() => setMode("term")}><BookA size={14} /></Action>}
             {!isRange && <Action label={m.manualEdit} disabled={busy} onClick={() => setMode("edit")}><EditIcon size={14} /></Action>}

@@ -8,12 +8,16 @@ import {
   type AssistantUncertainty,
   type TextProposal,
 } from "@/bridge";
+import { MessageCircleQuestion } from "lucide-react";
 import { EditIcon, PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
 import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfilesStore";
 import { useModuleSettings, useSettingsStore } from "@/store/useSettingsStore";
 import { useTaskStore } from "@/store/useTaskStore";
+import { Discussion } from "./Discussion";
+import { DiscussionContext } from "./DiscussionContext";
+import { discussionTopic } from "./discussionTopic";
 import { Chat } from "./Chat";
 import { ProgressPlan } from "./ProgressPlan";
 import { Composer } from "./Composer";
@@ -81,6 +85,8 @@ export function AssistantPage() {
   const [wholeBook, setWholeBook] = useState(false);
   const [taskBudget, setTaskBudget] = useState("");
   const [resumeBudget, setResumeBudget] = useState("");
+  const [discussion, setDiscussion] = useState<{ owner: string; key: string; initial: string } | null>(null);
+  const discussionDrafts = useRef(new Map<string, string>());
   const [draft, setDraft] = useState("");
   const [dialog, setDialog] = useState<Dialog>(null);
   const [picker, setPicker] = useState(false);
@@ -134,6 +140,7 @@ export function AssistantPage() {
   }, []);
 
   useEffect(() => {
+    setDiscussion(null);
     setProposals([]);
     setRejected([]);
     setPending(null);
@@ -246,7 +253,17 @@ export function AssistantPage() {
 
   const modelId = app?.active_assistant_model_id ?? null;
   const model = modelId ? profiles.profiles.find((item) => item.id === modelId) : undefined;
+  const openDiscussion = (key: string, initial = "") => {
+    if (session.sessionId) setDiscussion({ owner: session.sessionId, key, initial });
+    else setNotice(m.askEmpty);
+  };
   const send = async (text: string) => {
+    const view = session.sessionId && text.trimStart().startsWith("/") ? readReviewView(session.sessionId) : null;
+    const aside = discussionTopic(text, view, proposals, rejected);
+    if (aside) {
+      openDiscussion(aside.key, aside.initial);
+      return !!session.sessionId;
+    }
     if (!text.trim() || session.stopping || session.activity?.kind === "compact" || !model) return false;
     const limit = Number(taskBudget);
     if (!Number.isSafeInteger(limit) || limit < 0) return false;
@@ -393,6 +410,7 @@ export function AssistantPage() {
       }}
       onDrop={(event) => void handleDrop(event)}
     >
+      <DiscussionContext.Provider value={openDiscussion}>
       <section className={styles.chat}>
         <header className={styles.header}>
           <h2 className={styles.title} title={title}>
@@ -411,6 +429,8 @@ export function AssistantPage() {
                   <ContextRing share={share} />
                   <span>{Math.round(share * 100)}%</span>
                 </button>
+                <button type="button" className={styles.headerButton} title={m.askAgain} aria-label={m.askAgain}
+                  onClick={() => openDiscussion("")}><MessageCircleQuestion size={16} /></button>
                 <button type="button" className={styles.headerButton} onClick={() => setDialog("changes")}>
                   {m.changes}
                 </button>
@@ -599,7 +619,7 @@ export function AssistantPage() {
           sessionId={session.sessionId}
           rejected={rejected}
           notice={notice}
-          blocked={!!pending}
+          blocked={!!pending || discussion?.owner === session.sessionId}
           proposals={proposals}
           uncertainties={uncertainties}
           initialTab={reviewTab}
@@ -675,6 +695,14 @@ export function AssistantPage() {
           onManage={() => navigate({ module: "model", page: "general" })}
         />
       ) : null}
+      </DiscussionContext.Provider>
+      {discussion && discussion.owner === session.sessionId &&
+        <Discussion sessionId={discussion.owner} threadKey={discussion.key} initial={discussion.initial}
+          proposals={[...proposals, ...rejected]} questions={uncertainties} drafts={discussionDrafts.current}
+          job={job && (job.status === "running" || job.status === "paused") ? job : null}
+          onSelect={key => openDiscussion(key, discussion.key ? "" : discussion.initial)}
+          onClose={() => setDiscussion(null)}
+          onPublished={() => { void loadProposals(); void loadUncertainties(); }} onDirected={session.catchUp} />}
     </div>
   );
 }
