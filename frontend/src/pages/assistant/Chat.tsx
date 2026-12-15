@@ -368,7 +368,8 @@ function EventBlock({
     }
     case "job_checkpoint":
       return <div className={styles.note} role="status">
-        {event.reason === "output_limit" ? m.jobOutputSaved : event.message || m.stopped}
+        {event.reason === "term_confirmation" ? m.jobTermSaved :
+          event.reason === "output_limit" ? m.jobOutputSaved : event.message || m.stopped}
         {" · "}{event.segments && event.reviewed !== undefined
           ? format(m.coverageReviewed, { n: event.reviewed + "/" + event.segments })
           : format(m.jobUnits, { done: event.done, total: event.total })}

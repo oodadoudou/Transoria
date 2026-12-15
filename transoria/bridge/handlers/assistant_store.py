@@ -192,6 +192,8 @@ class Session:
     recheck_lock: threading.Lock = field(default_factory=threading.Lock)
     # A name decision queued rechecks while a worker ran; the worker resumes its job once when it closes.
     recheck_due: bool = False
+    # One-shot handoff while in-flight reviews drain. Never restart on session load.
+    resume_terms_for: str = ""
 
     # Published text changes since the active worker loaded its workspace, under store_lock.
     text_updates: list[tuple[str, str, str, dict[str, str]]] = field(default_factory=list)

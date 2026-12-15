@@ -1916,6 +1916,7 @@ export const en: Messages = {
     jobIncompleteRanges: "{n} ranges need retry",
     jobOutputLimit: "Model output was truncated",
     jobOutputPaused: "Repeated provider truncation. Resume to check only the remaining passages.",
+    jobTermSaved: "Progress saved for term confirmation",
     jobOutputSaved: "Progress saved after truncation",
     jobTruncations: "{n} truncated replies · {tokens} output tokens counted",
     jobFailedRequests: "{n} unfinished requests",

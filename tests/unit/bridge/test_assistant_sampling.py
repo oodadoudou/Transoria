@@ -306,6 +306,8 @@ def test_repeated_term_challenge_opens_one_question_across_batches_and_resume(tm
     decision = env.call("resolve_uncertainty", {"session_id": sid, "id": first["id"], "action": "decide_term",
                                                "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})
     assert decision["term_decisions"][0]["dst"] == "哨兵"
+    assert env.wait(sid)["job"]["pause_reason"] == "budget_exceeded"
+    assert len(_requests(tmp_path)) == 1
     env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
     assert env.wait(sid)["job"]["status"] == "completed"
     [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
@@ -380,9 +382,6 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
                                          "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})
     finally:
         decided.set()
-    assert env.wait(sid)["job"]["pause_reason"] == "term_confirmation"
-    assert len(transport.captured) == 2
-    env.call("job_action", {"session_id": sid, "action": "resume"})
     assert env.wait(sid)["job"]["status"] == "completed"
     assert not env.proposals(sid) and len(transport.captured) == 3
     assert "에스퍼 → 哨兵" in str(transport.captured[-1]["payload"]["messages"])

@@ -1872,6 +1872,7 @@ export const zh: Messages = {
     jobIncompleteRanges: "{n} 个区间待补查",
     jobOutputLimit: "模型输出被截断",
     jobOutputPaused: "服务商连续截断回复，续查仅处理未审段落。",
+    jobTermSaved: "术语确认时已保存进度",
     jobOutputSaved: "输出截断时已保存进度",
     jobTruncations: "截断 {n} 次，计入输出 {tokens} Token",
     jobFailedRequests: "{n} 个请求未完成",

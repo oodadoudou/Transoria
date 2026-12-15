@@ -1320,6 +1320,7 @@ export interface Messages {
     jobIncompleteRanges: string;
     jobOutputLimit: string;
     jobOutputPaused: string;
+    jobTermSaved: string;
     jobOutputSaved: string;
     jobTruncations: string;
     jobFailedRequests: string;

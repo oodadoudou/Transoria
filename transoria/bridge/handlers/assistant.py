@@ -1126,6 +1126,15 @@ def build_assistant_handlers(
             )
         return "\n".join(lines)
 
+    def term_checkpoint(session: Session, job_id: str) -> JobState | None:
+        # Called under command_lock. The last in-flight reply may have raised another question.
+        with session.store_lock:
+            job = store.read_job(session)
+            if (job and job.id == job_id and job.status == "paused" and job.pause_reason == "term_confirmation"
+                    and not _awaiting_terms(*store.read_uncertainties(session))):
+                return job
+        return None
+
     def start(
         session: Session, target: Callable[[], None], before: Callable[[], None] | None = None,
         *, job_id: str = "", compacting: bool = False,
@@ -1181,6 +1190,17 @@ def build_assistant_handlers(
                     if job_run and not follow_up:
                         with session.store_lock:
                             store.recover_job(session)
+                    resume_id, session.resume_terms_for = session.resume_terms_for, ""
+                    if completed and resume_id and resume_id == job_run and not session.stop.is_set():
+                        checkpoint = term_checkpoint(session, resume_id)
+                        if checkpoint is not None:
+                            # Keep running true across the handoff so polling cannot miss the restart.
+                            with session.lock:
+                                session.loop = session.task = None
+                                session.doing = {"what": "loading"}
+                                session.recheck_due = False
+                            work = lambda job=checkpoint: _run_job_worker(session, job)
+                            continue
                     with session.lock:
                         if follow_up:
                             follow_text = "\n".join(text for _, text in pending)
@@ -2095,10 +2115,28 @@ def build_assistant_handlers(
                 "skipped": [uid for uid in snapshots if "unc-" + uid not in applied],
                 "applied": len(applied), "warnings": [*warnings, *result.warnings]}
 
+    def resume_after_confirmation(session: Session) -> None:
+        with session.lock:
+            if session.stop.is_set():
+                return
+            if session.running:
+                # The worker must settle its receipts before reading the checkpoint again.
+                session.resume_terms_for = session.activity.get("job_id", "")
+                return
+        with session.store_lock:
+            job = store.read_job(session)
+        if job and job.status == "paused" and job.pause_reason == "term_confirmation":
+            dispatch_job_action(session, {"action": "resume", "job_id": job.id})
+
     def resolve_uncertainty(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         if payload.get("action") == "accept_many":
             return accept_questions(session, payload.get("items"))
+        # Serialize confirmation and its local recheck with worker shutdown and manual restarts.
+        with session.command_lock:
+            return resolve_one(session, payload)
+
+    def resolve_one(session: Session, payload: Mapping[str, object]) -> dict[str, object]:
         uid = expect_string(payload, "id")
         action = str(payload.get("action") or "")
         if action not in {"keep", "edit", "decide_term"}:
@@ -2240,6 +2278,13 @@ def build_assistant_handlers(
             except Exception as exc:  # The decision is saved; a failed follow-up must not hide that.
                 logging.getLogger(__name__).exception("recheck after a name decision failed")
                 result.warnings.append(f"译名已确认，但统一检查未完成：{str(exc)[:160]}")
+            else:
+                if (target_item.get("consistency") and target_item["status"] == "term_decided"
+                        and term_src == target_item.get("term") and not _awaiting_terms(items, decisions)):
+                    try:
+                        resume_after_confirmation(session)
+                    except BridgeError as exc:
+                        result.warnings.append(f"译名已确认，未能自动续查：{exc}")
         if released:
             emit(session, "proposals", {"count": released})
         return {

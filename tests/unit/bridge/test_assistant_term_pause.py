@@ -45,9 +45,7 @@ def test_name_scan_finds_minorities_before_dispatch_and_releases_only_verified_p
     proposals = env.proposals(sid)
     assert {p["segment_id"] for p in proposals} == {f"1/0:{i}" for i in range(60, 66)}
     assert all(p["suggested_dst"] == "金夏宁" + p["original_dst"][3:] and p["basis"] == "decision" for p in proposals)
-    assert not transport.captured
     assert env.router.call("proofreading.load_snapshot", {"task_id": TASK_SOURCE["task_id"]})["items"][60]["dst"] == "今夏宁先生，去叫主治医生。"
-    env.call("job_action", {"session_id": sid, "action": "resume"})
     after = env.wait(sid)["job"]
     assert after["id"] == before["id"] and after["status"] == "completed"
     assert len(env.proposals(sid)) == 6
@@ -67,7 +65,6 @@ def test_deep_review_pauses_on_unlabelled_term_challenge_and_never_resends_compl
     assert not env.proposals(sid)
     env.call("resolve_uncertainty", {"session_id": sid, "id": q["id"], "action": "decide_term",
                                      "term_src": "에스퍼", "term_dst": "哨兵"})
-    env.call("job_action", {"session_id": sid, "action": "resume"})
     assert env.wait(sid)["job"]["status"] == "completed"
     assert not env.proposals(sid) and len(transport.captured) == 3
     requests = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
@@ -128,3 +125,35 @@ def test_same_term_twice_shared_suffix_and_compound_homonym():
     edit = ReviewSuggestion("1/0:20", "强力疏导", "用力引导", "mistranslation", "가이딩하자")
     assert SampleIndex(rows).question(edit, rows[-1]).candidates == ("疏导", "引导")
     assert not suspect("동정심", "同情心", "生手心", "原文동정")
+
+
+@pytest.mark.parametrize("reason", ["term_confirmation", "user_paused", "source_lost", "budget_exceeded"])
+def test_only_the_last_answer_resumes_a_term_pause(tmp_path, reason):
+    transport = QueuedTransport([_text_reply("OK") for _ in range(10)])
+    rows = [(f"0:{i}", "김하늘 씨가 왔다.", ("金" if i < 60 else "今") + "夏宁先生来了。")
+            for i in range(65)]
+    rows += [(f"0:{i}", "이하준 씨가 왔다.", ("李" if i < 125 else "黎") + "河俊先生来了。")
+             for i in range(65, 130)]
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("抽检比例：30%\n按章抽检", mode="sample", sources=[TASK_SOURCE])
+    before = env.wait(sid)["job"]
+    first, last = _questions(env, sid)
+    assert not transport.captured
+    path = tmp_path / "cache" / "assistant" / sid / "job.json"
+    job = json.loads(path.read_text(encoding="utf-8"))
+    job["pause_reason"] = reason
+    path.write_text(json.dumps(job), encoding="utf-8")
+
+    def confirm(q):
+        env.call("resolve_uncertainty", {"session_id": sid, "id": q["id"], "action": "decide_term",
+                                         "term_src": q["term"], "term_dst": q["candidates"][0]})
+
+    confirm(first)
+    assert env.wait(sid)["job"]["status"] == "paused" and not transport.captured
+    confirm(last)
+    after = env.wait(sid)["job"]
+    assert before["id"] == after["id"]
+    if reason == "term_confirmation":
+        assert after["status"] == "completed" and transport.captured
+    else:
+        assert after["pause_reason"] == reason and not transport.captured
