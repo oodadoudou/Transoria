@@ -25,6 +25,7 @@ from transoria.workflows.translation.review import (
     parse_review_reply,
 )
 from transoria.workflows.translation.review_evidence import CharacterFact
+from transoria.workflows.translation.review_placement import Placement, choices, locate
 from transoria.workflows.translation.rules import Glossary
 
 CONTEXT_BEFORE = 8
@@ -71,6 +72,8 @@ class ReviewBatchOutcome:
     reply_chars: int = 0
     # Why each unresolved item is not reviewed: a format reason, or "evidence" for findings that failed checks.
     gaps: Mapping[str, str] = field(default_factory=dict)
+    # A complete review can leave a correction whose quoted wording cannot be located.
+    placements: tuple[Placement, ...] = ()
 
     @property
     def format_gaps(self) -> tuple[str, ...]:
@@ -295,6 +298,7 @@ async def review_positions(
     hidden: Collection[str] = (),
     bare: bool = False,
     on_sent: Callable[[Sequence[str], str], None] | None = None,
+    select: Sequence[Placement] = (),
 ) -> ReviewBatchOutcome:
     """``hidden`` paragraphs never appear as context; ``bare`` sends the targets with no context at all."""
     items = [book[position] for position in positions]
@@ -365,6 +369,15 @@ async def review_positions(
                 'Return {"pick":[1],"reason":"local evidence"} with only verified numbers sharing evidence. Other edits as usual.\n'
                 + json.dumps(options, ensure_ascii=False, separators=(",", ":"))
             )
+    if select:
+        system_prompt = (
+            "Locate only the listed corrections. Do not review or rewrite the passage. "
+            "Choose a location only when supported by the source, context and instructions. "
+            "Each choice is [number,left,quoted text,right]. Return one JSON object mapping each "
+            'correction index to a choice number, or 0 if uncertain or incorrect. Example: {"1":2,"2":0}'
+        )
+        user_prompt += "\n\n[Locations]\n" + json.dumps(
+            {str(i): problem.prompt_item() for i, problem in enumerate(select, 1)}, ensure_ascii=False)
     if review_brief:
         user_prompt = f"[Review instructions]\n{review_brief}\n\n{user_prompt}"
     if on_sent is not None:
@@ -411,7 +424,17 @@ async def review_positions(
     # Items some valid line of this reply is about: read, whatever else the reply got wrong.
     seen: set[str] = set()
     unplaced = False
-    if strict_reply:
+    placements: list[Placement] = []
+    if select:
+        answers = choices(response.content, len(select))
+        for index, problem in enumerate(select, 1):
+            choice = answers.get(str(index))
+            if (type(choice) is int and 1 <= choice <= len(problem.spans)
+                    and translations.get(problem.sid) == problem.proposal.dst):
+                fragments.append((problem.choose(choice), problem.reference))
+            else:
+                placements.append(problem)
+    elif strict_reply:
         lines = []
         left: list[str] = []
         clear = 0
@@ -502,12 +525,27 @@ async def review_positions(
                 item = by_id[proposal.segment_id]
                 seen.add(item.segment_id)
                 ref_id = ""
+                record = _parse_json_line(line) if item.candidates or not proposal.quotes else None
+                if isinstance(record, Mapping) and "old" in record and not str(record["old"] or "").strip():
+                    gaps.setdefault(item.segment_id, "missing_fields")
+                    dropped += 1
+                    continue
                 if item.candidates:
-                    record = _parse_json_line(line)
                     ref_id = cited_candidate(record, proposal.issue, dict(item.candidates)) if isinstance(record, Mapping) else None
                     if ref_id is None:
                         gaps.setdefault(item.segment_id, "evidence")
                         dropped += 1
+                        continue
+                if defer_widen and proposal.unplaced:
+                    if not isinstance(record, Mapping) or not isinstance(record.get("new"), str):
+                        gaps.setdefault(item.segment_id, "missing_fields")
+                        dropped += 1
+                        continue
+                    problem = locate(proposal, record["new"], ref_id)
+                    if len(problem.spans) == 1:
+                        proposal = problem.choose(1)
+                    else:
+                        placements.append(problem)
                         continue
                 fragments.append((proposal, ref_id))
                 continue
@@ -551,7 +589,10 @@ async def review_positions(
                 dropped += 1
                 continue
             questions.append(finding)
-        fragments = _link_role_swaps(fragments, translations)
+        # No location choice may turn a missing or explicitly unfinished receipt into coverage.
+        for problem in placements:
+            if not closed:
+                gaps.setdefault(problem.sid, "no_receipt")
         dropped += sum(1 for why in gaps.values() if why == "syntax") + unplaced
         if not closed:
             # The reply may have broken off while still writing about the items it named last.
@@ -567,6 +608,8 @@ async def review_positions(
             gaps.update({sid: whole for sid in by_id if sid not in widen and sid not in seen and sid not in gaps})
     else:
         fragments = [(proposal, "") for proposal in parse_review_reply(edit_reply, items=translations)]
+    if strict_reply:
+        fragments = _link_role_swaps(fragments, translations)
     for proposal, ref_id in fragments:
         item = by_id[proposal.segment_id]
         if ref_id:
@@ -613,7 +656,8 @@ async def review_positions(
     # The assistant saves completed siblings before paying for wider context.
     pending = widen if defer_widen else {}
     return ReviewBatchOutcome(
-        reviewed=tuple(item.segment_id for item in items if item.segment_id not in gaps and item.segment_id not in pending),
+        reviewed=() if select else tuple(item.segment_id for item in items if item.segment_id not in gaps and item.segment_id not in pending),
+        placements=tuple(p for p in placements if p.sid not in gaps and p.sid not in widen),
         more_context=pending,
         unresolved=tuple(sorted(gaps)),
         cast=tuple(row for row in cast if row[0] not in gaps),

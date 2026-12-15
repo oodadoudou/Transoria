@@ -18,6 +18,7 @@ from transoria.llm.context_window import DEFAULT_CONTEXT_WINDOW
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage, ToolCall
 from transoria.workflows.assistant.holds import decision_lines
+from transoria.workflows.assistant.merge import hunks
 from transoria.workflows.assistant.recheck import RecheckRequest
 from transoria.workflows.assistant.prompt import COMPACT_PROMPT, build_system_prompt
 from transoria.workflows.assistant.tools import (
@@ -36,6 +37,7 @@ from transoria.workflows.assistant.tools import (
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.translation.review import ISSUE_TYPES, ReviewRejection, ReviewSuggestion, evidence_failure
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
+from transoria.workflows.translation.review_placement import Placement
 
 MAX_STEPS_PER_TURN = 200
 REVIEW_GROUP = 20
@@ -805,6 +807,38 @@ def quota_hint(error: LlmRequestError) -> str:
     return "模型额度已用尽，请在额度恢复或切换模型后继续。"
 
 
+def _placement_questions(problems: Sequence[Placement]) -> tuple[UncertaintyProposal, ...]:
+    groups: dict[tuple[str, str], list[Placement]] = {}
+    for problem in problems:
+        groups.setdefault((problem.sid, problem.proposal.unplaced), []).append(problem)
+    return tuple(
+        UncertaintyProposal(
+            segment_id=sid, question=f"「{old}」应如何修改？",
+            reason="；".join(dict.fromkeys(p.proposal.reason for p in group if p.proposal.reason)),
+            missing_evidence="无法唯一定位译文片段，请核对后手动修改。",
+            candidates=tuple(dict.fromkeys(f"{old} → {p.new}" for p in group)), base=group[0].proposal.dst,
+        ) for (sid, old), group in groups.items()
+    )
+
+
+def _same_finding(edit: ReviewSuggestion, old: ReviewSuggestion) -> bool:
+    if (edit.segment_id != old.segment_id or edit.original_dst != old.original_dst
+            or not edit.quotes or not edit.reason or edit.quotes != old.quotes or edit.reason != old.reason
+            or edit.issue != old.issue or edit.term != old.term or edit.term_to != old.term_to):
+        return False
+    return ([(a, b) for a, b, _ in hunks(edit.original_dst, edit.suggested_dst)]
+            == [(a, b) for a, b, _ in hunks(old.original_dst, old.suggested_dst)])
+
+
+def _followup_brief(brief: str, instruction: str, positions: Sequence[int], workspace: Workspace,
+                    findings: Sequence[ReviewSuggestion]) -> str:
+    ids = {workspace.segments[pos].segment_id for pos in positions}
+    known = [[edit.segment_id, _change_question(edit)] for edit in findings if edit.segment_id in ids]
+    if known:
+        instruction += "\n以下仅为已提交的建议，未经用户确认。只补查未完成的问题，勿重复或改写这些建议：" + json.dumps(known, ensure_ascii=False)
+    return f"{brief}\n{instruction}"
+
+
 _FORMAT_CORRECTION = ('上一条审校回复格式无效、缺少结束行或留有未审完的段落。请按规定逐行返回 JSON 记录，仅引用待审段落 ID；'
                       '全部审完且无发现时只返回 OK，否则最后一行写 {"done": true, "unfinished": [未审完的段落 ID]}。')
 
@@ -868,6 +902,45 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
 
     def interrupted() -> bool:
         return limit_hit or pool.halted or context.should_stop() or context.newer_instructions() or context.budget_exhausted()
+
+    def record(ids: Sequence[str]) -> None:
+        nonlocal reviewed
+        reviewed += len(ids)
+        if context.review_scope is None:
+            receipts.update(ids)
+        if ids and context.on_coverage is not None:
+            context.on_coverage("review", ids, context.check_name)
+
+    def save_findings(result: ReviewBatchOutcome, *, recovery: bool = False) -> None:
+        nonlocal doubts
+        edits = []
+        for edit in result.suggestions:
+            # One request chain only. Do not lose a different answer or mistake it for a second opinion.
+            prior = next((old for old in suggestions if _same_finding(edit, old)), None) if recovery else None
+            if (prior is not None and prior.suggested_dst != edit.suggested_dst and context.save_uncertainties):
+                doubts += context.save_uncertainties((UncertaintyProposal(
+                    segment_id=edit.segment_id, question=f"「{edit.quotes[0]}」应采用哪种改法？",
+                    reason="同一条依据在补查时产生了不同改法，请核对后决定。",
+                    candidates=(_change_question(prior), _change_question(edit)), base=edit.original_dst,
+                ),))
+                repeated.append(edit)
+            else:
+                edits.append(edit)
+        saved = context.save(edits) if edits else Saved()
+        repeated.extend(saved.skipped)
+        held.extend(saved.held)
+        doubts += saved.questions
+        suggestions.extend(item for item in saved.pending if isinstance(item, ReviewSuggestion))
+        rejections.extend(result.rejections)
+        doubtful = [r for r in result.rejections if evidence_failure(r)]
+        if doubtful and context.save_uncertainties:
+            doubts += context.save_uncertainties(tuple(
+                UncertaintyProposal(
+                    segment_id=r.segment_id, question=_change_question(r.suggestion), reason=r.suggestion.reason,
+                    missing_evidence=_EVIDENCE_GAPS[next(tag for tag in r.failed if tag in _EVIDENCE_GAPS)],
+                    replacements=(r.suggestion.suggested_dst,), base=r.suggestion.original_dst,
+                ) for r in doubtful
+            ))
 
     async def attempt(
         group: Sequence[int], brief: str, depth: int = 0, wider: int = 0, reason: str = "",
@@ -965,6 +1038,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 errors.append(exc)
                 failures.append(f"{workspace.segments[group[0]].segment_id}: {str(exc)[:200]}")
                 return
+            if exc.code == "llm.content_filter" and getattr(exc, "sent_alone", False):
+                bare = True  # A second identical request would add no evidence.
             if exc.code == "llm.content_filter" and not interrupted() and (not bare or len(group) > 1):
                 # Context paragraphs can trigger a block too. Narrow without context, and only
                 # attribute a refusal to a paragraph sent entirely on its own.
@@ -990,7 +1065,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                          if not recheck.current(workspace, workspace.segments[pos].segment_id)}
                 if stale:
                     result = replace(
-                        result, cast=(),
+                        result, cast=(), placements=tuple(p for p in result.placements if p.sid not in stale),
                         reviewed=tuple(sid for sid in result.reviewed if sid not in stale),
                         suggestions=tuple(r for r in result.suggestions if r.segment_id not in stale),
                         questions=tuple(r for r in result.questions if r.segment_id not in stale),
@@ -1007,7 +1082,6 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                                         context_quote=q.context_quote)
                     for q in result.questions if not generic_uncertainty_reason(q.reason)
                 ))
-            reviewed += len(result.reviewed)
             dropped += result.dropped
             scoped = context.review_scope is not None
             # Retry once, and only the items this reply cannot prove it read; its valid findings are kept.
@@ -1017,40 +1091,67 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
             if result.format_issue and scoped:
                 context.emit("metric", {f"review_format_{result.format_issue}": 1,
                                         **({"review_format_retries": 1} if retry_gaps else {})})
-            unresolved.extend(sid for sid in result.unresolved if not retry_gaps or sid not in result.format_gaps)
+            evidence = [pos for pos in group if result.gaps.get(workspace.segments[pos].segment_id) == "evidence"]
+            retry_evidence = bool(evidence) and scoped and not followup and not interrupted()
+            unresolved.extend(sid for sid in result.unresolved
+                              if not (retry_gaps and sid in result.format_gaps)
+                              and not (retry_evidence and result.gaps.get(sid) == "evidence"))
             if result.format_gaps and not retry_gaps:
                 # Unproven items become a failed range for retry_failed rather than extra agent rounds.
                 errors.append(LlmRequestError("Invalid review reply: missing completion receipt", code="review.invalid_reply"))
                 failures.append(f"{result.format_gaps[0]}: invalid review reply ({result.format_issue})")
-            saved = context.save(result.suggestions) if result.suggestions else Saved()
-            repeated.extend(saved.skipped)
-            held.extend(saved.held)
-            doubts += saved.questions
-            suggestions.extend(item for item in saved.pending if isinstance(item, ReviewSuggestion))
-            rejections.extend(result.rejections)
-            doubtful = [r for r in result.rejections if evidence_failure(r)]
-            if doubtful and context.save_uncertainties:
-                doubts += context.save_uncertainties(tuple(
-                    UncertaintyProposal(
-                        segment_id=r.segment_id, question=_change_question(r.suggestion), reason=r.suggestion.reason,
-                        missing_evidence=_EVIDENCE_GAPS[next(tag for tag in r.failed if tag in _EVIDENCE_GAPS)],
-                        replacements=(r.suggestion.suggested_dst,), base=r.suggestion.original_dst,
-                    ) for r in doubtful
-                ))
-            # Record only after the findings are saved, before a sibling group can be cancelled.
-            if context.review_scope is None:
-                receipts.update(result.reviewed)
+            save_findings(result, recovery=followup)
+            waiting = {problem.sid for problem in result.placements}
+            record([sid for sid in result.reviewed if sid not in waiting])
+            if waiting:
+                remaining = result.placements
+                select = [p for p in remaining if p.spans]
+                # The review is complete. Resolve locations only, never ask for new edits.
+                try:
+                    if select and not followup and recheck is None and not interrupted():
+                        ids = {p.sid for p in select}
+                        positions_to_locate = [pos for pos in group if workspace.segments[pos].segment_id in ids]
+                        lookup = {**options, "request": uuid.uuid4().hex[:12], "reason": "placement",
+                                  "parent": request, "can_widen": False, "select": select}
+                        selection = await reviewer.review(positions_to_locate, brief, charge, **lookup)
+                        if not context.newer_instructions():
+                            save_findings(selection, recovery=True)
+                            remaining = tuple(p for p in remaining if not p.spans) + selection.placements
+                except LlmRequestError as exc:
+                    # A blocked location lookup does not invalidate the original receipt.
+                    if getattr(exc, "usage", None) is not None:
+                        charge(exc.usage)
+                    if quota_hint(exc) or auth_error(exc):
+                        pool.halted = True
+                        errors.append(exc)
+                finally:
+                    if not context.newer_instructions():
+                        if remaining and context.save_uncertainties:
+                            doubts += context.save_uncertainties(_placement_questions(remaining))
+                        record([sid for sid in result.reviewed if sid in waiting])
             if recheck is not None and context.recheck is not None:
                 context.recheck.settle(recheck, [workspace.segments[pos].segment_id for pos in group], result.reviewed,
                                        sum(spent, TokenUsage()))
-            if result.reviewed and context.on_coverage is not None:
-                context.on_coverage("review", result.reviewed, context.check_name)
             if retry_gaps:
                 stats["format_retries"] += 1
-                await attempt(gaps, f"{brief}\n{_FORMAT_CORRECTION}", depth, wider, "format", request, bare, recheck,
-                              followup=True)
-            if result.more_context and followup:
-                unresolved.extend(result.more_context)
+                prompt = _followup_brief(brief, _FORMAT_CORRECTION, gaps, workspace, suggestions)
+                await attempt(gaps, prompt, depth, wider, "format", request, bare, recheck, followup=True)
+            if retry_evidence:
+                prompt = _followup_brief(brief, "只复核未能定位的依据，逐字引用对应原文或上下文。无法核实则不要猜测。",
+                                         evidence, workspace, suggestions)
+                await attempt(evidence, prompt, depth, wider, "evidence", request, bare, recheck, followup=True)
+            if followup and (evidence or result.more_context):
+                # The allowance belongs to the paragraph, not to the current tool invocation.
+                # A failed evidence check is not a review receipt. Do not silently relay it to a new round.
+                remaining_ids = [workspace.segments[pos].segment_id for pos in evidence] + list(result.more_context)
+                if context.save_uncertainties:
+                    doubts += context.save_uncertainties(tuple(
+                        UncertaintyProposal(segment_id=sid, question="这一段是否需要修改？",
+                                            reason="补查后仍缺少能核实的依据，请对照原文和上下文判断。")
+                        for sid in remaining_ids
+                    ))
+                failures.append(f"{remaining_ids[0]}: 补查后仍缺少可靠依据")
+                errors.append(LlmRequestError("补查后仍缺少可靠依据，请手动核对。", code="review.evidence_unresolved"))
             elif result.more_context and not interrupted():
                 extra = [pos for pos in group if workspace.segments[pos].segment_id in result.more_context]
                 if extra:

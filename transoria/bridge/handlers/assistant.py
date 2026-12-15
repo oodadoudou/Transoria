@@ -88,6 +88,7 @@ from transoria.workflows.assistant.tools import (
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.merge import Edit, marks, merge, quoted, rivals
 from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, duplicates_translated_sentence
+from transoria.workflows.translation.review_placement import Placement
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions, role_swap_parts
 
 if TYPE_CHECKING:
@@ -810,7 +811,7 @@ def build_assistant_handlers(
         async def review_group(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0,
             can_widen: bool = True, reason: str = "", request: str = "", parent: str = "", bare: bool = False,
-            hidden: frozenset[str] = frozenset(),
+            hidden: frozenset[str] = frozenset(), select: Sequence[Placement] = (),
         ) -> ReviewBatchOutcome:
             nonlocal indexed
             if indexed is not workspace.segments:
@@ -835,7 +836,7 @@ def build_assistant_handlers(
                 prompts[key] = build_agent_review_prompt(
                     preset, source_language=source_language, target_language=target_language
                 )
-            collect = "name" in issues and not session.steering
+            collect = not select and "name" in issues and not session.steering
             if collect:
                 confirmed = {name for name, _ in workspace.books[first.book].core_names}
                 text = "\n".join(workspace.segments[pos].src or workspace.segments[pos].dst for pos in positions)
@@ -854,7 +855,11 @@ def build_assistant_handlers(
                     recurring.refresh(first.book, mark_alternatives(items, include_hunks=False), rejected)
                     recurring_versions[first.book] = version
 
+            sent_alone = False
+
             def sent(context_ids: Sequence[str], digest: str) -> None:
+                nonlocal sent_alone
+                sent_alone = len(positions) == 1 and not context_ids
                 store.log_review(session, {
                     "id": request, "parent": parent, "event": "sent", "job": session.activity.get("job_id", ""),
                     "reason": reason, "targets": [workspace.segments[pos].segment_id for pos in positions],
@@ -874,7 +879,8 @@ def build_assistant_handlers(
                     context_size=context, can_widen=can_widen, defer_widen=True,
                     strict_reply=True,
                     collect_cast=collect,
-                    picks=recurring.picks(positions, issues) if recurring else (),
+                    picks=recurring.picks(positions, issues) if recurring and not select else (),
+                    select=select,
                     on_usage=counted, on_sent=sent, hidden=hidden, bare=bare,
                     book=snapshots[first.book],
                     positions=[local_positions[position] for position in positions],
@@ -886,6 +892,8 @@ def build_assistant_handlers(
                     log_label="assistant review",
                 )
             except BaseException as exc:
+                if isinstance(exc, LlmRequestError) and exc.code == "llm.content_filter":
+                    exc.sent_alone = sent_alone
                 failed = getattr(exc, "usage", None)
                 # A reply that fails validation was already counted through on_usage.
                 usage = sum(spent, TokenUsage()) if spent else failed if isinstance(failed, TokenUsage) else TokenUsage()
@@ -903,6 +911,7 @@ def build_assistant_handlers(
                 "reply_chars": outcome.reply_chars,
                 **({"format": outcome.format_issue} if outcome.format_issue else {}),
                 **({"gaps": dict(outcome.gaps)} if outcome.gaps else {}),
+                **({"unplaced": len(outcome.placements)} if outcome.placements else {}),
             })
             return outcome
 
