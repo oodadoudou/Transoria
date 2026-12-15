@@ -142,7 +142,7 @@ class ReplacementSettings:
 
 @dataclass(frozen=True)
 class AssistantSettings:
-    # Saved prompt templates ``{text}``; empty instructions mean the built-in default.
+    # Ordered personal prompts and localized template slots. Empty instructions use the built-in default.
     quick_prompts: tuple[dict[str, object], ...] = ()
     instructions: str = ""
     default_identity: str | None = None

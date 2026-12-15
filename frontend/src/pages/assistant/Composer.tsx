@@ -3,6 +3,7 @@ import type { QuickPrompt } from "@/bridge";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { CopyMessageButton } from "./CopyMessageButton";
+import { editPrompt } from "./reviewMode";
 import { QuickPromptDialog } from "./Dialogs";
 import { ChevronDownIcon, EditIcon, NoteIcon, PlusIcon, SendIcon, StopIcon } from "@/components/Icon";
 import { useMessages } from "@/locales";
@@ -26,6 +27,8 @@ interface ComposerProps {
   instructionsEdited: boolean;
   onOpenInstructions: () => void;
   savedPrompts: QuickPrompt[];
+  canEditPrompts: boolean;
+  promptError?: string;
   onChangePrompts: (prompts: QuickPrompt[]) => void;
 }
 
@@ -45,6 +48,8 @@ export function Composer({
   instructionsEdited,
   onOpenInstructions,
   savedPrompts,
+  canEditPrompts,
+  promptError,
   onChangePrompts,
 }: ComposerProps) {
   const m = useMessages().assistant;
@@ -94,21 +99,17 @@ export function Composer({
     <>
       <div className={styles.templates}>
         <div className={styles.templateList}>
-          {m.templates.map((prompt) => (
-            <button key={prompt.label} type="button" className={styles.template} title={prompt.text} onClick={() => pick(prompt.text)}>
-              {prompt.label}
-            </button>
-          ))}
           {savedPrompts.map((prompt, index) => (
-            <span key={`${index}-${prompt.text}`} className={styles.savedTemplate}>
+            <span key={prompt.template_id ?? index} className={styles.savedTemplate}>
               <button type="button" className={styles.template} title={prompt.text} onClick={() => pick(prompt.text)}>
                 {prompt.label || prompt.text}
               </button>
               <button
                 type="button"
                 className={styles.templateEdit}
-                aria-label={m.edit + " · " + (prompt.label || prompt.text)}
-                title={m.edit}
+                disabled={!canEditPrompts}
+                aria-label={m.editPrompt + " · " + (prompt.label || prompt.text)}
+                title={m.editPrompt}
                 onClick={() => setEditing(index)}
               >
                 <EditIcon size={11} />
@@ -119,6 +120,7 @@ export function Composer({
         <button
           type="button"
           className={styles.templateAdd}
+          disabled={!canEditPrompts}
           aria-label={m.savePrompt}
           title={m.savePrompt}
           onClick={() => setEditing("new")}
@@ -126,16 +128,17 @@ export function Composer({
           <PlusIcon size={13} />
         </button>
       </div>
+      {promptError && <div role="alert" className={styles.error}>{promptError}</div>}
       {editing !== null && <QuickPromptDialog
-        existing={[...m.templates, ...savedPrompts.filter((_, index) => index !== editing)]}
+        existing={savedPrompts.filter((_, index) => index !== editing)}
         initial={editing === "new" ? { text: trimmed } : savedPrompts[editing]}
         onCancel={() => setEditing(null)}
-        onRemove={editing === "new" ? undefined : () => {
+        onRemove={editing === "new" || savedPrompts[editing].template_id ? undefined : () => {
           onChangePrompts(savedPrompts.filter((_, i) => i !== editing));
           setEditing(null);
         }}
         onSave={(prompt) => {
-          onChangePrompts(editing === "new" ? [...savedPrompts, prompt] : savedPrompts.map((old, i) => i === editing ? prompt : old));
+          onChangePrompts(editPrompt(savedPrompts, editing, prompt));
           setEditing(null);
         }}
       />}

@@ -290,7 +290,7 @@ export function QuickPromptDialog({ initial, existing, onSave, onCancel, onRemov
       {onRemove && <Button variant="quiet" onClick={onRemove}>{m.removePrompt}</Button>}
       <span className={styles.spacer} />
       <Button variant="ghost" onClick={onCancel}>{m.cancel}</Button>
-      <Button disabled={!text.trim() || existing.some((prompt) => prompt.text.trim() === text.trim())} onClick={() => onSave({ label: label.trim(), text: text.trim() })}>{m.save}</Button>
+      <Button disabled={!text.trim() || existing.some((prompt) => prompt.text.trim() === text.trim())} onClick={() => onSave({ label: label.trim(), text: initial.template_id ? text : text.trim() })}>{m.save}</Button>
     </>}>
       <label htmlFor="quick-prompt-name">{m.promptName}</label>
       <input id="quick-prompt-name" autoFocus className={styles.termInput} value={label} onChange={(e) => setLabel(e.target.value)} />

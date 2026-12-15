@@ -226,6 +226,8 @@ export interface ReplacementSettings {
 }
 
 export interface QuickPrompt {
+  template_id?: string;
+  use_default?: boolean;
   label?: string;
   text: string;
 }

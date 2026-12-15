@@ -1249,6 +1249,7 @@ export interface Messages {
     backupTitle: string;
     backupYes: string;
     backupNo: string;
+    editPrompt: string;
     savePrompt: string;
     promptName: string;
     promptText: string;
@@ -1357,7 +1358,7 @@ export interface Messages {
     resolvedEdited: string;
     resolvedTerm: string;
     refSegment: string;
-    templates: Array<{ label: string; text: string; proofread?: boolean | "sample" }>;
+    templates: Array<{ template_id: string; label: string; text: string; proofread?: boolean | "sample" }>;
   };
   generalTools: {
     crumb: string;

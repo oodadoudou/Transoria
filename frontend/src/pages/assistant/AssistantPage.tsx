@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   assistantBridge,
   settingsBridge,
@@ -28,7 +28,7 @@ import { Sessions } from "./Sessions";
 import { Sources, parsePathsInput } from "./Sources";
 import { TextModal } from "./TextModal";
 import { errorText, useAssistantSession } from "./useAssistantSession";
-import { reviewMode } from "./reviewMode";
+import { mergePrompts, reviewMode } from "./reviewMode";
 import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
 import styles from "./AssistantPage.module.css";
 
@@ -99,8 +99,9 @@ export function AssistantPage() {
   const openProofreadingTask = useTaskStore((state) => state.openProofreadingTask);
   const profiles = useModelProfiles();
   const app = useModuleSettings("app").draft;
-  const settings = useModuleSettings("assistant").draft;
-  const savedPrompts = settings?.quick_prompts ?? [];
+  const { draft: settings, lastError, lastRejectedFields, saveState } = useModuleSettings("assistant");
+  const savedPrompts = useMemo(() => mergePrompts(m.templates, settings?.quick_prompts ?? []),
+    [m.templates, settings?.quick_prompts]);
   const [fallback, setFallback] = useState("");
   const instructions = settings?.instructions || fallback;
   const [proposals, setProposals] = useState<AssistantProposal[]>([]);
@@ -330,7 +331,7 @@ export function AssistantPage() {
     if (!text.trim() || session.stopping || session.activity?.kind === "compact" || !model) return false;
     const limit = Number(taskBudget);
     if (!Number.isSafeInteger(limit) || limit < 0) return false;
-    const sent = await session.send(text.trim(), limit, wholeBook, reviewMode(text, m.templates));
+    const sent = await session.send(text.trim(), limit, wholeBook, reviewMode(text, savedPrompts));
     if (sent) setWholeBook(false);
     return sent;
   };
@@ -448,7 +449,7 @@ export function AssistantPage() {
   const message = session.error ?? notice;
   const success = !session.error && feedback?.success;
   const job = session.job;
-  const deepReview = m.templates.find(t => t.proofread === true);
+  const deepReview = savedPrompts.find(t => t.proofread === true);
   const refusals = job?.refusals;
   const ownsJob = !!job && session.activity?.kind === "job" && session.activity.job_id === job.id;
   const chatStart = session.activity?.kind === "chat" ? session.activity.from_seq : undefined;
@@ -708,6 +709,8 @@ export function AssistantPage() {
             instructionsEdited={!!settings?.instructions}
             onOpenInstructions={() => setDialog("instructions")}
             savedPrompts={savedPrompts}
+            canEditPrompts={!!settings && saveState !== "saving"}
+            promptError={lastError?.message ?? lastRejectedFields.find(item => item.field === "quick_prompts")?.reason}
             onChangePrompts={(prompts) => saveAssistant("quick_prompts", prompts)}
           />
         </div>
