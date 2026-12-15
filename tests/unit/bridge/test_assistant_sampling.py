@@ -293,17 +293,26 @@ def test_repeated_term_challenge_opens_one_question_across_batches_and_resume(tm
     assert env.wait(sid)["job"]["status"] == "paused"
     [first] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
     assert first["consistency"] and "100" in first["reason"] and "bulk_dst" not in first
+    import pytest
+
+    from transoria.bridge.errors import BridgeError
+
+    assert env.wait(sid)["job"]["pause_reason"] == "term_confirmation"
+    with pytest.raises(BridgeError, match="术语确认"):
+        env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
+    with pytest.raises(BridgeError, match="术语确认"):
+        env.send_with("深度校对", session_id=sid, mode="proofread")
+    assert len(_requests(tmp_path)) == 1
+    decision = env.call("resolve_uncertainty", {"session_id": sid, "id": first["id"], "action": "decide_term",
+                                               "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})
+    assert decision["term_decisions"][0]["dst"] == "哨兵"
     env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
     assert env.wait(sid)["job"]["status"] == "completed"
     [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
-    assert question["id"] == first["id"] and question["term"] == "에스퍼"
-    assert set(question["candidates"]) == {"哨兵", "异能者", "超能力者"}
-    assert "暂不重复建议改名" in str(transport.captured[1]["payload"]["messages"])
-    assert not env.proposals(sid) and len(_requests(tmp_path)) == 3
-    decision = env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "decide_term",
-                                               "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})
-    assert decision["term_decisions"][0]["dst"] == "哨兵"
+    assert question["id"] == first["id"] and question["status"] == "term_decided"
+    assert "에스퍼 → 哨兵" in str(transport.captured[1]["payload"]["messages"])
     assert len(_requests(tmp_path)) == 3 and not env.proposals(sid)
+    assert len({k for r in _requests(tmp_path) for k in r["targets"]}) == 60
     transport.responses.extend([reply(60, "超能力者"), *[_text_reply("OK") for _ in range(10)]])
     env.send_with("深度校对", session_id=sid, mode="proofread")
     assert env.wait(sid)["job"]["inherited"] == 60
@@ -335,14 +344,16 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
 
     monkeypatch.setattr(sampling, "draw", lambda _, rate: (
         sampling.BookSample(300, {"1/0:0"}), {f"1/0:{i}" for i in range(60)}))
-    # Make the third request wait behind the second one until the decision is saved.
-    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
+    # Two requests launch before a term question pauses the third.
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 2)
     ready, decided = threading.Event(), threading.Event()
 
     class MidReview(QueuedTransport):
         async def execute(self, *args, **kwargs):
             result = await super().execute(*args, **kwargs)
-            if len(self.captured) == 2:
+            if len(self.captured) == 1:
+                assert await asyncio.to_thread(ready.wait, 5)
+            elif len(self.captured) == 2:
                 ready.set()
                 assert await asyncio.to_thread(decided.wait, 6)
             return result
@@ -356,13 +367,22 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
     sid = env.call("send", {"message": "抽检", "mode": "sample", "sources": [TASK_SOURCE],
                             "budget_tokens": 50000})["session_id"]
     try:
+        import time
+
         assert ready.wait(5)
+        for _ in range(100):
+            if env.call("uncertainties", {"session_id": sid})["uncertainties"]:
+                break
+            time.sleep(0.01)
         [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
         assert env.call("poll", {"session_id": sid})["running"]
         env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "decide_term",
                                          "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})
     finally:
         decided.set()
+    assert env.wait(sid)["job"]["pause_reason"] == "term_confirmation"
+    assert len(transport.captured) == 2
+    env.call("job_action", {"session_id": sid, "action": "resume"})
     assert env.wait(sid)["job"]["status"] == "completed"
     assert not env.proposals(sid) and len(transport.captured) == 3
     assert "에스퍼 → 哨兵" in str(transport.captured[-1]["payload"]["messages"])

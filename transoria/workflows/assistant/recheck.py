@@ -102,7 +102,7 @@ def plan_recheck(
         present = _owing(segment, decision)
         if not present:
             matched += name in segment.dst
-        elif present[0] in former and _certain(workspace, segment, term, name, present):
+        elif present[0] in former and certain_rename(workspace, segment, term, name, present):
             # A card's old spelling, vouched for or not, may still be someone the records do not list: the model checks.
             old = present[0]
             edits.append(ReviewSuggestion(
@@ -122,7 +122,7 @@ def _whole_mention(term: str, source: str) -> bool:
     return bool(re.search(r"(?<!\w)" + re.escape(term) + suffix + r"(?!\w)", source))
 
 
-def _certain(workspace: Workspace, segment: Segment, term: str, name: str, present: Sequence[str]) -> bool:
+def certain_rename(workspace: Workspace, segment: Segment, term: str, name: str, present: Sequence[str]) -> bool:
     """One aligned mention of one person, and no other known name the old spelling could belong to."""
     old = present[0]
     if (len(present) != 1 or name in segment.dst or not segment.src.strip() or not segment.alignment_reliable

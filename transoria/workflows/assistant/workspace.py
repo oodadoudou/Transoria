@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from transoria.domain import Language
 from transoria.workflows.assistant.holds import confirms, decided
@@ -17,6 +18,9 @@ from transoria.workflows.translation.review_evidence import (
     source_facts,
 )
 from transoria.workflows.translation.rules import Glossary, rule_flag
+
+if TYPE_CHECKING:
+    from transoria.workflows.assistant.sample_index import SampleIndex
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,15 @@ class Workspace:
     decisions: tuple[Mapping[str, object], ...] = field(default=(), compare=False)
     consistency_terms: dict[str, set[str]] = field(default_factory=dict, compare=False)
 
+    review_indexes: dict[str, SampleIndex] = field(default_factory=dict, compare=False)
+
+    def review_index(self, book: str) -> SampleIndex:
+        from transoria.workflows.assistant.sample_index import SampleIndex
+
+        if book not in self.review_indexes:
+            self.review_indexes[book] = SampleIndex(self.book_segments(book))
+        return self.review_indexes[book]
+
     @classmethod
     def build(
         cls,
@@ -186,6 +199,7 @@ class Workspace:
         self.scan_cache.clear()
         self.spelling_cache.clear()
         self.term_cache.clear()
+        self.review_indexes.pop(book, None)
         self.segments = tuple(segments)
         self.books = {**self.books, book: replace(info, content_hash=after)}
 

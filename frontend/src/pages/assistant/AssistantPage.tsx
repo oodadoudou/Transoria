@@ -438,8 +438,8 @@ export function AssistantPage() {
   const hasNote = (text: string) => instructions.split("\n").some((line) => line.trim() === text.trim());
   const counts = proposalCounts(proposals, rejected);
   const pendingCount = counts.pending;
-  const termPrompt = uncertainties.find(item => item.consistency && item.term && item.status === "open"
-    && !deferredTerms.includes(item.id));
+  const termQuestions = uncertainties.filter(item => item.consistency && item.term && item.status === "open");
+  const termPrompt = termQuestions.find(item => !deferredTerms.includes(item.id));
   const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
   const reviewTitle = reviewLabel(m, counts);
   const reviewTotal = pendingCount + openUncertainties;
@@ -462,7 +462,7 @@ export function AssistantPage() {
         cancelled: m.jobCancelled,
       }[job.status]
     : "";
-  if (ownsJob && session.stopping) jobStatusLabel = messages.status.pausing;
+  if (session.running && ownsJob && (session.stopping || job.pause_reason === "term_confirmation")) jobStatusLabel = messages.status.pausing;
   else if (ownsJob && job.status === "paused" && session.doing.what === "loading") jobStatusLabel = m.loading;
 
   return (
@@ -572,7 +572,7 @@ export function AssistantPage() {
                 {format(m.jobUnits, { done: job.counts.done, total: job.counts.total })}
                 {job.counts.failed > 0 && " · " + format(m.jobIncompleteRanges, { n: job.counts.failed })}
               </span>
-              {job.status === "paused" && job.pause_reason !== "user_paused" && job.recovery_hint && (
+              {job.status === "paused" && job.pause_reason !== "user_paused" && job.pause_reason !== "term_confirmation" && job.recovery_hint && (
                 <span className={styles.jobCurrent}>{job.pause_reason === "output_limit" ? m.jobOutputPaused : job.recovery_hint}</span>
               )}
               <span className={styles.jobCoverage}>
@@ -599,7 +599,11 @@ export function AssistantPage() {
                   {m.jobPause}
                 </button>
               ) : null}
-              {!session.running && job.status === "paused" && job.pause_reason === "target_changed" ? (
+              {!session.running && termQuestions.length ? (
+                !termPrompt && <button type="button" className={styles.jobBtnPrimary} onClick={() => setDeferredTerms([])}>
+                  {m.decideTerm}
+                </button>
+              ) : !session.running && job.status === "paused" && job.pause_reason === "target_changed" ? (
                 <button
                   type="button"
                   className={styles.jobBtnPrimary}
@@ -618,17 +622,17 @@ export function AssistantPage() {
                     {m.jobResume}
                   </button>
                 </>
-              ) : !session.running && job.status === "paused" && job.counts.pending > 0 ? (
+              ) : !session.running && job.status === "paused" && (job.counts.pending > 0 || job.pause_reason === "term_confirmation") ? (
                 <button type="button" className={styles.jobBtnPrimary} onClick={() => void session.runJobAction("resume")}>
                   {m.jobResume}
                 </button>
               ) : null}
-              {!session.running && job.retryable !== false && job.counts.failed > 0 && (job.status === "partial" || (job.status === "paused" && !job.counts.pending && job.pause_reason === "user_paused")) ? (
+              {!session.running && !termQuestions.length && job.retryable !== false && job.counts.failed > 0 && (job.status === "partial" || (job.status === "paused" && !job.counts.pending && job.pause_reason === "user_paused")) ? (
                 <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("retry_failed")}>
                   {m.jobRetryFailed}
                 </button>
               ) : null}
-              {!session.running && deepReview && job.sampling && job.sampling.reviewed > 0 &&
+              {!session.running && !termQuestions.length && deepReview && job.sampling && job.sampling.reviewed > 0 &&
                 job.sampling.reviewed < job.sampling.total && ["paused", "partial", "completed"].includes(job.status) && (
                 <button type="button" className={styles.jobBtn} disabled={!model || busy}
                   onClick={() => void send(deepReview.text)}>{m.sampleContinue}</button>

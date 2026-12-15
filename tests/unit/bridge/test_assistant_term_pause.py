@@ -1,0 +1,130 @@
+"""Public synthetic book fixtures. No network or paid review is required."""
+
+import json
+
+import pytest
+
+from tests.helpers.transport import QueuedTransport
+from tests.unit.bridge.test_bridge_handlers_assistant import (
+    TASK_SOURCE,
+    _env,
+    _text_reply,
+)
+
+
+def _reply(*edits):
+    return _text_reply("\n".join(json.dumps(item, ensure_ascii=False) for item in (*edits, {"done": True, "unfinished": []})))
+
+
+def _edit(index, old, new, reason):
+    return {"id": f"1/0:{index}", "old": old, "new": new, "issue": "mistranslation", "reason": reason}
+
+
+def _questions(env, sid):
+    return env.call("uncertainties", {"session_id": sid})["uncertainties"]
+
+
+@pytest.mark.parametrize("mode", ["sample", "proofread"])
+def test_name_scan_finds_minorities_before_dispatch_and_releases_only_verified_positions(tmp_path, mode):
+    segments = [(f"0:{i}", "김하늘 씨가 왔다.", f"{'金' if i < 60 else '今' if i < 64 else '锦'}夏宁先生来了。")
+                for i in range(66)]
+    segments[60] = ("0:60", "김하늘 씨, 의사를 불러요.", "今夏宁先生，去叫主治医生。")
+    segments += [("0:66", "다른 사람이다.", "今夏宁先生来了。"), ("0:67", "김하늘 씨는 웃었다.", "他笑了。")]
+    segments += [(f"0:{i}", "김하늘 씨가 갔다.", "金夏宁先生走了。") for i in range(68, 71)]
+    transport = QueuedTransport([_text_reply("OK") for _ in range(12)])
+    env = _env(tmp_path, transport, segments)
+    sid = env.send_with("校对全书", mode=mode, sources=[TASK_SOURCE])
+    before = env.wait(sid)["job"]
+    assert before["status"] == "paused" and before["pause_reason"] == "term_confirmation"
+    assert not transport.captured and not env.proposals(sid)
+    [q] = _questions(env, sid)
+    assert q["term"] == "김하늘" and set(q["candidates"]) == {"金夏宁", "今夏宁", "锦夏宁"}
+    assert "4 处" in q["reason"] and "2 处" in q["reason"]
+    env.call("resolve_uncertainty", {"session_id": sid, "id": q["id"], "action": "decide_term",
+                                     "term_src": "김하늘", "term_dst": "金夏宁", "scope": "work"})
+    proposals = env.proposals(sid)
+    assert {p["segment_id"] for p in proposals} == {f"1/0:{i}" for i in range(60, 66)}
+    assert all(p["suggested_dst"] == "金夏宁" + p["original_dst"][3:] and p["basis"] == "decision" for p in proposals)
+    assert not transport.captured
+    assert env.router.call("proofreading.load_snapshot", {"task_id": TASK_SOURCE["task_id"]})["items"][60]["dst"] == "今夏宁先生，去叫主治医生。"
+    env.call("job_action", {"session_id": sid, "action": "resume"})
+    after = env.wait(sid)["job"]
+    assert after["id"] == before["id"] and after["status"] == "completed"
+    assert len(env.proposals(sid)) == 6
+
+
+def test_deep_review_pauses_on_unlabelled_term_challenge_and_never_resends_completed_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
+    transport = QueuedTransport([_reply(_edit(0, "哨兵", "超能力者", "에스퍼一词含义不同"),
+                                        _edit(1, "哨兵", "异能者", "另一种译法")),
+                                 _reply(_edit(20, "哨兵", "异能者", "建议改用另一译法")), _text_reply("OK")])
+    env = _env(tmp_path, transport, [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(48)])
+    sid = env.send_with("完整校对", mode="proofread", sources=[TASK_SOURCE])
+    state = env.wait(sid)["job"]
+    assert state["pause_reason"] == "term_confirmation" and len(transport.captured) == 1
+    [q] = _questions(env, sid)
+    assert q["consistency"] and set(q["candidates"]) == {"哨兵", "超能力者", "异能者"}
+    assert not env.proposals(sid)
+    env.call("resolve_uncertainty", {"session_id": sid, "id": q["id"], "action": "decide_term",
+                                     "term_src": "에스퍼", "term_dst": "哨兵"})
+    env.call("job_action", {"session_id": sid, "action": "resume"})
+    assert env.wait(sid)["job"]["status"] == "completed"
+    assert not env.proposals(sid) and len(transport.captured) == 3
+    requests = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    targets = [k for r in requests if r["event"] == "sent" for k in r["targets"]]
+    assert len(targets) == len(set(targets)) == 48
+
+
+def test_perspective_and_wordplay_require_local_review_but_spoken_correction_survives(tmp_path):
+    segments = [("0:0", "그는 저를 놀렸다.", "小伙子把他当傻子。"),
+                ("0:1", "“나를 불러?”", "“叫他吗？”"),
+                ("0:2", "“흰 우유?”", "“白牛奶？”"), ("0:3", "귀엽게….", "真可爱……")]
+    transport = QueuedTransport([_reply(_edit(0, "他", "我", "저를指我"), _edit(1, "他", "我", "나를是我"),
+                                        _edit(2, "白牛奶", "白宇允", "原文是谐音"), _edit(3, "真可爱", "可爱地", "副词"))])
+    env = _env(tmp_path, transport, segments)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    assert env.wait(sid)["job"]["status"] == "completed"
+    assert [r["segment_id"] for r in env.proposals(sid)] == ["1/0:1"]
+    questions = _questions(env, sid)
+    assert {q["segment_id"] for q in questions} == {"1/0:0", "1/0:2", "1/0:3"}
+    assert not any(q.get("bulk_dst") for q in questions)
+
+
+def test_legacy_bulk_cannot_remove_an_open_or_confirmed_term(tmp_path):
+    segments = [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(10)]
+    env = _env(tmp_path, QueuedTransport([]), segments)
+    sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    root = tmp_path / "cache" / "assistant" / sid
+    card = {"id": "q", "source": "1", "status": "open", "term": "에스퍼", "segment_id": "1/0:0",
+            "candidates": ["哨兵", "超能力者"], "origin": "model", "consistency": True,
+            "question": "沿用原译吗？", "dst": "哨兵来了。", "src": "에스퍼가 왔다."}
+    (root / "uncertainties.json").write_text(json.dumps({"items": [card], "term_decisions": []}))
+    row = {"id": "p", "source": "1", "kind": "text", "status": "pending", "segment_id": "1/0:1",
+           "issue": "mistranslation", "src": "에스퍼가 왔다.", "original_dst": "哨兵来了。",
+           "suggested_dst": "异能者来了。", "reason": "术语"}
+    (root / "proposals.json").write_text(json.dumps({"items": [row], "rejected": []}))
+    for _ in range(2):
+        result = env.call("resolve", {"action": "accept", "session_id": sid, "ids": ["p"]})
+        assert result["skipped"] == ["p"]
+        assert not env.call("changes", {"session_id": sid})["changes"]
+        if _ == 0:
+            env.call("resolve_uncertainty", {"session_id": sid, "id": "q", "action": "decide_term",
+                                             "term_src": "에스퍼", "term_dst": "哨兵"})
+
+
+def test_same_term_twice_shared_suffix_and_compound_homonym():
+    from transoria.workflows.assistant.sample_index import SampleIndex
+    from transoria.workflows.assistant.workspace import Segment
+    from transoria.workflows.translation.review import ReviewSuggestion
+
+    def suspect(src, before, after, reason):
+        rows = [Segment(f"1/0:{i}", src, before) for i in range(20)]
+        return SampleIndex(rows).question(ReviewSuggestion("1/0:0", before, after, "mistranslation", reason), rows[0])
+
+    assert suspect("에스퍼와 에스퍼", "哨兵和哨兵", "哨兵和超能力者", "原文에스퍼").term == "에스퍼"
+    rows = [Segment(f"1/0:{i}", "가이딩", "疏导") for i in range(20)]
+    rows.append(Segment("1/0:20", "가이딩하자", "强力疏导"))
+    edit = ReviewSuggestion("1/0:20", "强力疏导", "用力引导", "mistranslation", "가이딩하자")
+    assert SampleIndex(rows).question(edit, rows[-1]).candidates == ("疏导", "引导")
+    assert not suspect("동정심", "同情心", "生手心", "原文동정")

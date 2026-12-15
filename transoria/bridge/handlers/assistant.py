@@ -63,10 +63,11 @@ from transoria.workflows.assistant.holds import (
     BULK, implicit_rename, card_olds, confirms, decided, decision_for, introduced, makes, name_variants, narrows, old_name, redirect,
     rename_key, supports,
 )
-from transoria.workflows.assistant.recheck import Rechecks
+from transoria.workflows.assistant.recheck import Rechecks, certain_rename
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
 from transoria.workflows.assistant.relations import MAX_ROWS, draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines, relation_rows
-from transoria.workflows.assistant.recurring import RecurringEdits, changed_span
+from transoria.workflows.assistant.recurring import RecurringEdits
+from transoria.workflows.assistant.sample_index import literary_risk, protected_term
 from transoria.workflows.assistant.renames import is_rename, name_conflict, name_renames, title_change
 from transoria.workflows.assistant.sampling import same_sample_request, sample_request
 from transoria.workflows.assistant.session import (
@@ -368,6 +369,17 @@ def _name_conflict(
     )
 
 
+def _standards(questions, decisions, book: str) -> dict[str, str]:
+    return {q["term"]: decided(decisions, q.get("work", ""), q["term"]) or q["candidates"][0]
+            for q in questions if q.get("consistency") and q.get("source") == book and q.get("term")
+            and q.get("candidates") and q.get("status") != "edited"}
+
+
+def _awaiting_terms(questions, decisions) -> bool:
+    return any(q.get("consistency") and q.get("status") == "open" and q.get("term")
+               and not decided(decisions, q.get("work", ""), q["term"]) for q in questions)
+
+
 def _recheckable(job: JobState | None) -> set[str]:
     """Only the job's own reviewed paragraphs are judged again; the rest get a decision in their normal review."""
     if job is None or (job.issues and "name" not in job.issues):
@@ -623,12 +635,13 @@ def build_assistant_handlers(
             workspace.decisions = tuple(decisions)
             workspace.consistency_terms.clear()
             for item in questions:
-                if item.get("consistency") and item.get("term"):
+                if (item.get("consistency") and item.get("term") and item.get("status") == "open"
+                        and not decided(decisions, item.get("work", ""), item["term"])):
                     workspace.consistency_terms.setdefault(item["source"], set()).add(item["term"])
 
     def save(
         session: Session, workspace: Workspace, proposals: Sequence[Proposal], *, worker: bool = True,
-        expected_revision: int | None = None,
+        expected_revision: int | None = None, verified_spellings: frozenset[str] = frozenset(),
     ) -> Saved:
         conflicts: list[UncertaintyProposal] = []
         with session.store_lock:
@@ -645,18 +658,9 @@ def build_assistant_handlers(
             waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
             # Held renames are still the current claim for their name; a rival one must conflict.
             known = name_renames([*items, *waiting])
-            standards = [q for q in questions if q.get("consistency") and q.get("status") == "term_decided"]
+            standards = {book: _standards(questions, decisions, book) for book in workspace.books}
             for proposal in proposals:
                 entry = _proposal_entry(proposal, workspace)
-                # Re-read decisions under the write lock, even on a later deep
-                # pass or when the model omitted a source word in its reply.
-                if worker and standards and isinstance(proposal, ReviewSuggestion):
-                    start, end, _ = changed_span(proposal.original_dst, proposal.suggested_dst)
-                    old = proposal.original_dst[start:end]
-                    if old and any(q.get("source") == entry.get("source") and q["term"] in entry.get("src", "")
-                                   and decided(decisions, q.get("work", ""), q["term"]) == old for q in standards):
-                        skipped.append(proposal)
-                        continue
                 if exact and isinstance(proposal, ReviewSuggestion):
                     live = workspace.get(proposal.segment_id)
                     if not live or live.dst != proposal.original_dst:
@@ -680,7 +684,35 @@ def build_assistant_handlers(
                         # A response can arrive after the translator applied an edit.
                         skipped.append(proposal)
                         continue
+                    if (isinstance(proposal, ReviewSuggestion) and (worker or standards.get(segment.book))
+                            and proposal.segment_id not in verified_spellings):
+                        before, after = proposal.original_dst, proposal.suggested_dst
+                        if risk := literary_risk(before, after, proposal.reason):
+                            conflicts.append(UncertaintyProposal(
+                                segment.segment_id, risk, proposal.reason, candidates=(after,), base=before,
+                            ))
+                            skipped.append(proposal)
+                            continue
+                        forms = standards[segment.book]
+                        question = workspace.review_index(segment.book).question(proposal, segment, forms)
+                        if question:
+                            choice = workspace.confirmed_name(segment.book, question.term)
+                            if not choice or choice != question.candidates[-1]:
+                                if not choice:
+                                    conflicts.append(question)
+                                    if question.consistency:
+                                        forms[question.term] = question.candidates[0]
+                                skipped.append(proposal)
+                                continue
+                        if protected_term(before, after, segment.src, forms):
+                            skipped.append(proposal)
+                            continue
                 book = workspace.books.get(str(entry.get("source")))
+                if book and isinstance(proposal, ReviewSuggestion) and proposal.segment_id in verified_spellings:
+                    if decided(decisions, book.work, proposal.term) != proposal.term_to:
+                        skipped.append(proposal)
+                        continue
+                    entry["basis"] = "decision"
                 scoped = known
                 if book and isinstance(proposal, ReviewSuggestion) and proposal.term:
                     forms = {dst for src, dst in book.core_names if src == proposal.term}
@@ -702,7 +734,7 @@ def build_assistant_handlers(
                             proposal = replace(proposal, suggested_dst=moved["suggested_dst"], term_to=choice,
                                                group=str(moved.get("group") or proposal.group))
                     # Whether this old spelling is the decided role is the user's call, not the model's.
-                    entry = {**entry, "basis": "decision" if confirms(decisions, key) else None}
+                    entry = {**entry, "basis": "decision" if entry.get("basis") == "decision" or confirms(decisions, key) else None}
                 # A user decision outranks any pending or held claim for the same name.
                 conflict = None if entry.get("basis") == "decision" else _name_conflict(proposal, entry, scoped)
                 if conflict:
@@ -1598,6 +1630,10 @@ def build_assistant_handlers(
                 with session.store_lock:
                     saved = store.read_job(session)
                 unfinished = saved is not None and saved.status in {"partial", "paused", "pending_confirm"}
+                if saved and (explicit_mode in {"sample", "job", "proofread"} or _is_resume(text)):
+                    with session.store_lock:
+                        if _awaiting_terms(*store.read_uncertainties(session)):
+                            raise BridgeError.invalid_argument("请先处理术语确认，再继续校对。", field="message")
                 if _is_resume(text):
                     if not saved or not (saved.status in {"partial", "paused"} or (saved.status == "completed" and saved.refused)):
                         raise BridgeError.invalid_argument("当前对话没有可继续的校对断点。", field="message")
@@ -1907,7 +1943,26 @@ def build_assistant_handlers(
             job = store.read_job(session)
         # Only the job's own reviewed paragraphs are judged again; the rest get the decision in their normal review.
         plan, queued = queue.decide(workspace, decision, _recheckable(job))
-        fresh = {edit.segment_id for edit in plan.edits}
+        verified = []
+        book = decision.get("spelling_book")
+        if book in workspace.books and workspace.is_editable_book(book):
+            term, name = decision["src"], decision["dst"]
+            for original, standard, variants in workspace.review_index(book).spelling_groups():
+                if original != term or name != standard:
+                    continue
+                for old, segments in variants.items():
+                    for row in segments:
+                        if not certain_rename(workspace, row, term, name, [old]):
+                            continue
+                        try:
+                            verified.append(checked_edit(workspace, row, {
+                                "segment_id": row.segment_id, "old": old, "new": name, "issue": "name",
+                                "term": term, "term_to": name, "reason": f"本段原文为「{term}」，按已确认姓名核对异写「{old}」。",
+                            }))
+                        except ValueError:
+                            continue
+        planned = (*verified, *plan.edits)
+        fresh = {edit.segment_id for edit in planned}
         with session.store_lock:
             proposals, rejected = store.read_proposals(session)
             kept = []
@@ -1921,7 +1976,8 @@ def build_assistant_handlers(
                     item["stale"] = True
                 kept.append(item)
             store.write_proposals(session, kept, rejected)
-        saved = save(session, workspace, plan.edits, worker=False) if plan.edits else Saved()
+        saved = save(session, workspace, planned, worker=False,
+                     verified_spellings=frozenset(e.segment_id for e in verified)) if planned else Saved()
         notes = [f"已按新译名生成 {len(saved.pending)} 条统一建议。"] if saved.pending else []
         if queued:
             with session.lock:
@@ -2143,6 +2199,9 @@ def build_assistant_handlers(
                 olds = sorted({*((earlier or {}).get("olds") or ()), *former, *old_forms} - {term_dst, ""})
                 decision = {"src": term_src, "dst": term_dst, "note": note, "work": work, "scope": scope,
                             "olds": olds, "former": former, "aliases": aliases, "decided_at": now()}
+                if (target_item.get("consistency") and term_src == target_item.get("term") and scope == "work"
+                        and work == target_item.get("work")):
+                    decision["spelling_book"] = target_item["source"]
                 decisions.append(decision)
                 card_work = str(target_item.get("work") or "")
                 if (overriding := decision_for(decisions, card_work, term_src)) is not decision and overriding:
@@ -2224,6 +2283,9 @@ def build_assistant_handlers(
         with session.lock:
             if session.running:
                 raise BridgeError.invalid_argument("this session is still working.", field="session_id")
+        with session.store_lock:
+            if _awaiting_terms(*store.read_uncertainties(session)):
+                raise BridgeError.invalid_argument("请先处理术语确认，再继续校对。", field="action")
         if action == "confirm_version_change":
             with session.store_lock:
                 job = store.read_job(session)
@@ -2421,6 +2483,17 @@ def build_assistant_handlers(
                         picked = [{**entry, "suggested_dst": edited}]
                 questions, decisions = store.read_uncertainties(session)
                 if edited is None or (listed and edited == listed[0].get("suggested_dst")):
+                    # Existing cards can predate the shared checks. Never silently
+                    # apply a contrary spelling or a change of narrative perspective.
+                    guarded = [item for item in picked if item.get("kind") == "text" and (
+                        protected_term(item["original_dst"], item["suggested_dst"], item.get("src", ""),
+                                       _standards(questions, decisions, item["source"]))
+                        or literary_risk(item["original_dst"], item["suggested_dst"], item.get("reason", ""))
+                    )]
+                    if guarded:
+                        result.skipped.extend(str(item["id"]) for item in guarded)
+                        result.warnings.append(f"{len(guarded)} 条修改涉及术语决定、叙事视角或语气，请单独核对。")
+                        picked = [item for item in picked if item not in guarded]
                     # Older sessions and restored alternatives may predate the batch reconciliation.
                     waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
                     variants = name_variants([*items, *waiting])
