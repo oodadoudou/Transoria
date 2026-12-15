@@ -377,25 +377,18 @@ def _rechecks(session: Session, store: SessionStore) -> Rechecks:
     return Rechecks(session.directory / RECHECKS_FILE, session.recheck_lock, covered)
 
 
-def _settled_name(
-    entry: dict[str, object], proposal: Proposal, found: tuple[str, str, str], workspace: Workspace,
-) -> tuple[dict[str, object], Proposal | None]:
-    """Write the confirmed form of a name an edit adds; else ask the user."""
-    term, name, _old = found
-    before, after = str(entry["original_dst"]), str(entry["suggested_dst"])
-    # An unconfirmed rename's old spelling may belong to someone else; it is never written into another paragraph.
-    target = workspace.confirmed_name(str(entry.get("source") or ""), term)
-    if target == name:
-        return entry, proposal
-    rewritten = after.replace(name, target) if target and name not in before else ""
-    if rewritten and rewritten != before and isinstance(proposal, ReviewSuggestion):
-        return {**entry, "suggested_dst": rewritten}, replace(proposal, suggested_dst=rewritten)
-    question = UncertaintyProposal(
-        segment_id=str(entry["segment_id"]), question=f"{term}：未确认的译名「{name}」",
-        reason=str(entry.get("reason") or ""), candidates=tuple(dict.fromkeys(filter(None, (target, name)))),
-        replacements=(after,), base=before, term=term,
-    )
-    return {"proposal": proposal, "question": question}, None
+def _unconfirmed_name(
+    entry: Mapping[str, object], variants: Mapping[str, set[tuple[str, str]]], workspace: Workspace,
+) -> UncertaintyProposal | None:
+    for term, name in sorted(introduced(entry, variants)):
+        target = workspace.confirmed_name(str(entry.get("source") or ""), term)
+        if target != name:
+            return UncertaintyProposal(
+                segment_id=str(entry["segment_id"]), question=f"{term}：未确认的译名「{name}」",
+                reason=str(entry.get("reason") or ""), candidates=tuple(dict.fromkeys(filter(None, (target, name)))),
+                replacements=(str(entry["suggested_dst"]),), base=str(entry["original_dst"]), term=term,
+            )
+    return None
 
 
 def _settle_renames(
@@ -614,23 +607,12 @@ def build_assistant_handlers(
             waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
             # Held renames are still the current claim for their name; a rival one must conflict.
             known = name_renames([*items, *waiting])
-            variants = name_variants([row for row in [*items, *waiting] if row.get("status") in {"pending", "accepted"}])
             for proposal in proposals:
                 entry = _proposal_entry(proposal, workspace)
-                expected = entry.get("suggested_dst")
                 if exact and isinstance(proposal, ReviewSuggestion):
                     live = workspace.get(proposal.segment_id)
                     if not live or live.dst != proposal.original_dst:
                         raise BridgeError.invalid_argument("译文已变化，请重新生成建议。")
-                if found := introduced(entry, variants):
-                    # Fixing an omission or pronoun must not spread a spelling the user has not confirmed.
-                    entry, proposal = _settled_name(entry, proposal, found, workspace)
-                    if proposal is None:
-                        skipped.append(entry["proposal"])
-                        conflicts.append(entry["question"])
-                        continue
-                if exact and entry["suggested_dst"] != expected:
-                    raise BridgeError.invalid_argument("译名决定已变化，请重新生成建议。")
                 if any(_same_change(entry, old) for old in rejected):
                     skipped.append(proposal)
                     continue
@@ -682,7 +664,19 @@ def build_assistant_handlers(
                 items = [item for item in items if not (item.get("status") == "pending" and _replaces(entry, item))]
                 items.append(entry)
                 entry_of[str(entry["id"])] = proposal
-            items, moved, asked = _hold_repeated_renames(items, questions, workspace)
+            # Reconcile after validating the whole batch. A later name claim can also affect an earlier pronoun fix.
+            variants = name_variants([row for row in [*items, *waiting] if row.get("status") in {"pending", "accepted"}])
+            incoming = name_variants([row for row in items if row["id"] in entry_of])
+            kept = []
+            for item in items:
+                index = variants if item["id"] in entry_of else incoming
+                if index and item.get("status") == "pending" and (question := _unconfirmed_name(item, index, workspace)):
+                    if original := entry_of.pop(item["id"], None):
+                        skipped.append(original)
+                    conflicts.append(question)
+                else:
+                    kept.append(item)
+            items, moved, asked = _hold_repeated_renames(kept, questions, workspace)
             if moved:
                 store.write_uncertainties(session, questions, decisions)
             store.write_proposals(session, items, rejected)
@@ -2109,7 +2103,24 @@ def build_assistant_handlers(
                         del picked[0]["conflict_dst"]
                     else:
                         picked = [{**entry, "suggested_dst": edited}]
-                _questions, decisions = store.read_uncertainties(session)
+                questions, decisions = store.read_uncertainties(session)
+                if edited is None or (listed and edited == listed[0].get("suggested_dst")):
+                    # Older sessions and restored alternatives may predate the batch reconciliation.
+                    waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
+                    variants = name_variants([*items, *waiting])
+                    suspects = [item for item in picked if any(introduced(item, variants))]
+                    if suspects:
+                        with session.lock:
+                            sources = [dict(source) for source in session.sources]
+                        workspace, _ = load_workspace(service, sources, tasks)
+                        workspace.decisions = tuple(decisions)
+                        for item in suspects:
+                            if _unconfirmed_name(item, variants, workspace):
+                                item.setdefault("conflict_dst", item["original_dst"])
+                                picked.remove(item)
+                                result.skipped.append(str(item["id"]))
+                        if result.skipped:
+                            result.warnings.append(f"{len(result.skipped)} 条建议引入了未确认的译名，请单独核对。")
                 outdated = [item for item in picked if item.get("basis") and (
                     not makes(item, str(item.get("term_to") or ""))
                     or (item["basis"] == "decision"

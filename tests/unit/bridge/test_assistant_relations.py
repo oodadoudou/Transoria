@@ -1287,3 +1287,36 @@ def test_whole_review_keeps_unverified_pronouns_and_predicate_names_out_of_pendi
     assert len(transport.captured) == 1
     assert [row["segment_id"] for row in env.proposals(sid)] == ["1/0:2"]
     assert {row["segment_id"] for row in _questions(env, sid)} == {"1/0:0", "1/0:1"}
+
+
+@pytest.mark.parametrize("groups", [((0, 1, 2),), ((2, 0, 1),), ((2,), (0,), (1,)), ((0, 1), (2,))])
+def test_spelling_checks_do_not_depend_on_batch_order(tmp_path, groups):
+    segments = [("0:0", "레오넬드가 말했다.", "莱昂内尔德说。"), ("0:1", "레오넬드가 왔다.", "莱昂内尔德来了。"),
+                ("0:2", "그가 웃었다.", "他笑了。")]
+    env = _env(tmp_path, QueuedTransport(responses=[]), segments)
+    sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
+    edits = [{"segment_id": f"1/0:{i}", "old": "莱昂内尔德", "new": "莱奥内尔德", "issue": "name",
+              "reason": "译名", "term": "레오넬드", "term_to": "莱奥内尔德"} for i in range(2)]
+    edits.append({"segment_id": "1/0:2", "old": "他", "new": "莱奥内尔德", "issue": "pronoun", "reason": "指代"})
+    for group in groups:
+        env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": [edits[i] for i in group]}})
+    assert not env.proposals(sid)
+    assert sorted(q["segment_id"] for q in _questions(env, sid)) == ["1/0:0", "1/0:2"]
+
+
+def test_legacy_unconfirmed_pronoun_cannot_enter_accept_all(tmp_path):
+    segments = [("0:0", "레오넬드가 말했다.", "莱昂内尔德说。"), ("0:1", "그가 웃었다.", "他笑了。")]
+    env = _env(tmp_path, QueuedTransport(responses=[]), segments)
+    sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
+    edit = {"segment_id": "1/0:0", "old": "莱昂内尔德", "new": "莱奥内尔德", "issue": "name",
+            "reason": "译名", "term": "레오넬드", "term_to": "莱奥内尔德"}
+    env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": [edit]}})
+    path = next(tmp_path.rglob("proposals.json"))
+    data = json.loads(path.read_text())
+    legacy = {**data["items"][0], "id": "early", "segment_id": "1/0:1", "target_segment_id": "1/0:1",
+              "issue": "pronoun", "term": "", "term_to": "", "original_dst": "他笑了。", "suggested_dst": "莱奥内尔德笑了。"}
+    data["items"].append(legacy)
+    path.write_text(json.dumps(data))
+    result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": ["early"]})
+    assert result["skipped"] == ["early"] and result["warnings"]
+    assert all(p["status"] == "pending" for p in env.proposals(sid))

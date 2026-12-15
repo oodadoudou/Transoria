@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from difflib import SequenceMatcher
 
 from transoria.workflows.assistant.renames import is_rename
@@ -56,28 +56,30 @@ def old_name(entry: Mapping[str, object]) -> str:
     return old if old != new else ""
 
 
-def name_variants(entries: Sequence[Mapping[str, object]]) -> dict[tuple[str, str], dict[str, str]]:
-    """(work, source word) -> {an unconfirmed new name: the translation it replaced}."""
-    variants: dict[tuple[str, str], dict[str, str]] = {}
+def name_variants(entries: Sequence[Mapping[str, object]]) -> dict[str, set[tuple[str, str]]]:
+    """Work -> unconfirmed source/name pairs. No paragraph diff is needed for this index."""
+    variants: dict[str, set[tuple[str, str]]] = {}
     for entry in entries:
-        if not entry.get("basis") and (key := rename_key(entry)):
-            variants.setdefault((key[0], key[1]), {}).setdefault(key[2], key[3])
+        if not entry.get("basis") and is_rename(entry):
+            work = str(entry.get("work") or "").casefold()
+            variants.setdefault(work, set()).add((str(entry["term"]), str(entry["term_to"])))
     return variants
 
 
 def introduced(
-    entry: Mapping[str, object], variants: Mapping[tuple[str, str], Mapping[str, str]],
-) -> tuple[str, str, str] | None:
-    """(source word, name, replaced translation) of an unconfirmed name an edit adds without stating it."""
-    if entry.get("kind") != "text" or entry.get("term_to"):
-        return None
+    entry: Mapping[str, object], variants: Mapping[str, set[tuple[str, str]]],
+) -> Iterator[tuple[str, str]]:
+    """Unconfirmed spellings added outside the rename that declared them."""
+    if entry.get("kind") != "text":
+        return
     before, after = str(entry.get("original_dst") or ""), str(entry.get("suggested_dst") or "")
     work = str(entry.get("work") or "").casefold()
-    for (owner, term), names in variants.items():
-        for name, old in names.items():
-            if owner == work and len(name) > 1 and after.count(name) > before.count(name):
-                return term, name, old
-    return None
+    for term, name in variants.get(work, ()):
+        if len(name) <= 1 or after.count(name) <= before.count(name):
+            continue
+        if entry.get("term") == term and entry.get("term_to") == name and is_rename(entry):
+            continue
+        yield term, name
 
 
 def decision_lines(decisions: Sequence[Mapping[str, object]], work: str) -> list[str]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import uuid
 from collections.abc import Mapping
@@ -22,7 +23,12 @@ from transoria.bridge.handlers.assistant_store import (
 )
 from transoria.llm.client import LlmRequestError
 from transoria.llm.usage import TokenUsage
-from transoria.workflows.assistant.discussion import SharedClient, checked_edit, discuss
+from transoria.workflows.assistant.discussion import (
+    SharedClient,
+    checked_edit,
+    discuss,
+    has_tool_markup,
+)
 from transoria.workflows.assistant.session import quota_hint
 
 
@@ -43,6 +49,23 @@ def _card(store: SessionStore, session: Session, key: str) -> dict:
         if expected == uid and row.get("segment_id") and row.get("kind", "text") == "text":
             return row
     raise BridgeError.invalid_argument("找不到对应的建议或存疑，请刷新。")
+
+
+def _clean_history(thread: dict) -> bool:
+    # Old versions stored text tool calls as answers. Read without mutating the cache or replaying the failed turn.
+    invalid_answer = False
+    messages = []
+    for message in thread["messages"]:
+        if message["role"] == "assistant" and has_tool_markup(message["text"]):
+            if messages and messages[-1]["role"] == "user":
+                messages[-1] = {**messages[-1], "failed": True}
+            if message is thread["messages"][-1]:
+                thread.update(error="上次只收到工具请求，请重新提问。", preview=None)
+                invalid_answer = True
+        else:
+            messages.append(message)
+    thread["messages"] = messages
+    return invalid_answer
 
 
 def _direct(session: Session, store: SessionStore, job_id: str, message: str, token: str) -> None:
@@ -150,6 +173,7 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                 }
             key = expect_string(payload, "key")
             thread = threads.get(key)
+            invalid_answer = thread and _clean_history(thread)
             if action == "get" and thread:
                 return response(thread)
             if action == "cancel":
@@ -160,7 +184,18 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                 return response(thread)
             if key in session.discussions:
                 raise BridgeError.invalid_argument("这条讨论还在进行中。")
-            card = _card(store, session, key)
+            with session.store_lock:
+                card = _card(store, session, key)
+                if action in {"send", "generate"}:
+                    local = card["segment_id"].split("/", 1)[-1]
+                    accepted = [
+                        {"before": row["before"], "after": row["after"]}
+                        for change in store.read_changes(session)
+                        if change.get("kind") == "text" and change.get("source") == card["source"]
+                        for row in change["items"] if row.get("local_id") == local and not row.get("undone")
+                    ]
+                    if accepted:
+                        card["accepted_changes"] = accepted[-3:]
             if thread and thread["segment"] != card["segment_id"]:
                 raise BridgeError.invalid_argument("当前存疑已指向另一段，请重新选择。")
             if not thread:
@@ -221,6 +256,8 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
             if job and job.status == "paused" and job.pause_reason in {"quota_exhausted", "auth_failed"}:
                 raise BridgeError.invalid_argument(job.recovery_hint or "请先检查模型授权或额度。")
             generate = action == "generate"
+            if generate and invalid_answer:
+                raise BridgeError.invalid_argument("请先重新提问。")
             if thread.get("pending") and thread["messages"]:
                 thread["messages"][-1]["failed"] = True
             thread.update(version=token, pending=True, preview=None, error="", result="", at=now())
@@ -250,6 +287,14 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                 if used >= job.budget_tokens:
                     raise ValueError("已达到任务 Token 预算。")
 
+        def trace(record: dict) -> None:
+            try:
+                with (session.directory / "discussion-requests.jsonl").open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"at": now(), "turn": token, "action": action,
+                                             "segment_id": card["segment_id"], **record}) + "\n")
+            except OSError:
+                logging.getLogger(__name__).warning("Could not save discussion diagnostics")
+
         async def run():
             check_budget()
             workspace, anchor = workspace_for(card)
@@ -266,6 +311,7 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                         identity=prompt,
                         generate=generate,
                         charge=charge,
+                        trace=trace,
                         refused=set(job.refused) if job else set(),
                     )
                 )

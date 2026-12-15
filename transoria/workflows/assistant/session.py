@@ -125,6 +125,7 @@ class ReviewPool:
 class RecheckHooks:
     request: Callable[[Sequence[str]], RecheckRequest]
     settle: Callable[[RecheckRequest, Sequence[str], Sequence[str], TokenUsage], None]
+    dispatch: Callable[[RecheckRequest, Sequence[str]], None]
 
 
 @dataclass(frozen=True)
@@ -873,6 +874,11 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         nonlocal single_limits, truncations, truncated_tokens, truncated
         if interrupted():
             return
+        if recheck is not None and parent:
+            context.refresh()
+            group = [pos for pos in group if recheck.current(workspace, workspace.segments[pos].segment_id)]
+            if not group:
+                return
         request = uuid.uuid4().hex[:12]
         options = {"context": wider or width, "issues": issues, "reason": reason, "request": request,
                    "parent": parent, "bare": bare, "hidden": frozenset(context.refused | context.isolated)}
@@ -884,6 +890,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
             spent.append(usage)
             record_usage(usage)
 
+        if recheck is not None and context.recheck is not None:
+            context.recheck.dispatch(recheck, [workspace.segments[pos].segment_id for pos in group])
         try:
             try:
                 result = await reviewer.review(group, brief, charge, **options)
@@ -893,6 +901,16 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 if (exc.code != "review.invalid_reply" or context.review_scope is None
                         or (followup and reason != "context") or interrupted()):
                     raise
+                if recheck is not None and context.recheck is not None:
+                    context.refresh()
+                    current = [pos for pos in group if recheck.current(workspace, workspace.segments[pos].segment_id)]
+                    if not current:
+                        raise
+                    if len(current) != len(group):
+                        context.recheck.settle(recheck, [workspace.segments[pos].segment_id for pos in group],
+                                               (), sum(spent, TokenUsage()))
+                        spent.clear()
+                        group = current
                 stats["format_retries"] += 1
                 context.emit("metric", {"review_format_retries": 1, "review_format_empty": 1})
                 followup = True
@@ -961,6 +979,21 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         else:
             if context.newer_instructions():
                 return
+            if recheck is not None:
+                # A stale proposal must not become pending and suppress its own replacement request.
+                context.refresh()
+                stale = {workspace.segments[pos].segment_id for pos in group
+                         if not recheck.current(workspace, workspace.segments[pos].segment_id)}
+                if stale:
+                    result = replace(
+                        result, cast=(),
+                        reviewed=tuple(sid for sid in result.reviewed if sid not in stale),
+                        suggestions=tuple(r for r in result.suggestions if r.segment_id not in stale),
+                        questions=tuple(r for r in result.questions if r.segment_id not in stale),
+                        rejections=tuple(r for r in result.rejections if r.segment_id not in stale),
+                        gaps={sid: why for sid, why in result.gaps.items() if sid not in stale},
+                        more_context={sid: n for sid, n in result.more_context.items() if sid not in stale},
+                    )
             if result.cast and reviewer.save_cast:
                 reviewer.save_cast(result.cast)
             if result.questions and context.save_uncertainties:
@@ -1063,7 +1096,14 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     defaults = "\n".join(f"{label}：{value}" for label, value in (
         ("默认工作要求", context.instructions), ("默认审阅视角", context.identity),
     ) if value)
-    await asyncio.gather(*(run(group) for group in groups))
+    if context.recheck is not None:
+        # Keep the attempt ledger open until all sibling requests have settled, even on a local error.
+        outcomes = await asyncio.gather(*(run(group) for group in groups), return_exceptions=True)
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+    else:
+        await asyncio.gather(*(run(group) for group in groups))
     # A lone truncated passage gets one final attempt after the other receipts
     # are saved. Never replay a completed sibling or loop on a provider limit.
     if (context.review_scope is not None and truncated is not None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -36,6 +37,14 @@ class RecheckRequest:
     ids: tuple[str, ...] = ()
     names: tuple[str, ...] = ()
     sent: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+
+    def current(self, workspace: Workspace, sid: str) -> bool:
+        segment = workspace.get(sid)
+        return bool(segment and sid in self.sent and all(
+            (decision := _in_force(workspace, segment, term))
+            and fingerprint(workspace, segment, decision) == version
+            for term, version in self.sent[sid].items()
+        ))
 
 
 def decision_key(decision: Mapping[str, object]) -> tuple[str, str, str]:
@@ -106,11 +115,19 @@ def plan_recheck(
     return RecheckPlan(tuple(edits), tuple(semantic), matched)
 
 
+def _whole_mention(term: str, source: str) -> bool:
+    # A substring is a search hit, not proof of identity. Allow a complete Korean case
+    # particle, but never a prefix of a longer word. Other forms need context.
+    suffix = r"(?:[이가은는을를의와과도만]|에게|한테|에서|으로|로)?" if re.search("[가-힣]$", term) else ""
+    return bool(re.search(r"(?<!\w)" + re.escape(term) + suffix + r"(?!\w)", source))
+
+
 def _certain(workspace: Workspace, segment: Segment, term: str, name: str, present: Sequence[str]) -> bool:
     """One aligned mention of one person, and no other known name the old spelling could belong to."""
     old = present[0]
     if (len(present) != 1 or name in segment.dst or not segment.src.strip() or not segment.alignment_reliable
-            or segment.dst.count(old) != 1 or name_count(term, segment.src) != 1):
+            or segment.dst.count(old) != 1 or name_count(term, segment.src) != 1
+            or not _whole_mention(term, segment.src)):
         return False
     info = workspace.books[segment.book]
     glossary = workspace.glossary_for(segment.book)
@@ -290,23 +307,32 @@ class Rechecks:
                                  "checked": len(set(checked) & set(request.sent)), **usage.to_dict()})
             self._save(data)
 
-    def give_up(self, workspace: Workspace, failed: Collection[str]) -> None:
-        """Charge an attempt to paragraphs a finished run could not judge; spared stops never call this."""
+    def give_up(self, workspace: Workspace, sent: Mapping[str, Mapping[str, str]]) -> None:
+        """Charge once per sent version still pending after the run, never an unsent or superseding decision."""
         covered = set(self.covered())
         with self.lock:
             data = self._load()
-            for sid in failed:
+            for sid, versions in sent.items():
                 if sid not in data["pending"]:
                     continue
-                if not self._owed(workspace, sid, data["pending"][sid], covered):
+                owed = self._owed(workspace, sid, data["pending"][sid], covered)
+                previous = data["attempts"].pop(sid, {})
+                # Old caches counted by paragraph, with no way to verify which version failed.
+                counts = previous if isinstance(previous, dict) else {}
+                remaining = []
+                for term, decision in owed.items():
+                    version = fingerprint(workspace, workspace.get(sid), decision)
+                    count = counts.get(version, 0) + int(versions.get(term) == version)
+                    if count >= ATTEMPTS:
+                        continue
+                    remaining.append(term)
+                    if count:
+                        data["attempts"].setdefault(sid, {})[version] = count
+                if remaining:
+                    data["pending"][sid] = remaining
+                else:
                     del data["pending"][sid]
-                    data["attempts"].pop(sid, None)
-                    continue
-                data["attempts"][sid] = data["attempts"].get(sid, 0) + 1
-                if data["attempts"][sid] >= ATTEMPTS:
-                    del data["pending"][sid]
-                    del data["attempts"][sid]
-                    data["dropped"] += 1
+                    data["dropped"] += int(bool(owed))
             self._save(data)
 
     def pending(self) -> tuple[str, ...]:

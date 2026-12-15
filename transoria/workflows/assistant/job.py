@@ -1129,7 +1129,7 @@ async def run_job(
         ids = rechecks.take(context.workspace, job_scope)
         if not ids:
             return
-        checked: list[str] = []
+        dispatched: dict[str, RecheckRequest] = {}
 
         def emit(kind: str, data: Mapping[str, object]) -> None:
             if kind == "doing":
@@ -1138,13 +1138,16 @@ async def run_job(
                 data = {key.replace("review_", "recheck_", 1): value for key, value in data.items()}
             context.emit(kind, {**data, "recheck": True} if kind == "tool" else data)
 
+        def dispatch(request: RecheckRequest, sent: Sequence[str]) -> None:
+            for sid in sent:
+                dispatched[sid] = request
+
         def settle(request: RecheckRequest, sent: Sequence[str], judged: Sequence[str], usage: TokenUsage) -> None:
-            checked.extend(judged)
             # Judge against the decisions as they are now; one changed during the request keeps the paragraph queued.
             context.refresh()
             rechecks.settle(context.workspace, request, sent, judged, usage)
 
-        hooks = RecheckHooks(request=lambda group: rechecks.request(context.workspace, group), settle=settle)
+        hooks = RecheckHooks(request=lambda group: rechecks.request(context.workspace, group), settle=settle, dispatch=dispatch)
         recheck_context = TurnContext(
             client=context.client, model=context.model, workspace=context.workspace, emit=emit, save=context.save,
             should_stop=context.should_stop, reviewer=context.reviewer, refresh=context.refresh,
@@ -1157,6 +1160,7 @@ async def run_job(
             chunk = ids[start:start + MAX_BATCH_REVIEW]
             if recheck_halted():
                 break
+            dispatched.clear()
             rechecked += 1
             steering, cancelled = context.steering(), False
             try:
@@ -1179,7 +1183,13 @@ async def run_job(
                 if not (cancelled or recheck_halted() or context.steering() != steering):
                     try:
                         context.refresh()
-                        rechecks.give_up(context.workspace, [sid for sid in chunk if sid not in checked])
+                        rechecks.give_up(context.workspace, {
+                            sid: request.sent[sid] for sid, request in dispatched.items()
+                            if request.current(context.workspace, sid)
+                        })
+                        if not dispatched:
+                            # No request at all (e.g. a local failure before dispatch). Leave the queue for resume.
+                            job_scope.difference_update(chunk)
                     except Exception:
                         logging.getLogger(__name__).exception("saving recheck results failed")
 

@@ -289,3 +289,110 @@ def test_truncated_reply_is_charged_once_without_replaying(tmp_path):
     state = wait(env, card)
     assert state["error"] and state["usage"]["total_tokens"] == 55
     assert not state["preview"] and len(transport.captured) == 1
+
+
+DSML = """<｜｜DSML｜｜ calls>
+<｜｜DSML｜｜ invoke name="read_context">
+<｜｜DSML｜｜ parameter name="anchor" string="true">1/0:1</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>"""
+
+
+@pytest.mark.parametrize("bars", ["｜", "|"])
+def test_discussion_reads_text_tool_calls_instead_of_saving_or_replaying_markup(tmp_path, bars):
+    import json
+
+    transport = QueuedTransport([_text_reply(DSML.replace("｜", bars)), _text_reply("依据不足。")])
+    env, card = setup_card(tmp_path, transport)
+    state = ask(env, card)
+    assert state["messages"][-1]["text"] == "依据不足。" and state["usage"]["total_tokens"] == 110
+    messages = transport.captured[1]["payload"]["messages"]
+    assert messages[-1]["role"] == "tool" and "DSML" not in str(messages)
+    assert messages[-2]["tool_calls"][0]["function"]["name"] == "read_context"
+    log = next(tmp_path.rglob("discussion-requests.jsonl")).read_text()
+    assert "请核对" not in log and "依据不足" not in log and "他笑了" not in log
+    rows = [json.loads(line) for line in log.splitlines()]
+    assert [r["total_tokens"] for r in rows] == [55, 55] and rows[0]["tools"] == ["read_context"]
+
+
+@pytest.mark.parametrize("bad", [DSML[:-4], DSML.replace("read_context", "propose_edits"),
+                                 DSML.replace("anchor", "path"), "混合内容" + DSML])
+def test_bad_text_calls_have_one_text_only_recovery_and_never_become_edits(tmp_path, bad):
+    transport = QueuedTransport([_text_reply(bad), _text_reply(DSML)])
+    env, card = setup_card(tmp_path, transport)
+    env.call("discuss", {**card, "action": "generate", "message": "请检查", "version": ""})
+    state = wait(env, card)
+    assert state["error"] and state["messages"][-1]["failed"] and not state["preview"]
+    assert len(transport.captured) == 2 and state["usage"]["total_tokens"] == 110
+    final = transport.captured[-1]["payload"]
+    assert not final.get("tools") and "DSML" not in str(final) and "DSML" not in str(state)
+    assert len(env.proposals(card["session_id"])) == 1
+
+
+def test_repeated_reads_do_not_exhaust_the_turn_or_duplicate_context(tmp_path):
+    replies = [_tool_reply(("read_context", {"anchor": "1/0:1"}))] * 2
+    transport = QueuedTransport([*replies, _text_reply("答复")])
+    env, card = setup_card(tmp_path, transport)
+    assert ask(env, card)["messages"][-1]["text"] == "答复"
+    final = transport.captured[-1]["payload"]
+    assert not final.get("tools") and str(final).count("敏智进来了") == 1
+
+
+def test_legacy_markup_is_not_an_answer_or_a_new_instruction(tmp_path):
+    import json
+
+    transport = QueuedTransport([_text_reply("旧答复"), _text_reply("新答复")])
+    env, card = setup_card(tmp_path, transport)
+    previous = ask(env, card, message="历史问题")
+    path = next(tmp_path.rglob("discussions.json"))
+    data = json.loads(path.read_text())
+    data[card["key"]]["messages"][-1]["text"] = DSML
+    path.write_text(json.dumps(data))
+    original = path.read_bytes()
+    state = wait(env, card)
+    assert state["messages"][-1].get("failed") and "DSML" not in str(state) and state["error"]
+    assert state["usage"] == previous["usage"] and path.read_bytes() == original
+    ask(env, card, message="新问题")
+    assert "历史问题" not in str(transport.captured[-1]) and "DSML" not in str(transport.captured[-1])
+
+
+def test_last_turn_text_call_recovers_from_evidence_only(tmp_path):
+    lookups = [_tool_reply(("find_context", {"query": word})) for word in ("敏智", "他", "她", "笑")]
+    transport = QueuedTransport([*lookups, _text_reply(DSML), _text_reply("证据不足。")])
+    env, card = setup_card(tmp_path, transport)
+    state = ask(env, card)
+    assert state["messages"][-1]["text"] == "证据不足。"
+    assert len(transport.captured) == 6 and state["usage"]["total_tokens"] == 550
+    final = transport.captured[-1]["payload"]
+    assert not final.get("tools") and "DSML" not in str(final)
+    assert "민지가" in str(final) and "plain language" in str(final)
+
+
+def test_discussion_sees_live_accepted_change_and_previews_against_that_version(tmp_path):
+    import json
+
+    transport = QueuedTransport([_tool_reply(EDIT)])
+    env, card = setup_card(tmp_path, transport)
+    sid = card["session_id"]
+    env.call("resolve", {"session_id": sid, "action": "accept", "ids": [env.proposals(sid)[0]["id"]]})
+    state = ask(env, card, "generate")
+    assert state["preview"]["after"] == "她微笑了。"
+    payload = transport.captured[-1]["payload"]
+    content = next(m["content"] for m in payload["messages"] if m["role"] == "user")
+    evidence, _ = json.JSONDecoder().raw_decode(content)
+    assert evidence["target"]["dst"] == "她笑了。"
+    assert evidence["previous"]["accepted_changes"] == [{"before": "他笑了。", "after": "她笑了。"}]
+
+
+def test_text_lookup_supplies_new_evidence_once_and_rejects_foreign_anchors(tmp_path):
+    lookups = [DSML.replace("1/0:1", sid) for sid in ("2/0:5", "1/0:5", "1/0:6")]
+    transport = QueuedTransport([*map(_text_reply, lookups), _text_reply("可以判断。")])
+    env = _env(tmp_path, transport, [(f"0:{i}", f"원문{i}.", f"译文第{i}句。") for i in range(18)])
+    sid = env.call("create_workspace", {"tasks": [{"task_id": TASK, "label": "任务"}]})["session_id"]
+    edit = {"segment_id": "1/0:1", "old": "译文", "new": "译稿", "reason": "措辞", "issue": "mistranslation"}
+    env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": [edit]}})
+    card = {"session_id": sid, "key": "proposal:" + env.proposals(sid)[0]["id"]}
+    assert ask(env, card)["messages"][-1]["text"] == "可以判断。"
+    tools = [m["content"] for m in transport.captured[-1]["payload"]["messages"] if m["role"] == "tool"]
+    assert tools[0] == "Unknown paragraph in this book."
+    assert "译文第5句" in tools[1] and "译文第5句" not in tools[2] and "译文第14句" in tools[2]

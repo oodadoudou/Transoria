@@ -128,9 +128,9 @@ def test_failed_attempts_are_bounded(tmp_path):
     workspace = _workspace([("레오넬드가 웃었다.", "莱昂内尔德和莱奥内尔德。")])
     queue = _queue(tmp_path)
     queue.decide(workspace, DECISION, {"1/0:0"})
-    queue.give_up(workspace, ["1/0:0"])
+    queue.give_up(workspace, queue.request(workspace, ["1/0:0"]).sent)
     assert queue.waiting(SCOPE) == 1
-    queue.give_up(workspace, ["1/0:0"])
+    queue.give_up(workspace, queue.request(workspace, ["1/0:0"]).sent)
     data = queue._load()
     assert queue.waiting(SCOPE) == 0 and data["dropped"] == 1 and data["attempts"] == {}
 
@@ -184,7 +184,7 @@ def test_changing_the_chosen_name_keeps_the_role_spellings_seen_before(tmp_path)
 
 
 def _run_job_rechecks(tmp_path, review, *, rows=20, steering=lambda: (), queue=None, decisions=(DECISION,),
-                      works=("甲",), fail=None):
+                      works=("甲",), fail=None, saved=None):
     from transoria.llm.config import ModelConfig, ProviderFormat, ThinkingLevel
     from transoria.workflows.assistant.job import build_job, run_job
     from transoria.workflows.assistant.session import Reviewer, TurnContext
@@ -204,12 +204,20 @@ def _run_job_rechecks(tmp_path, review, *, rows=20, steering=lambda: (), queue=N
     def context(handler):
         async def reviewer(group, brief, on_usage, **options):
             ids = [workspace.segments[i].segment_id for i in group]
-            await handler(ids, brief)
+            suggestions = await handler(ids, brief)
             on_usage(TokenUsage(10, 1))
             if fail is not None and (error := fail(ids)) is not None:
                 raise error
-            return ReviewBatchOutcome(tuple(ids), (), (), TokenUsage())
-        return TurnContext(None, model, workspace, lambda *_: None, lambda _: [], lambda: False,
+            return ReviewBatchOutcome(tuple(ids), suggestions or (), (), TokenUsage())
+
+        def save(items):
+            from transoria.workflows.assistant.session import Saved
+
+            if saved is not None:
+                saved.extend(items)
+            return Saved(pending=tuple(items))
+
+        return TurnContext(None, model, workspace, lambda *_: None, save, lambda: False,
                            Reviewer(reviewer, 1), steering=steering, refresh=refresh)
 
     async def quiet(ids, brief):
@@ -226,7 +234,7 @@ def _run_job_rechecks(tmp_path, review, *, rows=20, steering=lambda: (), queue=N
 
     async def handler(ids, brief):
         seen.append((ids, brief))
-        await review(len(seen), workspace, queue, store)
+        return await review(len(seen), workspace, queue, store)
 
     asyncio.run(run_job(job, context(handler), persist_job=lambda _: None, rechecks=queue))
     return job, queue, seen
@@ -387,3 +395,75 @@ def test_a_vouched_old_spelling_is_checked_in_context_and_never_rewritten_by_the
     workspace = _workspace([("헤이드가 카일을 봤다.", "他看着海德。"), ("카일이 왔다.", "海德来了。")], decisions=(decision,))
     plan = plan_recheck(workspace, decision)
     assert plan.edits == () and plan.semantic == ("1/0:0",)
+
+
+def test_longer_unlisted_words_are_not_certain_name_matches():
+    choice = {"src": "아리", "dst": "亚莉", "work": "甲", "scope": "work", "olds": ["阿里"], "former": ["阿里"]}
+    rows = [("아리사가 도착했다.", "阿里莎到了。"), ("마아리가 말했다.", "玛阿里说。"), ("아리가 왔다.", "阿里来了。")]
+    plan = plan_recheck(_workspace(rows, decisions=(choice,)), choice)
+    assert [e.suggested_dst for e in plan.edits] == ["亚莉来了。"]
+    assert plan.semantic == ("1/0:0", "1/0:1")
+
+
+def test_failed_old_decision_does_not_spend_a_new_decisions_attempts(tmp_path):
+    from transoria.llm.client import LlmRequestError
+
+    async def review(n, workspace, queue, store):
+        if n == 2:
+            changed = {**DECISION, "dst": "莱欧"}
+            store["decisions"] = (changed,)
+            workspace.decisions = (changed,)
+            queue.decide(workspace, changed, SCOPE)
+        if n <= 3:
+            raise LlmRequestError("failed")
+
+    _, queue, seen = _run_job_rechecks(tmp_path, review, rows=1)
+    assert len(seen) == 4 and all("莱欧" in brief for _, brief in seen[2:])
+    assert not queue.pending() and queue._load()["dropped"] == 0
+
+
+def test_two_terms_do_not_share_failures_and_unsent_terms_get_both_attempts(tmp_path):
+    second = {"src": "바로아", "dst": "巴洛亚", "work": "甲", "scope": "work", "olds": ["瓦卢瓦"]}
+    workspace = _workspace([("레오넬드와 레오넬드. 바로아.", "莱昂内尔德和他。瓦卢瓦。")], decisions=(DECISION, second))
+    queue = _queue(tmp_path)
+    queue.decide(workspace, DECISION, SCOPE)
+    sent = queue.request(workspace, ["1/0:0"]).sent
+    queue.give_up(workspace, sent)
+    queue.decide(workspace, second, SCOPE)
+    queue.give_up(workspace, sent)
+    assert queue._load()["pending"] == {"1/0:0": ["바로아"]}
+    queue = _queue(tmp_path)
+    second_sent = queue.request(workspace, ["1/0:0"]).sent
+    queue.give_up(workspace, second_sent)
+    assert queue.pending() == ("1/0:0",)
+    queue.give_up(workspace, second_sent)
+    assert not queue.pending() and queue._load()["dropped"] == 1
+
+
+def test_a_late_answer_cannot_propose_an_outdated_decision(tmp_path):
+    from transoria.workflows.translation.review import ReviewSuggestion
+
+    saved = []
+
+    async def review(n, workspace, queue, store):
+        if n == 1:
+            store["decisions"] = ({**DECISION, "dst": "莱欧"},)
+            return (ReviewSuggestion(segment_id="1/0:0", original_dst="莱昂内尔德和他。", suggested_dst="莱奥内尔德和他。",
+                                     issue="name", reason="旧决定", term="레오넬드", term_to="莱奥内尔德"),)
+        return ()
+
+    _, queue, seen = _run_job_rechecks(tmp_path, review, rows=1, saved=saved)
+    assert not saved and len(seen) == 2 and "莱欧" in seen[1][1]
+    assert [r["checked"] for r in queue._load()["runs"]] == [0, 1]
+
+
+def test_stale_format_retry_yields_to_the_new_decision(tmp_path):
+    from transoria.llm.client import LlmRequestError
+
+    async def review(n, workspace, queue, store):
+        if n == 1:
+            store["decisions"] = ({**DECISION, "dst": "莱欧"},)
+            raise LlmRequestError("empty", code="review.invalid_reply")
+
+    _, queue, seen = _run_job_rechecks(tmp_path, review, rows=1)
+    assert len(seen) == 2 and "莱欧" in seen[1][1] and not queue.pending()

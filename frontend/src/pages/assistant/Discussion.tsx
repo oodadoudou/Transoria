@@ -157,7 +157,13 @@ function Thread({ sessionId, job, threadKey, drafts, initial, onPublished, onDir
       atBottom.current = node.scrollHeight - node.clientHeight - node.scrollTop < 5;
     }}>
       {source?.kind === "text"
-        ? <InlineDiff before={source.original_dst} after={source.suggested_dst} hunks={source.hunks} />
+        ? <>
+          {source.conflict_dst !== undefined && <>
+            <div><strong>{m.currentTranslation}</strong> {source.conflict_dst ?? m.changedPassage}</div>
+            <strong>{m.originalSuggestion}</strong>
+          </>}
+          <InlineDiff before={source.original_dst} after={source.suggested_dst} hunks={source.hunks} />
+        </>
         : <strong>{thread?.label}</strong>}
       {(source?.kind === "text" ? source.src : question?.src) && (
         <span>{source?.kind === "text" ? source.src : question?.src}</span>
