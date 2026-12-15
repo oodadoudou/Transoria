@@ -1639,16 +1639,16 @@
 }
 
 .inlineActionPrimary {
-  background: var(--action);
-  color: var(--action-fg);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
 }
 
 .inlineActionPrimary:hover:not(:disabled) {
-  background: var(--action-hover);
+  background: color-mix(in srgb, var(--success) 24%, transparent);
 }
 
 .inlineProposalReason {
-  color: var(--ink-soft);
+  color: var(--muted);
   font-size: 12px;
 }
 

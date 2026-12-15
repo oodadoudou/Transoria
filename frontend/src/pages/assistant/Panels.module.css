@@ -107,7 +107,7 @@
   background: var(--surface-quiet);
 }
 
-.cardDone .inlineDiff {
+.cardDone .diffNew {
   color: var(--muted);
 }
 
@@ -131,6 +131,59 @@
   align-items: center;
   gap: 6px;
   min-height: 24px;
+}
+
+.proposalRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.proposalMain {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.proposalTags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.proposalTags:empty {
+  display: none;
+}
+
+.proposalBasis {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 5px;
+  border-top: 1px solid var(--hairline);
+}
+
+.proposalRow > .doneMark {
+  flex: none;
+  margin-top: 5px;
+}
+
+.card:has(> .proposalRow) {
+  container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+  .proposalRow {
+    flex-wrap: wrap;
+  }
+
+  .proposalMain {
+    flex-basis: 100%;
+    order: 1;
+  }
 }
 
 .doneMark {
@@ -163,12 +216,12 @@
 }
 
 .actionPrimary {
-  background: var(--action);
-  color: var(--action-fg);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
 }
 
 .actionPrimary:hover:not(:disabled) {
-  background: var(--action-hover);
+  background: color-mix(in srgb, var(--success) 24%, transparent);
 }
 
 .action:disabled,
@@ -199,25 +252,28 @@
 }
 
 .inlineDiff {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 2px 9px;
-  margin: 0;
-  color: var(--ink);
-  font-size: 13px;
-  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
-.inlineDiff > dt {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.625;
-}
-
-.inlineDiff > dd {
+.inlineDiff > p {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.diffOld {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.diffNew {
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.55;
 }
 
 .inlineDiff del {
@@ -248,7 +304,7 @@
 
 .reason {
   margin: 0;
-  color: var(--ink-soft);
+  color: var(--muted);
   font-size: 12px;
   line-height: 1.5;
 }

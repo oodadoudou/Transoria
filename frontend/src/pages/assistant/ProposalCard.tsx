@@ -35,16 +35,14 @@ export function InlineDiff({ before, after, hunks }: { before: string; after: st
   const m = useMessages().assistant;
   const parts = comparisonParts(before, after, hunks);
   return (
-    <dl className={styles.inlineDiff}>
-      <dt>{m.diffBefore}</dt>
-      <dd title={before}>
+    <div className={styles.inlineDiff}>
+      {before && <p className={styles.diffOld} aria-label={m.diffBefore} title={before}>
         {parts.map(({ before, after }, i) => before !== after && before ? <del key={i}>{before}</del> : before)}
-      </dd>
-      <dt>{m.diffAfter}</dt>
-      <dd title={after}>
+      </p>}
+      {after && <p className={styles.diffNew} aria-label={m.diffAfter} title={after}>
         {parts.map(({ before, after }, i) => before !== after && after ? <ins key={i}>{after}</ins> : after)}
-      </dd>
-    </dl>
+      </p>}
+    </div>
   );
 }
 
@@ -167,21 +165,37 @@ export function ProposalCard({
 
   return (
     <article className={cardClass(selected, accepted)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
-      <div className={styles.cardHead}>
+      <div className={styles.proposalRow}>
         {selector}
-        {item.kind !== "text" && <span className={styles.cardTitle}>{headline(item, m)}</span>}
-        {item.kind === "text" && !item.src?.trim() && <span className={styles.targetMeta}>{m.contextOnly}</span>}
-        {item.kind === "text" && item.basis && (
-          <span className={styles.confirmedTag} title={m.confirmedBy[item.basis]}>
-            <CheckIcon size={11} />
-            {m.confirmed}
-          </span>
-        )}
-        {item.source_label ? (
-          <span className={styles.targetMeta} title={item.source_label}>
-            {item.source_label}
-          </span>
-        ) : null}
+        <div className={styles.proposalMain}>
+          <div className={styles.proposalTags}>
+            {item.kind !== "text" && <span className={styles.cardTitle}>{headline(item, m)}</span>}
+            {item.kind === "text" && !item.src?.trim() && <span className={styles.targetMeta}>{m.contextOnly}</span>}
+            {item.kind === "text" && item.basis && (
+              <span className={styles.confirmedTag} title={m.confirmedBy[item.basis]}>
+                <CheckIcon size={11} />
+                {m.confirmed}
+              </span>
+            )}
+          </div>
+          {conflict && item.kind === "text" && <div className={styles.doubtBasis}>
+            {item.core_conflict && <p><strong>{m.core.relations}</strong> {item.term && item.term !== item.core_conflict && item.term + " → "}{item.core_conflict}</p>}
+            <p><strong>{m.currentTranslation}</strong>{current ?? m.changedPassage}</p>
+            <p><strong>{m.originalSuggestion}</strong></p>
+            <InlineDiff before={item.original_dst} after={item.suggested_dst} hunks={item.hunks} />
+          </div>}
+          {(!conflict || draft !== null) && <Body item={item} draft={draft} onDraft={setDraft} />}
+          {item.reason || (item.kind === "text" && item.src) ? (
+            <div className={styles.proposalBasis}>
+              {item.reason ? <p className={styles.reason}>{item.reason}</p> : null}
+              {item.kind === "text" && item.src ? (
+                <p className={styles.source} title={item.src}>
+                  {item.reference_kind === "candidate" && <strong>{m.core.candidate} · </strong>}{item.src}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
         {accepted ? <CheckIcon size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
         <span className={styles.cardActions}>
           {item.kind === "text" && <AskButton threadKey={"proposal:" + item.id} />}
@@ -229,19 +243,6 @@ export function ProposalCard({
           )}
         </span>
       </div>
-      {conflict && item.kind === "text" && <div className={styles.doubtBasis}>
-        {item.core_conflict && <p><strong>{m.core.relations}</strong> {item.term && item.term !== item.core_conflict && item.term + " → "}{item.core_conflict}</p>}
-        <p><strong>{m.currentTranslation}</strong>{current ?? m.changedPassage}</p>
-        <p><strong>{m.originalSuggestion}</strong></p>
-        <InlineDiff before={item.original_dst} after={item.suggested_dst} hunks={item.hunks} />
-      </div>}
-      {(!conflict || draft !== null) && <Body item={item} draft={draft} onDraft={setDraft} />}
-      {item.kind === "text" && item.src ? (
-        <p className={styles.source} title={item.src}>
-          {item.reference_kind === "candidate" && <strong>{m.core.candidate} · </strong>}{item.src}
-        </p>
-      ) : null}
-      {item.reason ? <p className={styles.reason}>{item.reason}</p> : null}
     </article>
   );
 }
