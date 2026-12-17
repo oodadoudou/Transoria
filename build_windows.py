@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import platform
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -64,8 +66,7 @@ REQUIRED_RUNTIME_IMPORTS = (
 WEBVIEW2_BOOTSTRAPPER_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 WEBVIEW2_BOOTSTRAPPER_NAME = "MicrosoftEdgeWebview2Setup.exe"
 
-SMOKE_TEST_BRIDGE_PORT = 64577
-SMOKE_TEST_TIMEOUT_SECONDS = 8
+SMOKE_TEST_TIMEOUT_SECONDS = 30
 
 
 def main() -> None:
@@ -127,6 +128,10 @@ def main() -> None:
         "--clean",
         "--onedir",
         "--windowed",
+        "--exclude-module",
+        "numpy",
+        "--runtime-hook",
+        str(ROOT / "hooks" / "pyi_rth_windows.py"),
         "--name",
         "Transoria",
         "--distpath",
@@ -650,18 +655,23 @@ def _smoke_test_built_exe() -> None:
         return
     exe = APP_DIR / "Transoria.exe"
     if not exe.is_file():
-        print("[build] smoke test skipped: exe not found")
-        return
+        raise SystemExit(f"built executable not found: {exe}")
 
-    _smoke_test_gui_imports(exe)
-    _smoke_test_bridge_only(exe)
+    # Keep smoke-test user data and the simulated overlay out of the release ZIP.
+    with tempfile.TemporaryDirectory(prefix="transoria-smoke-") as tmp:
+        app = shutil.copytree(APP_DIR, Path(tmp) / APP_DIR.name)
+        _smoke_test_gui_imports(app / exe.name)
+        _smoke_test_bridge_only(app / exe.name)
+        (app / "_internal" / "numpy").mkdir()
+        print("[build] checking upgrade with leftover NumPy directory")
+        _smoke_test_bridge_only(app / exe.name)
 
 
 def _smoke_test_gui_imports(exe: Path) -> None:
     print(f"[build] smoke test 1/2: {exe.name} --check-gui-imports")
     result = subprocess.run(
         [str(exe), "--check-gui-imports"],
-        cwd=APP_DIR,
+        cwd=exe.parent,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -685,13 +695,17 @@ def _smoke_test_gui_imports(exe: Path) -> None:
 
 
 def _smoke_test_bridge_only(exe: Path) -> None:
-    print(
-        f"[build] smoke test 2/2: {exe.name} --bridge-only on port "
-        f"{SMOKE_TEST_BRIDGE_PORT}"
-    )
+    from openpyxl import Workbook
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    base = f"http://127.0.0.1:{port}/api"
+    http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    print(f"[build] checking {exe.name} --bridge-only on port {port}")
     proc = subprocess.Popen(
-        [str(exe), "--bridge-only", "--bridge-port", str(SMOKE_TEST_BRIDGE_PORT)],
-        cwd=APP_DIR,
+        [str(exe), "--bridge-only", "--bridge-port", str(port)],
+        cwd=exe.parent,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -699,22 +713,31 @@ def _smoke_test_bridge_only(exe: Path) -> None:
         errors="replace",
     )
     try:
-        # serve_forever blocks; "still alive after timeout" == success.
-        try:
-            stdout, _ = proc.communicate(timeout=SMOKE_TEST_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            print(
-                f"[build] bridge-only OK (process alive after "
-                f"{SMOKE_TEST_TIMEOUT_SECONDS}s)"
-            )
-            return
-        raise SystemExit(
-            f"[build] bridge-only smoke test FAILED: exe exited with code {proc.returncode}.\n"
-            "--- captured output ---\n"
-            f"{stdout}"
-            "--- end output ---\n"
-            "Check: missing module in SUBMODULE_PACKAGES or --hidden-import."
-        )
+        deadline = time.monotonic() + SMOKE_TEST_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                stdout, _ = proc.communicate()
+                raise SystemExit(f"bridge exited with code {proc.returncode}: {stdout}")
+            try:
+                with http.open(f"{base}/health", timeout=0.5) as response:
+                    if json.load(response).get("ok") is True:
+                        break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            raise SystemExit("Windows bridge did not respond to /api/health")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "terms.xlsx"
+            book = Workbook()
+            book.active.append(["src", "dst", "count"])
+            book.active.append(["wind", "风", 17])
+            book.save(path)
+            body = json.dumps({"path": str(path)}).encode()
+            with http.open(f"{base}/glossary.import_rules", data=body, timeout=10) as response:
+                entries = json.load(response)["entries"]
+            if len(entries) != 1 or entries[0]["dst"] != "风" or entries[0]["frequency"] != 17:
+                raise SystemExit("Windows bridge XLSX import failed")
+        print("[build] bridge health and XLSX import OK")
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -722,7 +745,7 @@ def _smoke_test_bridge_only(exe: Path) -> None:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        time.sleep(0.5)  # let the bound port release before next step
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

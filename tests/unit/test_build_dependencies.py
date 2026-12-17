@@ -125,6 +125,40 @@ def test_build_command_collects_editor_and_platform_modules(builder, monkeypatch
     assert {"brotli", "zopfli.zlib"} | backend <= hidden
     assert command[:3] == [sys.executable, "-m", "PyInstaller"]
     assert command[-1] == str(builder.ROOT / "app.py")
+    if builder is build_windows:
+        assert command[command.index("--exclude-module") + 1] == "numpy"
+        assert Path(command[command.index("--runtime-hook") + 1]) == ROOT / "hooks/pyi_rth_windows.py"
+
+
+def test_windows_upgrade_ignores_leftover_numpy_and_reads_spreadsheets(tmp_path):
+    legacy = tmp_path / "_internal/numpy"
+    legacy.mkdir(parents=True)
+    script = """
+import io, runpy, sys
+sys.path.insert(0, sys.argv[1])
+runpy.run_path(sys.argv[2])
+from openpyxl import Workbook, load_workbook
+buf = io.BytesIO()
+book = Workbook()
+book.active.append(["word", 42])
+book.save(buf)
+buf.seek(0)
+assert list(load_workbook(buf).active.values) == [("word", 42)]
+"""
+    subprocess.run(
+        [sys.executable, "-I", "-c", script, str(legacy.parent), str(ROOT / "hooks/pyi_rth_windows.py")],
+        cwd=tmp_path, check=True,
+    )
+    assert legacy.is_dir()
+
+
+def test_windows_smoke_rejects_live_process_without_bridge(monkeypatch, tmp_path):
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+    monkeypatch.setattr(build_windows.subprocess, "Popen", lambda *args, **kwargs: proc)
+    monkeypatch.setattr(build_windows, "SMOKE_TEST_TIMEOUT_SECONDS", 0.1)
+    with pytest.raises(SystemExit, match="bridge"):
+        build_windows._smoke_test_bridge_only(tmp_path / "Transoria.exe")
+    assert proc.poll() is not None
 
 
 def test_windows_zip_replaces_previous_release_with_current_build(monkeypatch, tmp_path):
