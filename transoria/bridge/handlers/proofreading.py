@@ -903,6 +903,12 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
                     "low_confidence": seg_id in low_conf_ids,
                     "subtask_ids": owners,
                 }
+                slots = segment.get("inline_slot_count", 0)
+                if isinstance(slots, int) and slots > 1:
+                    item["inline_slot_count"] = slots
+                    candidates = response_low_confidence.get(seg_id, {}).get("inline_candidates")
+                    if candidates and dst == src:
+                        item["inline_candidate"] = candidates[0]
                 tags_for_seg = seg_tags.get(seg_id)
                 if tags_for_seg:
                     item["tags"] = tags_for_seg

@@ -859,6 +859,8 @@ export interface Messages {
       retranslateCandidateReason: string;
       retranslateCandidateEdit: string;
       retranslateCandidateKeep: string;
+      inlineCandidateReason: string;
+      inlineDraftMismatch: string;
       retranslateRejectedRunning: string;
       selectRowLabel: string;
       subtaskHint: string;

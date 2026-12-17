@@ -2752,3 +2752,55 @@ def test_cancel_retranslate_with_nothing_running_is_a_no_op(tmp_path: Path):
     assert router.call("proofreading.cancel_retranslate", {"task_id": "translation-pf-rt-1"}) == {
         "cancelled": []
     }
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("anchored", [False, True])
+def test_inline_retranslate_preserves_slots_or_offers_only_a_candidate(tmp_path, batch, anchored):
+    src = "그는\n‘첫 편지’\n를 썼다."
+    text = "他认真\n写了\n‘第一封信’\n给她。" if anchored else "他写了第一封信给她。"
+    transport = _StubTransport(translations_by_key={"0": text, "1": "你好。"})
+    service = _make_service(tmp_path, transport=transport)
+    service.settings_store.save_partial("translation", {"low_confidence_max_retries": 1})
+    router = BridgeRouter()
+    register(router, service=service)
+    task = "translation-pf-rt-1"
+    old = "从前\n‘原有的信’\n没有改。"
+    _seed_task_with_snapshot(service, segments=(("0:0", src, old), ("0:1", "안녕.", "早。")))
+    [sub] = service.cache.load(task).subtasks
+    sub.request_payload["segments"][0]["inline_slot_count"] = 3
+    service.cache.save_subtask(sub)
+    args = {"task_id": task, "segment_id": "0:0"}
+    if batch:
+        args["segment_ids"] = ["0:0", "0:1"]
+    response = router.call("proofreading.retranslate_segment", args)
+    final = _wait_for_status(service, response["request_id"], {"completed", "unresolved", "failed"})
+    result = next(row for row in final["results"] if row["segment_id"] == "0:0")
+    assert result["status"] == ("completed" if anchored else "unresolved"), final
+    if not anchored:
+        assert (result["result_dst"] if batch else final["last_translation"]) == text
+        assert "inline" in result["error"]
+    snap = service.cache.load(task)
+    assert _read_segment_dst(snap, "0:0") == ("他认真写了\n‘第一封信’\n给她。" if anchored else old)
+    assert _read_segment_dst(snap, "0:1") == ("你好。" if batch else "早。")
+
+
+def test_initial_inline_candidate_loads_from_cache_and_clears_after_manual_save(router_and_service):
+    router, service, _ = router_and_service
+    task = "translation-pf-rt-1"
+    src = "가을\n바람이\n분다."
+    _seed_task_with_snapshot(service, segments=(("0:0", src, src),))
+    [sub] = service.cache.load(task).subtasks
+    sub.request_payload["segments"][0]["inline_slot_count"] = 3
+    data = json.loads(sub.response_content)
+    data["low_confidence"].append({"segment_id": "0:0", "reasons": ["inline_format_boundary_mismatch"],
+                                   "inline_candidates": ["秋风吹来。"]})
+    service.cache.save_subtask(replace(sub, response_content=json.dumps(data)))
+
+    def read_row():
+        return router.call("proofreading.load_snapshot", {"task_id": task})["items"][0]
+
+    assert read_row()["inline_candidate"] == "秋风吹来。"
+    assert read_row()["dst"] == src and read_row()["inline_slot_count"] == 3
+    router.call("proofreading.update_segment", {"task_id": task, "segment_id": "0:0", "dst": "秋\n风\n吹来。"})
+    assert not read_row().get("inline_candidate") and read_row()["dst"] == "秋\n风\n吹来。"

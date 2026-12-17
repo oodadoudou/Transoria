@@ -109,6 +109,9 @@ def low_confidence_by_segment(payload: Mapping[str, object]) -> LowConfidenceMap
             continue
         segment_id = str(raw_segment_id)
         record = entries_by_segment.setdefault(segment_id, {"reasons": [], "tags": []})
+        candidates = entry.get("inline_candidates")
+        if isinstance(candidates, list) and candidates and isinstance(candidates[0], str) and candidates[0].strip():
+            record["inline_candidates"] = [candidates[0]]
         reasons = entry.get("reasons", [])
         if isinstance(reasons, list):
             for reason in reasons:

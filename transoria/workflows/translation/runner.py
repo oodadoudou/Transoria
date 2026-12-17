@@ -58,6 +58,7 @@ from transoria.workflows.translation.confidence import (
     adds_line_breaks,
     evaluate_segment_confidence,
 )
+from transoria.workflows.translation.inline import boundary_mismatch, repair_boundaries
 from transoria.workflows.translation.preprocessor import (
     ProtectionMap,
     postprocess_segment,
@@ -422,6 +423,8 @@ def _should_replace_recovery_candidate(
     retry_text: str,
     retry_record: Mapping[str, object],
 ) -> bool:
+    if current_text == retry_text == source_text and retry_record.get("inline_candidates"):
+        return not current_record.get("inline_candidates")
     current_reasons = tuple(
         str(reason) for reason in current_record.get("reasons", [])
     )
@@ -694,6 +697,23 @@ class _SegmentPayload:
 
 
 _PendingLowConfidence = tuple[_SegmentPayload, str, tuple[str, ...]]
+
+
+def _inline_retry(rows: Sequence[_PendingLowConfidence], *, solo: bool = False) -> str:
+    hints = []
+    for meta, text, _ in rows:
+        count = meta.inline_slot_count
+        if boundary_mismatch(meta.original_text, text, count):
+            actual = text.count("\n") + 1
+            hints.append(
+                f"index {0 if solo else meta.chunk_index}: received {actual} {'part' if actual == 1 else 'parts'}, "
+                f"return exactly {count} parts using {count - 1} escaped \\n separators."
+            )
+    if not hints:
+        return ""
+    return ("EPUB inline formatting mismatch. Keep each styled phrase in its original part. "
+            "Preserve empty parts only where the source has them. Keep one JSON value per index.\n"
+            + "\n".join(hints) + "\n\n")
 
 
 class TranslationQualityFailureError(RuntimeError):
@@ -1143,8 +1163,8 @@ class TranslationSubtaskRunner:
                         mass_source_residue_count += 1
                         mass_source_residue_meta.append(meta)
                     if (
-                        (verdict.is_low_confidence or fallback_reason)
-                        and self.low_confidence_max_retries > 0
+                        (verdict.is_low_confidence or fallback_reason) and self.low_confidence_max_retries > 0
+                        or "inline_format_boundary_mismatch" in verdict.reasons
                     ):
                         pending.append((meta, final_text, all_reasons))
                         continue
@@ -1336,7 +1356,7 @@ class TranslationSubtaskRunner:
                         chunk,
                         micro_meta,
                     )
-                    micro_user_prompt = self._compose_user_prompt(
+                    micro_user_prompt = _inline_retry(micro_batch) + self._compose_user_prompt(
                         self._apply_roster(assemble_user_prompt(micro_chunk)),
                         format_retry=False,
                         low_confidence_retry=True,
@@ -1501,7 +1521,9 @@ class TranslationSubtaskRunner:
                         context_lines=chunk.context_lines,
                         glossary_entries=solo_glossary_entries,
                     )
-                    solo_user_prompt = self._compose_user_prompt(
+                    solo_user_prompt = _inline_retry(
+                        [(meta, current_text, current_reasons)], solo=True
+                    ) + self._compose_user_prompt(
                         self._apply_roster(assemble_user_prompt(solo_chunk)),
                         format_retry=False,
                         low_confidence_retry=True,
@@ -1676,7 +1698,8 @@ class TranslationSubtaskRunner:
                         target_language=self.target_language,
                     )
                 )
-                if echoes_source or adds_line_breaks(meta.original_text, last_text) or (
+                mismatch = boundary_mismatch(meta.original_text, last_text, meta.inline_slot_count)
+                if mismatch or echoes_source or adds_line_breaks(meta.original_text, last_text) or (
                     not _has_target_language_candidate(
                         last_text,
                         self.target_language,
@@ -1696,6 +1719,8 @@ class TranslationSubtaskRunner:
                     "segment_id": meta.segment_id,
                     "reasons": list(last_reasons) + [extra_reason],
                 }
+                if mismatch and _has_target_language_candidate(last_text, self.target_language):
+                    entry["inline_candidates"] = [last_text]
                 if tags:
                     entry["tags"] = tags
                 low_confidence.append(entry)
@@ -2090,7 +2115,8 @@ class TranslationSubtaskRunner:
             trailing_whitespace=meta.trailing_whitespace,
             post_replacements=self.post_replacements,
         )
-        return normalize_target_script(processed, self.target_language)
+        normalized = normalize_target_script(processed, self.target_language)
+        return repair_boundaries(meta.original_text, normalized, meta.inline_slot_count)
 
     def _evaluate_confidence(
         self, source_text: str, translated_text: str, *, inline_slot_count: int = 0
@@ -2105,11 +2131,7 @@ class TranslationSubtaskRunner:
             target_language=self.target_language,
             allow_source_phonetic_jamo=self.allow_source_phonetic_jamo,
         ) if self.enable_confidence_check else ConfidenceVerdict(is_low_confidence=False)
-        if (
-            inline_slot_count > 1
-            and source_text != translated_text
-            and translated_text.count("\n") + 1 != inline_slot_count
-        ):
+        if boundary_mismatch(source_text, translated_text, inline_slot_count):
             return ConfidenceVerdict(
                 is_low_confidence=True,
                 reasons=verdict.reasons + ("inline_format_boundary_mismatch",),
@@ -2400,7 +2422,10 @@ def _should_replace_low_confidence_candidate(
     target_language: Language,
 ) -> bool:
     if adds_line_breaks(meta.original_text, retry_text):
-        return False
+        # A misaligned retry cannot replace usable text, but can rescue an
+        # otherwise empty review candidate after the first reply echoed the source.
+        return (meta.inline_slot_count > 1 and current_text.strip() == meta.original_text.strip()
+                and _has_target_language_candidate(retry_text, target_language))
     return _low_confidence_candidate_rank(
         meta,
         retry_text,

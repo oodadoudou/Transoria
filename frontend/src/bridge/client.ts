@@ -463,6 +463,8 @@ export const translationBridge = {
 
 export interface ProofreadingItem {
   segment_id: string;
+  inline_slot_count?: number;
+  inline_candidate?: string;
   src: string;
   dst: string;
   low_confidence: boolean;

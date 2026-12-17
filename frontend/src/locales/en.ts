@@ -1356,6 +1356,8 @@ export const en: Messages = {
       retranslateCandidateReason: "Reason:",
       retranslateCandidateEdit: "Load in editor",
       retranslateCandidateKeep: "Dismiss candidate",
+      inlineCandidateReason: "EPUB formatting requires {n} lines matching the source.",
+      inlineDraftMismatch: "Match the {n} source lines and blank positions",
       retranslateRejectedRunning:
         "Task is running; stop it before retranslating.",
       selectRowLabel: "Select {id}",

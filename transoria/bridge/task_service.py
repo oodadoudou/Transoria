@@ -410,6 +410,13 @@ class _RetranslateRunnerResult:
     low_confidence: dict[str, dict[str, list[str]]]
     quality_review_segments: frozenset[str] = frozenset()
 
+    def inline_candidate(self, segment_id: str) -> str | None:
+        record = self.low_confidence.get(segment_id, {})
+        if "inline_format_boundary_mismatch" not in record.get("reasons", ()):
+            return None
+        candidates = record.get("inline_candidates", [])
+        return candidates[0] if candidates else ""
+
 
 @dataclass(frozen=True)
 class _RetranslateTaskIndex:
@@ -3069,8 +3076,13 @@ class TaskService:
             job.updated_at_wall = _utc_now_iso()
             self._save_retranslate_job(job)
             return
-        if new_dst == job.original_dst:
-            job.error = "retranslation is identical to the existing translation."
+        inline = runner_result.inline_candidate(job.segment_id)
+        if inline is not None or new_dst == job.original_dst:
+            if inline is not None:
+                job.last_translation = inline
+                job.error = "inline_format_boundary_mismatch"
+            else:
+                job.error = "retranslation is identical to the existing translation."
             job.last_error = job.error
             job.status = "unresolved"
             job.updated_at_wall = _utc_now_iso()
@@ -3879,6 +3891,13 @@ class TaskService:
                 if _read_segment_dst(snapshot, segment_id) != original_dst:
                     results.append({"segment_id": segment_id, "status": "stale"})
                     continue
+                inline = runner_result.inline_candidate(segment_id)
+                if inline is not None:
+                    results.append({
+                        "segment_id": segment_id, "status": "unresolved", "result_dst": inline,
+                        "error": "inline_format_boundary_mismatch",
+                    })
+                    continue
                 if new_dst == original_dst:
                     results.append(
                         {
@@ -4189,6 +4208,7 @@ class TaskService:
                             source_language=source_language,
                             target_language=target_language,
                         )
+                        and "inline_format_boundary_mismatch" not in low_confidence.get(segment_id, {}).get("reasons", ())
                     )
                 ),
             )
@@ -4217,6 +4237,7 @@ class TaskService:
                     segment_metadata.append(
                         {
                             "original_text": original_text,
+                            "inline_slot_count": seg_data.get("inline_slot_count", 0),
                             "protection_spans": list(
                                 seg_data.get("protection_spans", [])
                             ),

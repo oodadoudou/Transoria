@@ -1320,6 +1320,8 @@ export const zh: Messages = {
       retranslateCandidateReason: "未采纳原因：",
       retranslateCandidateEdit: "载入编辑区",
       retranslateCandidateKeep: "关闭候选",
+      inlineCandidateReason: "译文与 EPUB 的行内样式不匹配，需按原文分成 {n} 行。",
+      inlineDraftMismatch: "请对齐原文的 {n} 行及空行位置",
       retranslateRejectedRunning: "任务正在运行中，请先停止再重翻。",
       selectRowLabel: "选择 {id}",
       subtaskHint: "来源分块：{ids}",

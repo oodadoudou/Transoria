@@ -139,6 +139,7 @@ const MODEL_ANOMALY_TAGS = new Set([
   "verbatim_echo",
 ]);
 
+const INLINE_MISMATCH = "inline_format_boundary_mismatch";
 const STRUCTURAL_REVIEW_TAGS = new Set([
   "length_ratio_anomaly",
   "punctuation_anomaly",
@@ -434,6 +435,7 @@ export function ProofreadingPage() {
     null,
   );
   const [draftDst, setDraftDst] = useState<string>("");
+  const [dismissedInline, setDismissedInline] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [replacementEnabled, setReplacementEnabled] = useState(false);
   const [replacementNeedle, setReplacementNeedle] = useState("");
@@ -760,6 +762,7 @@ export function ProofreadingPage() {
 
   // Load snapshot when active task changes.
   useEffect(() => {
+    setDismissedInline(new Set());
     if (!activeTaskId) {
       setSnapshot(null);
       return;
@@ -910,7 +913,10 @@ export function ProofreadingPage() {
     return proofreadingIndex.itemsBySegmentId.get(selectedSegmentId) ?? null;
   }, [proofreadingIndex, selectedSegmentId]);
   const selectedRejectedCandidate = selectedItem
-    ? rejectedCandidates[selectedItem.segment_id]
+    ? rejectedCandidates[selectedItem.segment_id] ??
+      (selectedItem.inline_candidate && !dismissedInline.has(selectedItem.segment_id)
+        ? { text: selectedItem.inline_candidate, reason: INLINE_MISMATCH }
+        : undefined)
     : undefined;
 
   useEffect(() => {
@@ -974,6 +980,12 @@ export function ProofreadingPage() {
   }, [proofreadingIndex, search, filters, aiPendingIds]);
 
   const dirty = selectedItem !== null && draftDst !== (selectedItem?.dst ?? "");
+  const slots = selectedItem?.inline_slot_count ?? 0;
+  const draftLines = draftDst.split("\n");
+  const inlineMismatch = dirty && slots > 1 && (
+    draftLines.length !== slots ||
+    selectedItem.src.split("\n").some((part, i) => !!part.trim() !== !!draftLines[i]?.trim())
+  );
 
   const ROW_HEIGHT = 48;
   const virtual = useVirtualWindow({
@@ -1018,7 +1030,7 @@ export function ProofreadingPage() {
   );
 
   const handleSave = async () => {
-    if (!activeTaskId || !selectedItem || !dirty) return;
+    if (!activeTaskId || !selectedItem || !dirty || inlineMismatch) return;
     setFeedback(null);
     try {
       const updated = await proofreadingBridge.updateSegment(
@@ -1037,6 +1049,7 @@ export function ProofreadingPage() {
               ? {
                   ...item,
                   dst: updated.dst,
+                  inline_candidate: undefined,
                   low_confidence: updated.low_confidence,
                   tags: updated.tags,
                   reasons: updated.reasons,
@@ -1121,6 +1134,7 @@ export function ProofreadingPage() {
             ? {
                 ...item,
                 dst: updated.dst,
+                inline_candidate: undefined,
                 low_confidence: updated.low_confidence,
                 tags: updated.tags,
                 reasons: updated.reasons,
@@ -1367,7 +1381,7 @@ export function ProofreadingPage() {
         ? {
             ...prev,
             items: prev.items.map((it) =>
-              it.segment_id === segmentId ? { ...it, dst: resultDst } : it,
+              it.segment_id === segmentId ? { ...it, dst: resultDst, inline_candidate: undefined } : it,
             ),
           }
         : prev,
@@ -3050,7 +3064,9 @@ export function ProofreadingPage() {
               ) : null}
               <div className={styles.editorActions}>
                 <span className={styles.editorHint}>
-                  {dirty ? (
+                  {inlineMismatch ? (
+                    <span className={styles.dirty} role="alert">{format(m.inlineDraftMismatch, { n: slots })}</span>
+                  ) : dirty ? (
                     <span className={styles.dirty}>{m.editorDirty}</span>
                   ) : savedTick > 0 ? (
                     m.editorSavedHint
@@ -3103,7 +3119,7 @@ export function ProofreadingPage() {
                       ? m.retranslateUndoRunning
                       : m.retranslateUndoAction}
                   </Button>
-                  <Button onClick={() => void handleSave()} disabled={!dirty}>
+                  <Button onClick={() => void handleSave()} disabled={!dirty || inlineMismatch}>
                     {m.editorSaveAction}
                   </Button>
                 </span>
@@ -3116,7 +3132,9 @@ export function ProofreadingPage() {
                   </div>
                   <div className={styles.rejectedCandidateReason}>
                     {m.retranslateCandidateReason}{" "}
-                    {selectedRejectedCandidate.reason}
+                    {selectedRejectedCandidate.reason === INLINE_MISMATCH
+                      ? format(m.inlineCandidateReason, { n: slots })
+                      : selectedRejectedCandidate.reason}
                   </div>
                   <div className={styles.rejectedCandidateActions}>
                     <Button
@@ -3130,13 +3148,16 @@ export function ProofreadingPage() {
                     </Button>
                     <Button
                       variant="ghost"
-                      onClick={() =>
+                      onClick={() => {
+                        if (selectedItem.inline_candidate) {
+                          setDismissedInline((prev) => new Set(prev).add(selectedItem.segment_id));
+                        }
                         setRejectedCandidates((prev) => {
                           const next = { ...prev };
                           delete next[selectedItem.segment_id];
                           return next;
-                        })
-                      }
+                        });
+                      }}
                     >
                       {m.retranslateCandidateKeep}
                     </Button>
