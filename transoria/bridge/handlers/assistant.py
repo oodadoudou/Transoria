@@ -406,8 +406,14 @@ def _unconfirmed_name(
     entry: Mapping[str, object], variants: Mapping[str, set[tuple[str, str]]], workspace: Workspace,
 ) -> UncertaintyProposal | None:
     for term, name in sorted(introduced(entry, variants)):
-        target = workspace.confirmed_name(str(entry.get("source") or ""), term)
+        book = str(entry.get("source") or "")
+        target = workspace.confirmed_name(book, term)
         if target != name:
+            row = workspace.get(str(entry["segment_id"]))
+            if not target and row and row.book == book and row.dst == entry["original_dst"]:
+                restored = workspace.review_index(book).restored_form(row, str(entry["suggested_dst"]), term, name)
+                if restored and workspace.confirmed_name(book, restored[0]) in ("", restored[1]):
+                    continue
             return UncertaintyProposal(
                 segment_id=str(entry["segment_id"]), question=f"{term}：未确认的译名「{name}」",
                 reason=str(entry.get("reason") or ""), candidates=tuple(dict.fromkeys(filter(None, (target, name)))),
@@ -685,6 +691,14 @@ def build_assistant_handlers(
                             or any(_same_change(entry, old) for old in items if old.get("status") in {"accepted", "pending"})
                             or any(_same_change(entry, old) for old in waiting)):
                         # A response can arrive after the translator applied an edit.
+                        skipped.append(proposal)
+                        continue
+                    if (isinstance(proposal, ReviewSuggestion) and not user_supplied
+                            and proposal.segment_id not in verified_spellings and not entry.get("basis")
+                            and not (proposal.term and proposal.term_to
+                                     and workspace.confirmed_name(segment.book, proposal.term) == proposal.term_to)
+                            and (broken := workspace.review_index(segment.book).broken_form(segment, proposal))):
+                        conflicts.append(broken)
                         skipped.append(proposal)
                         continue
                     if (isinstance(proposal, ReviewSuggestion) and not user_supplied and (worker or standards.get(segment.book))

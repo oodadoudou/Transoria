@@ -28,6 +28,8 @@ from transoria.workflows.translation.confidence import (
 from transoria.workflows.translation.review_evidence import (
     CharacterFact,
     removes_passage,
+    role_change,
+    role_evidence,
     unsupported_gender,
     unverified_deletion,
 )
@@ -290,6 +292,7 @@ def duplicates_translated_sentence(original: str, suggested: str, source: str) -
 _PLACEHOLDER = re.compile(r"[�-]|[□■○●◯◇◆△▲☐]{2,}")
 _NAME_PAUSES = re.compile(r"[\s…‥·・.,，、\-—~～]+")
 _EVIDENCE_TAGS = frozenset({
+    "role_unsupported",
     "name_unsupported", "name_mismatch", "name_collision", "deletion_unsupported", "number_unsupported", "gender_unsupported", "name_ambiguous",
 })
 
@@ -363,6 +366,7 @@ def gate_proposal(
     target_language: Language | None,
     confirmed_names: Collection[str] = (),
     character_facts: Sequence[CharacterFact] = (),
+    role_context: Sequence[str] | None = None,
 ) -> ReviewSuggestion | ReviewRejection | None:
     """``None`` means the proposal changes nothing and is dropped silently."""
 
@@ -410,8 +414,11 @@ def gate_proposal(
     unsupported = _unsupported_tags(suggestion, item.src, confirmed_names)
     if unsupported:
         return ReviewRejection(suggestion, unsupported)
-    if unsupported_gender(item.dst, suggested, item.src, proposal.reason, character_facts):
+    if unsupported_gender(item.dst, suggested, item.src, proposal.reason, character_facts, issue=proposal.issue):
         return ReviewRejection(suggestion, ("gender_unsupported",))
+    if (role_context is not None and item.src and role_change(item.dst, suggested)
+            and not role_evidence(item.src, proposal.reason, role_context)):
+        return ReviewRejection(suggestion, ("role_unsupported",))
     # A stem immediately followed by a Korean predicate ending may not be a name at all.
     term = proposal.term
     if (term and proposal.term_to and term not in confirmed_names and re.fullmatch("[가-힣]+", term)

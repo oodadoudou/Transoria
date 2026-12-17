@@ -1182,7 +1182,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                 if extra:
                     stats["context_requests"] += 1
                     stats["context_segments"] += len(extra)
-                    await attempt(extra, brief, depth, max(width, *result.more_context.values()), "context", request,
+                    prompt = _followup_brief(brief, "请根据补充的前后文独立核实未决问题。", extra, workspace, suggestions)
+                    await attempt(extra, prompt, depth, max(width, *result.more_context.values()), "context", request,
                                   recheck=recheck, followup=True, context_names=result.context_names)
         emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": reviewed, "total": len(positions)})
 
@@ -1289,6 +1290,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
 
 
 _EVIDENCE_GAPS = {
+    "role_unsupported": "相邻原文不足以核实动作主体或承受者，请逐处核对",
     "gender_unsupported": "无法从本段原文或人物记录核实代词或称谓所指人物的性别",
     "deletion_unsupported": "删减所依据的引文与原文不符或不完整，请核对后决定",
     "name_ambiguous": "原文片段可能是谓词的一部分，尚不能确认是人名",
@@ -1304,7 +1306,7 @@ def failed_identity_check(reason: str) -> bool:
     if reason == "无法从本段原文或人物记录核实代词所指人物的性别":
         return True
     return any(reason == message for tag, message in _EVIDENCE_GAPS.items()
-               if tag.startswith(("name_", "number_", "gender_", "deletion_")))
+               if tag.startswith(("name_", "number_", "gender_", "deletion_", "role_")))
 
 
 def _change_question(suggestion: ReviewSuggestion) -> str:

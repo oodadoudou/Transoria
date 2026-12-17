@@ -31,6 +31,7 @@ _TITLES = re.compile("先生|小姐|女士|夫人")
 _KOREAN_PRONOUN = re.compile(r"(?<![가-힣])(?:그녀(?:는|가|를|의|에게|도|와)?|그(?:는|가|를|의|에게|도|와))(?![가-힣])")
 _ZH_PRONOUN = re.compile("[他她它祂]")
 _SUBJECT = re.compile(r"(?<![가-힣])([가-힣]{2,5})[이가은는](?![가-힣])")
+ROLE_RADIUS = 12
 
 
 def confirmed_facts(rows: Iterable[dict[str, str]]) -> tuple[CharacterFact, ...]:
@@ -99,8 +100,42 @@ def pronoun_swaps(before: str, after: str) -> set[str]:
     return set()
 
 
-def unsupported_gender(before: str, after: str, src: str, reason: str, facts: Sequence[CharacterFact]) -> bool:
+def role_change(before: str, after: str) -> bool:
+    """Flag a change of voice or an individual replaced with a group, not a verdict on either reading."""
+    passive = r"被(?![子单套褥窝面])"
+    if len(re.findall(passive, before)) != len(re.findall(passive, after)):
+        return True
+    group = r"其他[一-龥]{1,5}?都|大家|众人|[他她]们"
+    return len(re.findall(group, after)) > len(re.findall(group, before))
+
+
+def role_evidence(src: str, reason: str, context: Sequence[str]) -> bool:
+    for quote in re.findall(r"""[「『“‘"]([^」』”’"\n]+)[」』”’"]""", reason):
+        if sum(c.isalnum() for c in quote) < 4:
+            continue
+        if quote in src:
+            # A single explicit subject, object and predicate can stand on their own.
+            if re.fullmatch(r"[가-힣]+[이가]\s+[가-힣]+[을를]\s+[가-힣]+다[.!?]?", quote):
+                return True
+            continue
+        # A real but unrelated quote (e.g. weather in the next scene) isn't corroboration.
+        if any(quote in line for line in context) and any(
+            pair in src for pair in re.findall(r"(?=([^\W\d_]{2}))", quote)
+        ):
+            return True
+    return False
+
+
+def unsupported_gender(before: str, after: str, src: str, reason: str, facts: Sequence[CharacterFact],
+                       *, issue: str = "") -> bool:
+    # Removing a pronoun on gender grounds still requires identifying its referent.
+    if (len(before) > len(after) and len(re.findall("(?<!其)[他她]", before)) > len(re.findall("(?<!其)[他她]", after))
+            and (issue == "gender" or re.search(r"性别|[男女][性主子人]|代词|gender|pronoun", reason, re.IGNORECASE))):
+        return True
     titles = changed_title_gender(before, after, src)
+    if re.search(r"性别|[男女][性子人]|\b(?:male|female)\b", reason, re.IGNORECASE):
+        titles.update("他" if title == "先生" else "她" for title in _TITLES.findall(after)
+                      if after.count(title) > before.count(title))
     wanted = (pronoun_swaps(before, after) & {"他", "她"}) | titles
     if not wanted:
         return False

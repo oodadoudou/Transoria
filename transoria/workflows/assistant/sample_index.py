@@ -22,6 +22,7 @@ _ROLES = (("아저씨",), ("삼촌",), ("아비", "애비", "아버지"), ("어�
 _ADDRESS = re.compile(r"(?:라|라고)\s*(?:부르|불러|불렀)")
 _FAMILY = re.compile(r"爸爸|老爸|父亲|妈妈|母亲|老妈|大叔|叔叔")
 _WORD = re.compile(r"[가-힣]{2,20}|[A-Za-z]{3,24}|[ァ-ヺー]{2,20}")
+_FULL_FORM = re.compile(r"(?<![가-힣])([가-힣]{3,4}?)(?:에게|한테|이|가|은|는|을|를|의|와|과|도|만|씨|님)?(?![가-힣])")
 
 
 def literary_risk(before: str, after: str, reason: str) -> str:
@@ -71,6 +72,49 @@ class SampleIndex:
         hits = self.sources(term)
         matches = sum(row.dst.count(form) == row.src.count(term) for row in hits)
         return form if matches >= 8 and matches * 10 >= 9 * len(hits) else ""
+
+    def full_forms(self, row: Segment, text: str, start: int, end: int) -> Iterator[tuple[str, str]]:
+        """Strong two-way alignment across a partial edit. Never count the row being judged."""
+        if not paired(row) or len(self.rows) < 9 or end - start > 1:
+            return
+        for term in sorted(set(_FULL_FORM.findall(row.src))):
+            width = len(term)
+            for left in range(max(0, end - width), min(start, len(text) - width) + 1):
+                form = text[left:left + width]
+                if not re.fullmatch("[一-龥]+", form) or text.count(form) != 1:
+                    continue
+                count = self.count(form) - (form in row.dst)
+                if count < 8:
+                    continue
+                hits = self.sources(term)
+                matches = [r for r in hits if r.segment_id != row.segment_id and form in r.dst
+                           and term in _FULL_FORM.findall(r.src)]
+                # Identical sentences also repeat arbitrary fragments spanning two words.
+                if (len(matches) >= 8 and len(matches) * 10 >= 9 * max(len(hits) - 1, count)
+                        and len({r.dst for r in matches}) > 1 and len({r.src for r in matches}) > 1):
+                    yield term, form
+
+    def restored_form(self, row: Segment, after: str, term: str, name: str) -> tuple[str, str] | None:
+        start, end, new = changed_span(row.dst, after)
+        if new or end != start + 1 or row.dst[start] not in "的地得" or not term:
+            return None
+        matches = [(full, form) for full, form in self.full_forms(row, after, start, start)
+                   if full.endswith(term) and form.endswith(name) and len(form) > len(name)
+                   and after.index(form) < start < after.index(form) + len(form) and form not in row.dst]
+        return matches[0] if len(matches) == 1 else None
+
+    def broken_form(self, row: Segment, edit: ReviewSuggestion) -> UncertaintyProposal | None:
+        if edit.reference_id or edit.original_dst != row.dst:
+            return None
+        start, end, _ = changed_span(row.dst, edit.suggested_dst)
+        for term, form in self.full_forms(row, row.dst, start, end):
+            if form not in edit.suggested_dst:
+                return UncertaintyProposal(
+                    row.segment_id, f"「{term}」在这里是否仍指「{form}」？", edit.reason,
+                    missing_evidence="修改拆开了本书对照中稳定出现的完整译名，请核对。",
+                    candidates=(edit.suggested_dst,), base=row.dst,
+                )
+        return None
 
     def spelling_groups(self) -> Iterator[tuple[str, str, dict[str, list[Segment]]]]:
         """Look for full Korean names with an independently attested Chinese surname variant.

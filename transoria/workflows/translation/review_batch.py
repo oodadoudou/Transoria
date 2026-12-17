@@ -24,7 +24,7 @@ from transoria.workflows.translation.review import (
     name_in_source,
     parse_review_reply,
 )
-from transoria.workflows.translation.review_evidence import CharacterFact
+from transoria.workflows.translation.review_evidence import ROLE_RADIUS, CharacterFact
 from transoria.workflows.translation.review_placement import Placement, choices, locate
 from transoria.workflows.translation.rules import Glossary
 
@@ -330,7 +330,7 @@ async def review_positions(
             system_prompt += "\nIf every [Review] item is reviewed and there are no findings, reply exactly OK."
         system_prompt += ('\nOtherwise end with the line {"done": true, "unfinished": []}, listing in "unfinished" '
                           "the id of every [Review] item you could not finish reviewing.")
-        if can_widen:
+        if can_widen and not bare:
             system_prompt += (
                 "\nIf an item cannot be judged from the supplied paragraphs, output "
                 '{"id": "<id>", "more_context": <paragraphs needed on each side>} for it instead of guessing; '
@@ -338,6 +338,8 @@ async def review_positions(
                 'Only for name lookup, add "context_name" copied from src for nearby dialogue and distant mentions. '
                 "Omit it for continuous context, speaker or scene questions."
             )
+        else:
+            system_prompt += "\nNo more context is available. If still ambiguous, keep the translation."
         if context_names:
             system_prompt += "\n[Context] can include separated excerpts around names. Do not infer adjacency across gaps."
         if allowed_issues:
@@ -640,10 +642,18 @@ async def review_positions(
         fragments = [(proposal, "") for proposal in parse_review_reply(edit_reply, items=translations)]
     if strict_reply:
         fragments = _link_role_swaps(fragments, translations)
+    local = {item.segment_id: position for item, position in zip(items, positions)}
+    visible = reviewed.union(row.segment_id for row in context)
+    requested = set(widen)
     for proposal, ref_id in fragments:
         item = by_id[proposal.segment_id]
         if ref_id:
             item = replace(item, src=candidates[ref_id])
+        neighbours = []
+        if strict_reply and item.src:
+            pos = local[item.segment_id]
+            neighbours = [row for row in book[max(0, pos - ROLE_RADIUS):pos + ROLE_RADIUS + 1]
+                          if row.src and row.segment_id != item.segment_id and row.segment_id not in hidden]
         outcome = gate_proposal(
             proposal,
             item,
@@ -651,23 +661,30 @@ async def review_positions(
             source_language=source_language,
             target_language=target_language,
             confirmed_names=confirmed_names, character_facts=character_facts,
+            role_context=[row.src for row in neighbours if row.segment_id in visible] if strict_reply else None,
         )
         if isinstance(outcome, ReviewSuggestion):
             suggestions.append(replace(outcome, reference_id=ref_id))
         elif isinstance(outcome, ReviewRejection):
+            if (outcome.failed == ("role_unsupported",) and can_widen and not bare and not select
+                    and item.segment_id not in gaps and any(row.segment_id not in visible for row in neighbours)):
+                widen[item.segment_id] = max(ROLE_RADIUS, widen.get(item.segment_id, 0))
+                names.pop(item.segment_id, None)
+                continue
             if strict_reply and proposal.unplaced:
                 gaps.setdefault(item.segment_id, "evidence")
             rejections.append(outcome)
     for sid in widen:
         # Wider context re-reads the whole item, so it is that item's only follow-up.
         gaps.pop(sid, None)
-    if widen and defer_widen:
-        # A conflicting edit and request for more evidence must not produce two decisions.
-        suggestions = [s for s in suggestions if s.segment_id not in widen]
+    if widen:
+        # A model-requested reread supersedes its answer. An automatic role check
+        # defers only the unsupported change, keeping independent findings.
+        suggestions = [s for s in suggestions if s.segment_id not in requested]
+        rejections = [r for r in rejections if r.segment_id not in requested]
         questions = [q for q in questions if q.segment_id not in widen]
         cast = [row for row in cast if row[0] not in widen]
-    elif widen:
-        local = {item.segment_id: position for item, position in zip(items, positions)}
+    if widen and not defer_widen:
         wider = await review_positions(
             client=client, model=model, system_prompt=base_prompt, book=book,
             positions=[local[key] for key in widen], glossary=glossary,
