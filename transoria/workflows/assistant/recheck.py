@@ -13,6 +13,7 @@ from pathlib import Path
 
 from transoria.llm.usage import TokenUsage
 from transoria.workflows.assistant.holds import decision_for
+from transoria.workflows.assistant.storage import read_json, write_json
 from transoria.workflows.assistant.workspace import Segment, Workspace
 from transoria.workflows.translation.review import (
     ReviewSuggestion,
@@ -171,11 +172,7 @@ class Rechecks:
         self.covered = covered
 
     def _load(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        data = data if isinstance(data, dict) else {}
+        data = read_json(self.path)
         for name, empty in (("pending", {}), ("attempts", {}), ("done", []), ("triggers", []), ("runs", []),
                             ("dropped", 0)):
             if not isinstance(data.get(name), type(empty)):
@@ -185,10 +182,7 @@ class Rechecks:
         return data
 
     def _save(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self.path)
+        write_json(self.path, data)
 
     def decide(
         self, workspace: Workspace, decision: Mapping[str, object], reviewed: Collection[str],

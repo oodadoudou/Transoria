@@ -10,6 +10,7 @@ import shutil
 import threading
 import zipfile
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ from transoria.workflows.assistant.job import CoverageLedger, JobState
 from transoria.workflows.assistant.sampling import same_sample_request
 from transoria.workflows.assistant.relations import pending_cast, relation_rows
 from transoria.workflows.assistant.workspace import Workspace
+from transoria.workflows.assistant.storage import StorageError, read_json as _read_json, write_json as _write_json
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
 from transoria.workflows.assistant.session import TurnUsage, failed_identity_check, message_from_dict, message_to_dict
 
@@ -139,23 +141,6 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _write_json(path: Path, data: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    os.replace(temporary, path)
-
-
-def _read_json(path: Path) -> Mapping[str, object]:
-    if not path.exists():
-        return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, Mapping) else {}
-
-
 @dataclass
 class Session:
     id: str
@@ -185,6 +170,9 @@ class Session:
     # Proposals and changes are written by the agent thread and by the user's actions.
     # Direct discussion approval uses the same save and accept gates in one critical section.
     store_lock: threading.RLock = field(default_factory=threading.RLock)
+    # A worker may have settled receipts that Windows has not let us publish yet.
+    # Kept under store_lock until a successful save, never recovered from an arbitrary .tmp.
+    unsaved_job: JobState | None = None
     edit_revision: int = 0
     discussion_lock: threading.RLock = field(default_factory=threading.RLock)
     discussions: dict[str, threading.Event] = field(default_factory=dict)
@@ -414,7 +402,10 @@ class SessionStore:
         found: dict[str, dict[str, object]] = {}
         if self.root.exists():
             for path in self.root.iterdir():
-                meta = _read_json(path / META_FILE)
+                try:
+                    meta = _read_json(path / META_FILE)
+                except StorageError:
+                    continue
                 if meta:
                     found[path.name] = dict(meta)
         with self._lock:
@@ -436,14 +427,20 @@ class SessionStore:
             if not sid.isalnum() or meta.get("sources") != len(sources):
                 continue
             directory = self.directory(sid)
-            data = _read_json(directory / JOB_FILE)
+            try:
+                data = _read_json(directory / JOB_FILE)
+            except StorageError:
+                continue
             upgrade = deep and bool(data.get("samples")) and data.get("status") in {"completed", "partial", "paused"}
             if not data.get("id") or not upgrade and data.get("status") not in {"running", "paused", "partial"}:
                 continue
             if (not upgrade and goal and goal not in (data.get("goal"), data.get("delegated_request"))
                     and not (data.get("samples") and same_sample_request(goal, str(data.get("goal") or "")))):
                 continue
-            rows = _read_json(directory / SESSION_FILE).get("sources")
+            try:
+                rows = _read_json(directory / SESSION_FILE).get("sources")
+            except StorageError:
+                continue
             if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
                 continue
             if _source_signature(rows) != signature:
@@ -618,6 +615,8 @@ class SessionStore:
 
     def read_job(self, session: Session) -> JobState | None:
         """Read-only. Another process may be running this job; only its owner recovers it."""
+        if session.unsaved_job is not None:
+            return deepcopy(session.unsaved_job)
         data = _read_json(session.directory / JOB_FILE)
         if not data or not data.get("id"):
             return None
@@ -625,20 +624,34 @@ class SessionStore:
 
     def recover_job(self, session: Session) -> None:
         """Called by the process that owns the session once no worker of its own runs the job."""
-        data = _read_json(session.directory / JOB_FILE)
-        if _alive_elsewhere(data.get("pid")):
+        if session.unsaved_job is not None:
             return
-        job = self.read_job(session)
-        if job is not None and job.recover_after_restart():
-            self.write_job(session, job)
+        data = _read_json(session.directory / JOB_FILE)
+        if not data.get("id") or _alive_elsewhere(data.get("pid")):
+            return
+        job = JobState.from_dict(data)
+        if job.recover_after_restart():
+            try:
+                self.write_job(session, job)
+            except StorageError:
+                self.defer_job(session, job)
+
+    @staticmethod
+    def defer_job(session: Session, job: JobState) -> None:
+        pending = deepcopy(job)
+        pending.recover_after_restart()
+        if pending.pause_reason == "interrupted":
+            pending.pause_reason = "checkpoint_write"
+            pending.recovery_hint = "进度暂存于本次会话。请解除文件占用，确认 User Data 可写后继续，暂勿退出。"
+        session.unsaved_job = pending
 
     def write_job(self, session: Session, job: JobState | None) -> None:
         path = session.directory / JOB_FILE
         if job is None:
-            if path.exists():
-                path.unlink()
-            return
-        _write_json(path, {**job.to_dict(), "pid": os.getpid()})
+            path.unlink(missing_ok=True)
+        else:
+            _write_json(path, {**job.to_dict(), "pid": os.getpid()})
+        session.unsaved_job = None
 
     def read_uncertainties(self, session: Session) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         data = _read_json(session.directory / UNCERTAINTIES_FILE)

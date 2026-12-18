@@ -84,6 +84,7 @@ from transoria.workflows.assistant.session import (
     summary_history,
     summarize_partial_turn,
 )
+from transoria.workflows.assistant.storage import StorageError
 from transoria.workflows.assistant.tools import (
     WORKSPACE_TOOL_SPECS, OpProposal, Proposal, RowProposal, UncertaintyProposal, run_tool, describe_arguments, user_revision,
 )
@@ -1167,10 +1168,35 @@ def build_assistant_handlers(
                 session.activity = {"kind": "compact"}
             else:
                 session.activity = {"kind": "chat", "from_seq": len(session.events) + 1}
-            session.stop = threading.Event()
+            owner = session.stop = threading.Event()
             session.doing = {"what": "loading" if job_id else "thinking"}
+
+        def storage_failure() -> None:
+            # Even the final error event may be unwritable. Release this worker without
+            # running another recovery write or automatically starting queued work.
+            with session.command_lock, session.lock:
+                if session.stop is not owner:
+                    return
+                owner.set()
+                session.running = session.recheck_due = False
+                session.resume_terms_for = ""
+                session.activity = {}
+                session.doing = {}
+                session.loop = session.task = None
+                session.steering = ()
+                session.updated_at = now()
+                session.events.append({
+                    "seq": len(session.events) + 1, "kind": "error", "at": session.updated_at,
+                    "code": "assistant.storage",
+                    "message": "无法读写会话文件，任务已停止。请解除占用并检查 User Data 文件夹权限和磁盘空间后重试。",
+                })
+
         if before is not None:
-            before()
+            try:
+                before()
+            except StorageError:
+                storage_failure()
+                raise
 
         def run() -> None:
             work = target
@@ -1187,6 +1213,8 @@ def build_assistant_handlers(
                                             "message": hint or str(exc)[:1000]})
                 except BridgeError as exc:
                     emit(session, "error", {"code": exc.code, "message": str(exc)[:1000]})
+                except StorageError:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     emit(session, "error", {"code": "assistant.error", "message": f"{type(exc).__name__}: {exc}"[:1000]})
                 # Serialize the last input with closing the worker. A send which lands
@@ -1247,7 +1275,13 @@ def build_assistant_handlers(
                     resume_for_rechecks(session)
                     return
 
-        threading.Thread(target=run, name=f"assistant-{session.id}", daemon=True).start()
+        def guarded_run() -> None:
+            try:
+                run()
+            except StorageError:
+                storage_failure()
+
+        threading.Thread(target=guarded_run, name=f"assistant-{session.id}", daemon=True).start()
 
     def run_async(session: Session, main) -> None:
         loop = asyncio.new_event_loop()
@@ -1310,7 +1344,16 @@ def build_assistant_handlers(
                     current = store.read_job(session)
                     if current and current.id == state.id and current.status == "cancelled":
                         return
-                store.write_job(session, state)
+                    if session.unsaved_job is not None:
+                        # Sibling requests can settle while the worker is draining.
+                        store.defer_job(session, state)
+                        raise StorageError("Checkpoint unavailable")
+                try:
+                    store.write_job(session, state)
+                except StorageError:
+                    session.stop.set()
+                    store.defer_job(session, state)
+                    raise
 
         def job_event(kind: str, data: Mapping[str, object]) -> None:
             if kind == "metric":

@@ -20,9 +20,11 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, TypeVar
 
 from transoria.runtime.subtask import Subtask
 from transoria.runtime.task_record import TaskRecord, TaskSnapshot
@@ -70,12 +72,12 @@ class TaskCache:
     def save_task(self, record: TaskRecord) -> None:
         target = self.task_dir(record.id) / _TASK_FILENAME
         target.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(target, record.to_json())
+        atomic_write_text(target, record.to_json())
 
     def save_subtask(self, subtask: Subtask) -> None:
         target = self.subtask_path(subtask.task_id, subtask.id)
         target.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(target, subtask.to_json())
+        atomic_write_text(target, subtask.to_json())
 
     def append_request_event(
         self, task_id: str, event: Mapping[str, object]
@@ -228,23 +230,31 @@ def _validate_id(value: str, *, kind: str) -> None:
         )
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
+_T = TypeVar("_T")
+
+
+def retry_file_access(operation: Callable[[], _T], delays: tuple[float, ...]) -> _T:
+    """A Windows reader can briefly deny another handle access or delete sharing."""
+    for delay in delays:
+        try:
+            return operation()
+        except OSError as exc:
+            if not isinstance(exc, PermissionError) and getattr(exc, "winerror", None) not in {5, 32, 33}:
+                raise
+            time.sleep(delay)
+    return operation()
+
+
+def atomic_write_text(path: Path, content: str, *, delays: tuple[float, ...] = _ATOMIC_REPLACE_RETRY_DELAYS) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
         tmp.write_text(content, encoding="utf-8")
-        for delay in (*_ATOMIC_REPLACE_RETRY_DELAYS, None):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if delay is None:
-                    raise
-                time.sleep(delay)
-    finally:
-        try:
+        retry_file_access(lambda: os.replace(tmp, path), delays)
+    except BaseException:
+        # Never delete the previous checkpoint or mask the original failure with a cleanup error.
+        with suppress(OSError):
             tmp.unlink()
-        except FileNotFoundError:
-            pass
+        raise
 
 
 def _trim_request_events_file_if_needed(path: Path) -> None:
