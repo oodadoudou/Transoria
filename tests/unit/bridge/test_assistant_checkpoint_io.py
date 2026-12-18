@@ -120,3 +120,24 @@ def test_checkpoint_denied_stops_worker_then_resumes_without_rebilling(tmp_path,
     assert json.loads(path.read_text(encoding="utf-8"))["status"] == "completed"
     targets = [target for row in _requests(tmp_path) for target in row["targets"]]
     assert len(targets) == len(set(targets)) == 80
+
+
+def test_last_checkpoint_failure_can_be_saved_without_repeating_the_review(tmp_path, monkeypatch):
+    transport = QueuedTransport([_text_reply("OK")])
+    env = _env(tmp_path, transport, [("0:0", "첫 문장.", "第一句。")])
+    replace = os.replace
+
+    def locked(src, dst):
+        if Path(dst).name == "job.json" and _read_json(src)["status"] == "completed":
+            raise PermissionError("locked")
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", locked)
+        patch.setattr("transoria.workflows.assistant.storage._LOCK_DELAYS", ())
+        sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+        checkpoint = env.wait(sid)["job"]
+        assert checkpoint["pause_reason"] == "checkpoint_write" and checkpoint["counts"]["pending"] == 0
+    env.call("job_action", {"session_id": sid, "action": "resume"})
+    assert env.wait(sid)["job"]["status"] == "completed"
+    assert len(transport.captured) == 1

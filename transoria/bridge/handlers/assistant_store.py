@@ -640,7 +640,8 @@ class SessionStore:
     def defer_job(session: Session, job: JobState) -> None:
         pending = deepcopy(job)
         pending.recover_after_restart()
-        if pending.pause_reason == "interrupted":
+        if pending.pause_reason == "interrupted" or pending.status in {"completed", "partial"}:
+            pending.status = "paused"
             pending.pause_reason = "checkpoint_write"
             pending.recovery_hint = "进度暂存于本次会话。请解除文件占用，确认 User Data 可写后继续，暂勿退出。"
         session.unsaved_job = pending

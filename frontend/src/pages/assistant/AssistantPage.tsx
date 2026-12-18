@@ -624,7 +624,7 @@ export function AssistantPage() {
                     {m.jobResume}
                   </button>
                 </>
-              ) : !session.running && !termQuestions.length && job.status === "paused" && (job.counts.pending > 0 || job.pause_reason === "term_confirmation") ? (
+              ) : !session.running && !termQuestions.length && job.status === "paused" && (job.counts.pending > 0 || job.pause_reason === "term_confirmation" || job.pause_reason === "checkpoint_write") ? (
                 <button type="button" className={styles.jobBtnPrimary} onClick={() => void session.runJobAction("resume")}>
                   {m.jobResume}
                 </button>

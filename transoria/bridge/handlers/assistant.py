@@ -1422,6 +1422,15 @@ def build_assistant_handlers(
 
         try:
             run_async(session, main)
+        except StorageError:
+            # A different snapshot (e.g. proposals) may have failed before coverage
+            # was recorded. Pause at the last durable receipt in that case.
+            with session.store_lock:
+                if session.unsaved_job is None:
+                    saved = store.read_job(session)
+                    if saved and saved.id == job.id and saved.status == "running":
+                        store.defer_job(session, saved)
+            raise
         finally:
             with session.store_lock:
                 checkpoint = store.read_job(session)
