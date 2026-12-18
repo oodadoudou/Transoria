@@ -14,6 +14,7 @@ from pathlib import Path
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
 from transoria.bridge.handlers.assistant_apply import load_workspace
+from transoria.bridge.handlers.assistant_log import SessionLog
 from transoria.bridge.handlers.assistant_store import (
     Session,
     SessionStore,
@@ -410,7 +411,8 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
         def worker() -> None:
             answer, preview, error = "", None, ""
             try:
-                answer, preview = asyncio.run(run())
+                with SessionLog(session, "discussion").scope():
+                    answer, preview = asyncio.run(run())
             except asyncio.CancelledError:
                 stop.set()
             except LlmRequestError as exc:

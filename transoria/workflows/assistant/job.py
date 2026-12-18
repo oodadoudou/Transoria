@@ -1207,7 +1207,7 @@ async def run_job(
             identity=context.identity,
             context_window=context.context_window,
             save_uncertainties=save_uncertainties,
-            on_coverage=on_coverage,
+            on_coverage=on_coverage, on_rejections=context.on_rejections,
             check_name=unit.check,
             review_scope=unit_id_set,
             issues=("name", "address", "mistranslation", "gender") if unit.expansion else tuple(job.issues),

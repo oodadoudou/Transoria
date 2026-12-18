@@ -151,6 +151,7 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "assistant.uncertainties",
     "assistant.resolve_uncertainty",
     "assistant.job_action",
+    "assistant.request_log",
     "assistant.changes",
     "assistant.resolve",
     "assistant.undo",
@@ -331,7 +332,7 @@ def test_backend_registers_full_contract(router):
     # 1 added for optional assistant.draft_relations.
     # 1 added for isolated assistant discussions.
     # 1 added for live per-book relation updates.
-    assert len(actual) == 233
+    assert len(actual) == 234
 
 
 # Test 2 — frontend bridge wraps every backend method
@@ -524,6 +525,7 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
     "assistant.uncertainties": {"session_id": "nope"},
     "assistant.resolve_uncertainty": {"session_id": "nope", "id": "u1", "action": "keep"},
     "assistant.job_action": {"session_id": "nope", "action": "pause"},
+    "assistant.request_log": {"session_id": "nope"},
     "assistant.changes": {"session_id": "nope"},
     "assistant.resolve": {"session_id": "nope", "action": "reject", "ids": []},
     "assistant.undo": {"session_id": "nope", "change_ids": []},

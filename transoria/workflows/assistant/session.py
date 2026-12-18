@@ -144,6 +144,7 @@ class TurnContext:
     context_window: int = DEFAULT_CONTEXT_WINDOW
     save_uncertainties: SaveUncertainties | None = None
     on_coverage: RecordCoverage | None = None
+    on_rejections: Callable[[Sequence[ReviewRejection]], None] | None = None
     check_name: str = "proofread"
     review_brief: str = ""
     issues: tuple[str, ...] = ()
@@ -629,6 +630,8 @@ async def _run_calls(
                     outcome = _as_saved(outcome, context.save(outcome.proposals))
                 if outcome.uncertainties and context.save_uncertainties is not None:
                     new_doubts = context.save_uncertainties(tuple(replace(item, model_reply=model_reply) for item in outcome.uncertainties))
+        if call.name != "batch_review" and outcome.rejections and context.on_rejections:
+            context.on_rejections(outcome.rejections)
         fragment_advanced = False
         if outcome.fragment:
             sid, start, end, total = outcome.fragment

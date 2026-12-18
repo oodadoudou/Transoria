@@ -68,7 +68,7 @@ function ChangeItem({ item, kind, partial, onReveal }: {
   </div>;
 }
 
-function Shell({ title, onClose, children, foot, compact }: { compact?: boolean; title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
+export function Shell({ title, onClose, children, foot, compact }: { compact?: boolean; title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
   const m = useMessages().assistant;
   useEscapeKey(onClose);
   return (

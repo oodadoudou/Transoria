@@ -928,7 +928,45 @@ export interface DiscussionResult {
   verdict?: "edit" | "keep" | "uncertain" | "missing" | "invalid";
 }
 
+export type LogFilter = "all" | "blocked" | "checks" | "failed";
+export interface AssistantRequest {
+  request_id: string;
+  timestamp: string;
+  kind: "chat" | "job" | "review" | "discussion" | "compact" | "tool" | "storage";
+  status: "running" | "completed" | "failed" | "cancelled" | "unknown";
+  model_id?: string;
+  http_status?: number;
+  duration_seconds?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  reasoning_tokens?: number;
+  targets?: string[];
+  context?: string[];
+  parent?: string;
+  review?: string;
+  reason?: string;
+  code?: string;
+  format?: string;
+  winerror?: number;
+  errno?: number;
+  rejected?: number;
+  block?: "single" | "batch" | "context" | "request";
+  details?: { segment_id: string; src: string; dst: string; suggested?: string; reason?: string;
+    term?: string; failed?: string[] }[];
+}
+export interface AssistantRequestPage {
+  rows: AssistantRequest[];
+  counts: Record<LogFilter, number>;
+  size: number;
+}
+
 export const assistantBridge = {
+  requests(sessionId: string, filter: LogFilter, offset: number): Promise<AssistantRequestPage> {
+    return call("assistant.request_log", { session_id: sessionId, filter, offset });
+  },
+  exportDiagnostics(sessionId: string, directory: string): Promise<{ path: string }> {
+    return call("assistant.request_log", { session_id: sessionId, directory });
+  },
   listDiscussions(sessionId: string): Promise<{ threads: Array<{ key: string; label: string; running: boolean }> }> {
     return call("assistant.discuss", { session_id: sessionId, action: "list" });
   },

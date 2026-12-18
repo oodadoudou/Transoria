@@ -109,6 +109,8 @@ def test_checkpoint_denied_stops_worker_then_resumes_without_rebilling(tmp_path,
         paused = env.wait(sid)
         assert paused["job"]["status"] == "paused"
         assert paused["job"]["pause_reason"] == "checkpoint_write"
+        [failure] = env.call("request_log", {"session_id": sid, "filter": "failed"})["rows"]
+        assert failure["kind"] == "storage"
         assert not paused["doing"] and not paused["activity"]
         assert 1 < len(blocked) < 12
         assert not list(tmp_path.rglob("*.tmp"))

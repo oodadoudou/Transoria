@@ -34,6 +34,9 @@ from transoria.bridge.handlers.assistant_apply import (
     undone_texts,
 )
 from transoria.bridge.handlers.assistant_discussion import build_discussion_handler
+from transoria.bridge.handlers.assistant_log import (
+    SessionLog, record_checks, record_passages, record_storage_error, request_log,
+)
 from transoria.bridge.handlers.assistant_refusals import handle_refusal, reopen_refusals
 from transoria.bridge.handlers.assistant_store import RECHECKS_FILE, Session, SessionStore, now, visible_uncertainties
 from transoria.llm.client import LlmRequestError
@@ -1053,44 +1056,53 @@ def build_assistant_handlers(
                 spent.append(usage)
                 on_usage(usage)
             try:
-                outcome = await review_positions(
-                    client=client,
-                    model=model,
-                    system_prompt=prompts[key],
-                    review_brief=brief,
-                    allowed_issues=tuple(issues),
-                    context_size=context, context_names=context_names, can_widen=can_widen, defer_widen=True,
-                    strict_reply=True,
-                    collect_cast=collect,
-                    picks=recurring.picks(positions, issues) if recurring and not select else (),
-                    select=select,
-                    on_usage=counted, on_sent=sent, hidden=hidden, bare=bare,
-                    book=snapshots[first.book],
-                    positions=[local_positions[position] for position in positions],
-                    glossary=workspace.glossary_for(first.book),
-                    source_language=source_language,
-                    target_language=target_language,
-                    confirmed_names=[name for name, _ in workspace.books[first.book].core_names],
-                    character_facts=workspace.books[first.book].character_facts,
-                    log_label="assistant review",
-                )
+                passages = [workspace.segments[pos] for pos in positions]
+                with SessionLog(session, "review", request).scope():
+                    outcome = await review_positions(
+                        client=client,
+                        model=model,
+                        system_prompt=prompts[key],
+                        review_brief=brief,
+                        allowed_issues=tuple(issues),
+                        context_size=context, context_names=context_names, can_widen=can_widen, defer_widen=True,
+                        strict_reply=True,
+                        collect_cast=collect,
+                        picks=recurring.picks(positions, issues) if recurring and not select else (),
+                        select=select,
+                        on_usage=counted, on_sent=sent, hidden=hidden, bare=bare,
+                        book=snapshots[first.book],
+                        positions=[local_positions[position] for position in positions],
+                        glossary=workspace.glossary_for(first.book),
+                        source_language=source_language,
+                        target_language=target_language,
+                        confirmed_names=[name for name, _ in workspace.books[first.book].core_names],
+                        character_facts=workspace.books[first.book].character_facts,
+                        log_label="assistant review",
+                    )
             except BaseException as exc:
+                block = ""
                 if isinstance(exc, LlmRequestError) and exc.code == "llm.content_filter":
                     exc.sent_alone = sent_alone
+                    block = "context" if reason == "context" else "single" if sent_alone else "batch"
+                    record_passages(session, request, passages)
                 failed = getattr(exc, "usage", None)
                 # A reply that fails validation was already counted through on_usage.
                 usage = sum(spent, TokenUsage()) if spent else failed if isinstance(failed, TokenUsage) else TokenUsage()
                 store.log_review(session, {
+                    **({"block": block} if block else {}),
                     "id": request, "event": "failed", "seconds": round(time.monotonic() - started, 1),
                     "code": getattr(exc, "code", "") or type(exc).__name__, **usage.to_dict(),
                 })
                 raise
+            if outcome.rejections:
+                record_passages(session, request, passages, outcome.rejections)
             if collect:
                 suggest_attested_names(first.book, outcome)
             store.log_review(session, {
                 "id": request, "event": "done", "seconds": round(time.monotonic() - started, 1),
                 "reviewed": list(outcome.reviewed), "unresolved": list(outcome.unresolved),
                 "more_context": list(outcome.more_context), "suggestions": len(outcome.suggestions),
+                **({"checks": [tag for r in outcome.rejections for tag in r.failed]} if outcome.rejections else {}),
                 "rejected": len(outcome.rejections), "questions": len(outcome.questions), "dropped": outcome.dropped,
                 **sum(spent, TokenUsage()).to_dict(), "reasoning_tokens": outcome.reasoning_tokens,
                 "reply_chars": outcome.reply_chars,
@@ -1171,7 +1183,8 @@ def build_assistant_handlers(
             owner = session.stop = threading.Event()
             session.doing = {"what": "loading" if job_id else "thinking"}
 
-        def storage_failure() -> None:
+        def storage_failure(exc: StorageError) -> None:
+            record_storage_error(session, exc)
             # Even the final error event may be unwritable. Release this worker without
             # running another recovery write or automatically starting queued work.
             with session.command_lock, session.lock:
@@ -1194,8 +1207,8 @@ def build_assistant_handlers(
         if before is not None:
             try:
                 before()
-            except StorageError:
-                storage_failure()
+            except StorageError as exc:
+                storage_failure(exc)
                 raise
 
         def run() -> None:
@@ -1278,15 +1291,16 @@ def build_assistant_handlers(
         def guarded_run() -> None:
             try:
                 run()
-            except StorageError:
-                storage_failure()
+            except StorageError as exc:
+                storage_failure(exc)
 
         threading.Thread(target=guarded_run, name=f"assistant-{session.id}", daemon=True).start()
 
     def run_async(session: Session, main) -> None:
         loop = asyncio.new_event_loop()
         try:
-            task = loop.create_task(main())
+            with SessionLog(session, str(session.activity.get("kind") or "chat")).scope():
+                task = loop.create_task(main())
             with session.lock:
                 session.loop, session.task = loop, task
             loop.run_until_complete(task)
@@ -1393,6 +1407,7 @@ def build_assistant_handlers(
                         save=lambda proposals: save(session, workspace, proposals),
                         save_uncertainties=lambda items: save_uncertainties(session, workspace, items),
                         should_stop=session.stop.is_set,
+                        on_rejections=lambda checks: record_checks(session, workspace, checks),
                         reviewer=reviewer(session, workspace, model, client, recurring),
                         refresh=lambda: refresh(session, workspace),
                         steering=lambda: session.steering, steering_seen=session.mark_steering_seen,
@@ -1643,6 +1658,7 @@ def build_assistant_handlers(
             context = TurnContext(
                 client=client, model=model, workspace=workspace, emit=turn_event, save=save_changes,
                 save_uncertainties=save_doubts, should_stop=session.stop.is_set,
+                on_rejections=lambda checks: record_checks(session, workspace, checks),
                 reviewer=reviewer(session, workspace, model, client),
                 review_brief=brief, receipts=receipts, refresh=lambda: refresh(session, workspace),
                 start_job=request_job, commit_guard=session.command_lock,
@@ -2921,6 +2937,7 @@ def build_assistant_handlers(
         workspace.decisions = tuple(store.read_uncertainties(session)[1])
         call = ToolCall(id=uuid.uuid4().hex[:12], name=name, arguments=dict(arguments))
         outcome = run_tool(workspace, call)
+        record_checks(session, workspace, outcome.rejections)
         saved = save(session, workspace, outcome.proposals, worker=False) if outcome.proposals else Saved()
         doubts = save_uncertainties(session, workspace, outcome.uncertainties) if outcome.uncertainties else 0
         data = {"call_id": call.id, "tool": name, "ok": outcome.ok, "summary": outcome.summary,
@@ -2985,6 +3002,7 @@ def build_assistant_handlers(
         "assistant.uncertainties": uncertainties,
         "assistant.resolve_uncertainty": resolve_uncertainty,
         "assistant.job_action": job_action,
+        "assistant.request_log": lambda payload: request_log(session_of(payload), payload),
         "assistant.changes": changes,
         "assistant.resolve": resolve,
         "assistant.undo": undo,

@@ -8,7 +8,7 @@ import {
   type AssistantUncertainty,
   type TextProposal,
 } from "@/bridge";
-import { MessageCircleQuestion } from "lucide-react";
+import { Logs, MessageCircleQuestion } from "lucide-react";
 import { EditIcon, PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
@@ -19,6 +19,7 @@ import { Discussion } from "./Discussion";
 import { DiscussionContext } from "./DiscussionContext";
 import { discussionTopic } from "./discussionTopic";
 import { Chat } from "./Chat";
+import { RequestHistory } from "./RequestHistory";
 import { ProgressPlan } from "./ProgressPlan";
 import { Composer } from "./Composer";
 import { BackupDialog, CheckpointDialog, ChangesDialog, RefusalsDialog, ContextDialog, compactNumber } from "./Dialogs";
@@ -32,7 +33,7 @@ import { mergePrompts, reviewMode } from "./reviewMode";
 import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
 import styles from "./AssistantPage.module.css";
 
-type Dialog = "refusals" | "proposals" | "changes" | "context" | "instructions" | "identity" | null;
+type Dialog = "requests" | "refusals" | "proposals" | "changes" | "context" | "instructions" | "identity" | null;
 type Pending =
   | { sessionId: string; action: "questions"; rows: AssistantUncertainty[] }
   | { sessionId: string; action: "accept"; ids: string[]; dst?: string; expectedDst?: string }
@@ -503,6 +504,8 @@ export function AssistantPage() {
                 </button>
                 <button type="button" className={styles.headerButton} title={m.askAgain} aria-label={m.askAgain}
                   onClick={() => openDiscussion("")}><MessageCircleQuestion size={16} /></button>
+                <button type="button" className={styles.headerButton} onClick={() => setDialog("requests")}
+                  aria-label={messages.requestLog.title} title={messages.requestLog.title}><Logs size={16} /></button>
                 <button type="button" className={styles.headerButton} onClick={() => setDialog("changes")}>
                   {m.changes}
                 </button>
@@ -751,6 +754,10 @@ export function AssistantPage() {
             setVersion(v => v + 1);
             void loadProposals(); void loadUncertainties(); void session.catchUp();
           }} />
+      )}
+      {dialog === "requests" && session.sessionId && (
+        <RequestHistory key={session.sessionId} sessionId={session.sessionId} onClose={() => setDialog(null)}
+          onRefusals={refusals?.open ? () => setDialog("refusals") : undefined} />
       )}
       {dialog === "changes" && session.sessionId ? (
         <ChangesDialog sessionId={session.sessionId} version={version} busy={busy} onUndo={undoChanges} onClose={() => setDialog(null)} />
