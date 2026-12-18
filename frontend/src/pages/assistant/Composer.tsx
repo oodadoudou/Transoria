@@ -12,7 +12,7 @@ import styles from "./AssistantPage.module.css";
 const MAX_INPUT_HEIGHT = 220;
 
 interface ComposerProps {
-  aboveInput?: ReactNode;
+  confirmation?: ReactNode;
   draft: string;
   onDraft: (text: string) => void;
   budget: string;
@@ -34,7 +34,7 @@ interface ComposerProps {
 }
 
 export function Composer({
-  aboveInput,
+  confirmation,
   draft,
   onDraft,
   budget,
@@ -65,7 +65,7 @@ export function Composer({
     trigger.current?.focus();
   }, menu);
 
-  const hasPrompt = Boolean(aboveInput);
+  const hasPrompt = Boolean(confirmation);
   useEffect(() => {
     const node = inputRef.current;
     if (!node) return;
@@ -145,78 +145,80 @@ export function Composer({
           setEditing(null);
         }}
       />}
-      {aboveInput}
-      <div className={styles.composer}>
-        <textarea
-          ref={inputRef}
-          className={styles.input}
-          value={draft}
-          rows={1}
-          aria-label={m.message}
-          onChange={(event) => onDraft(event.target.value)}
-          onKeyDown={onKeyDown}
-        />
-        <div className={styles.composerBar}>
-          <button
-            type="button"
-            className={`${styles.barButton} ${instructionsEdited ? styles.barButtonActive : ""}`.trim()}
-            aria-label={m.instructions}
-            title={m.instructions}
-            onClick={onOpenInstructions}
-          >
-            <NoteIcon size={15} />
-          </button>
-          <div className={styles.modelAnchor} ref={menuRef}>
+      <div className={styles.composerDock}>
+        {confirmation}
+        <div className={styles.composer}>
+          <textarea
+            ref={inputRef}
+            className={styles.input}
+            value={draft}
+            rows={1}
+            aria-label={m.message}
+            onChange={(event) => onDraft(event.target.value)}
+            onKeyDown={onKeyDown}
+          />
+          <div className={styles.composerBar}>
             <button
               type="button"
-              ref={trigger}
-              className={styles.modelChip}
-              title={modelName ?? m.model}
-              aria-label={m.model}
-              aria-expanded={menu}
-              onClick={() => setMenu((value) => !value)}
+              className={`${styles.barButton} ${instructionsEdited ? styles.barButtonActive : ""}`.trim()}
+              aria-label={m.instructions}
+              title={m.instructions}
+              onClick={onOpenInstructions}
             >
-              <span className={modelName ? undefined : styles.modelMissing}>{modelName ?? m.noModel}</span>
-              <ChevronDownIcon size={12} />
+              <NoteIcon size={15} />
             </button>
-            {menu ? (
-              <div className={styles.modelPanel} role="group" aria-label={m.model}>
-                <button type="button" className={styles.modelPick} onClick={() => {
-                  setMenu(false);
-                  onPickModel();
-                }}>
-                  <span>{m.model}</span>
-                  <span className={styles.modelValue} title={modelName ?? m.noModel}>{modelName ?? m.noModel}</span>
-                  <ChevronDownIcon size={12} />
-                </button>
-                <div className={styles.jobOptions}>
-                  <ToggleSwitch label={m.reviewByChapter} help={m.reviewByChapterHelp} checked={wholeBook} onChange={onWholeBook} />
-                  <label className={styles.budgetField}>
-                    <span>{m.jobBudget}</span>
-                    <input type="number" min="0" step="1" value={budget} onChange={(event) => onBudget(event.target.value)} />
-                  </label>
+            <div className={styles.modelAnchor} ref={menuRef}>
+              <button
+                type="button"
+                ref={trigger}
+                className={styles.modelChip}
+                title={modelName ?? m.model}
+                aria-label={m.model}
+                aria-expanded={menu}
+                onClick={() => setMenu((value) => !value)}
+              >
+                <span className={modelName ? undefined : styles.modelMissing}>{modelName ?? m.noModel}</span>
+                <ChevronDownIcon size={12} />
+              </button>
+              {menu ? (
+                <div className={styles.modelPanel} role="group" aria-label={m.model}>
+                  <button type="button" className={styles.modelPick} onClick={() => {
+                    setMenu(false);
+                    onPickModel();
+                  }}>
+                    <span>{m.model}</span>
+                    <span className={styles.modelValue} title={modelName ?? m.noModel}>{modelName ?? m.noModel}</span>
+                    <ChevronDownIcon size={12} />
+                  </button>
+                  <div className={styles.jobOptions}>
+                    <ToggleSwitch label={m.reviewByChapter} help={m.reviewByChapterHelp} checked={wholeBook} onChange={onWholeBook} />
+                    <label className={styles.budgetField}>
+                      <span>{m.jobBudget}</span>
+                      <input type="number" min="0" step="1" value={budget} onChange={(event) => onBudget(event.target.value)} />
+                    </label>
+                  </div>
                 </div>
-              </div>
+              ) : null}
+            </div>
+            {draft && <CopyMessageButton text={draft} label={m.copyDraft} />}
+            {running ? (
+              <button type="button" className={styles.sendButton} aria-label={m.stop} title={m.stop} onClick={onStop}>
+                <StopIcon size={14} />
+              </button>
+            ) : null}
+            {!running || trimmed ? (
+              <button
+                type="button"
+                className={styles.sendButton}
+                aria-label={m.send}
+                title={m.send}
+                disabled={!trimmed || !canSend}
+                onClick={onSubmit}
+              >
+                <SendIcon size={15} />
+              </button>
             ) : null}
           </div>
-          {draft && <CopyMessageButton text={draft} label={m.copyDraft} />}
-          {running ? (
-            <button type="button" className={styles.sendButton} aria-label={m.stop} title={m.stop} onClick={onStop}>
-              <StopIcon size={14} />
-            </button>
-          ) : null}
-          {!running || trimmed ? (
-            <button
-              type="button"
-              className={styles.sendButton}
-              aria-label={m.send}
-              title={m.send}
-              disabled={!trimmed || !canSend}
-              onClick={onSubmit}
-            >
-              <SendIcon size={15} />
-            </button>
-          ) : null}
         </div>
       </div>
     </>

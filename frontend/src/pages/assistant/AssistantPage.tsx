@@ -8,7 +8,7 @@ import {
   type AssistantUncertainty,
   type TextProposal,
 } from "@/bridge";
-import { Logs, MessageCircleQuestion } from "lucide-react";
+import { Check, ChevronDown, Logs, MessageCircleQuestion } from "lucide-react";
 import { EditIcon, PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
@@ -70,27 +70,35 @@ export function TermPrompt({ item, busy, onConfirm, onLater }: {
   const m = useMessages().assistant;
   const [value, setValue] = useState(item.candidates[0] ?? "");
   return (
-    <form className={styles.termPrompt} onSubmit={event => {
+    <form className={styles.termPrompt} aria-label={m.decideTerm} onSubmit={event => {
       event.preventDefault();
       if (!busy && value.trim()) onConfirm(value.trim());
     }}>
       <details>
-        <summary aria-live="polite">{item.question} <span>{item.work || item.source_label}</span></summary>
-        <div>{item.reason}</div>
-        <div>{item.src}</div>
-        <div>{item.dst}</div>
+        <summary aria-live="polite">
+          <strong>{item.question}</strong>
+          <span title={item.work || item.source_label}>{item.work || item.source_label}</span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
+        <div className={styles.termEvidence}>
+          <div>{item.reason}</div>
+          <div>{item.src}</div>
+          <div>{item.dst}</div>
+        </div>
       </details>
       <div className={styles.termChoices}>
         <div className={styles.termCandidates}>
           {item.candidates.map(word => (
-            <button type="button" className={styles.jobBtn} key={word} title={word} aria-pressed={word === value}
-              onClick={() => setValue(word)}>{word}</button>
+            <button type="button" key={word} title={word} aria-pressed={word === value}
+              onClick={() => setValue(word)}><span>{word}</span></button>
           ))}
         </div>
         <div className={styles.termActions}>
           <input aria-label={m.termDst} value={value} onChange={event => setValue(event.target.value)} />
-          <button type="button" className={styles.jobBtn} disabled={busy} onClick={onLater}>{m.termLater}</button>
-          <button type="submit" className={styles.jobBtnPrimary} disabled={busy || !value.trim()}>{m.decideTerm}</button>
+          <button type="button" disabled={busy} onClick={onLater}>{m.termLater}</button>
+          <button type="submit" disabled={busy || !value.trim()}>
+            <span><Check size={15} aria-hidden="true" />{m.decideTerm}</span>
+          </button>
         </div>
       </div>
     </form>
@@ -484,7 +492,7 @@ export function AssistantPage() {
       onDrop={(event) => void handleDrop(event)}
     >
       <DiscussionContext.Provider value={openDiscussion}>
-      <section className={styles.chat}>
+      <section className={styles.chat} data-confirming={termQuestions.length > 0 || undefined}>
         <header className={styles.header}>
           <h2 className={styles.title} title={title}>
             {title}
@@ -684,7 +692,7 @@ export function AssistantPage() {
         <div className={styles.composerWrap}>
           {message && <p role={success ? "status" : "alert"} className={success ? styles.successNotice : styles.error}>{message}</p>}
           <Composer
-            aboveInput={termPrompt ? (
+            confirmation={termPrompt ? (
               <TermPrompt key={termPrompt.id} item={termPrompt} busy={busy}
                 onConfirm={value => void resolveUncertainty(termPrompt.id, "decide_term", {
                   term_src: termPrompt.term, term_dst: value, work: termPrompt.work, scope: "work",

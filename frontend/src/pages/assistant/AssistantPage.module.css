@@ -724,6 +724,12 @@
   padding: 0 24px 16px;
 }
 
+.composerDock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .composer {
   display: flex;
   flex-direction: column;
@@ -734,8 +740,7 @@
 }
 
 .composer:focus-within {
-  border-color: var(--action);
-  box-shadow: var(--focus-ring);
+  border-color: color-mix(in srgb, var(--action) 48%, transparent);
 }
 
 .input:focus-visible {
@@ -1698,142 +1703,197 @@
 .livePlanList [data-status="failed"] .planMark { color: var(--danger); }
 .livePlanList [data-status="doing"] .planMark { color: var(--ink); font-size: 9px; }
 
-/* Keep the choices and send controls in view when the plan, evidence and draft are all open. */
-.chat:has(.termPrompt, .termReopen) .scroll {
-  flex-basis: 0;
-  min-height: 30px;
+/* Keep the decision and message controls together. Only the transcript,
+   evidence and plan can give up space, never the confirmation buttons. */
+.chat[data-confirming] .scroll {
+  flex: 1 1 0;
 }
 
-.chat:has(.termPrompt, .termReopen) .progressPlan {
+.chat[data-confirming] .progressPlan {
   display: flex;
   flex-direction: column;
   min-height: 34px;
   flex: 0 1 auto;
 }
 
-.composerWrap:has(.termPrompt, .termReopen) {
-  flex: 0 1 auto;
-  min-height: 0;
-}
-
-.composerWrap:has(.termPrompt, .termReopen) .composer {
-  min-height: 86px;
-}
-
-.composerWrap:has(.termPrompt, .termReopen) .composerBar {
+.chat[data-confirming] .composerWrap,
+.chat[data-confirming] .composerBar {
   flex: none;
 }
 
+.chat[data-confirming] .templateList {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.chat[data-confirming] .savedTemplate { flex: none; }
+
 .termPrompt {
-  display: flex;
-  flex-direction: column;
-  min-height: 82px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--panel-soft);
+  padding: 0 14px 6px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-soft) 70%, var(--panel));
   color: var(--ink);
   font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
-.termPrompt details {
-  min-height: 24px;
-  max-height: min(20vh, 154px);
-  overflow-y: auto;
-}
-
 .termPrompt summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.termPrompt summary span,
-.termPrompt details div {
-  color: var(--ink-soft);
-  font-weight: 400;
-  font-size: 12px;
-}
-
-.termPrompt details div {
-  margin-top: 4px;
-}
-
-.termChoices,
-.termCandidates,
-.termActions {
   display: flex;
-  gap: 6px;
   align-items: center;
-  min-width: 0;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
 }
 
-.termChoices {
-  flex: none;
-  margin-top: 8px;
-  gap: 8px 12px;
-}
+.termPrompt summary::-webkit-details-marker { display: none; }
+.termPrompt summary strong { font-size: 14px; font-weight: 600; }
+.termPrompt summary svg { flex: none; margin-left: auto; color: var(--muted); }
+.termPrompt details[open] svg { transform: rotate(180deg); }
 
-.termCandidates {
-  overflow-x: auto;
-  max-width: 100%;
-}
-
-.termActions {
-  flex: 1 0 262px;
-}
-
-.termActions input {
-  flex: 1 1 90px;
-  min-width: 0;
-  border: 1px solid var(--hairline-strong);
-  border-radius: 8px;
-  padding: 3px 8px;
-  color: var(--ink);
-  background: var(--panel);
-  font: inherit;
-}
-
-.termChoices button,
-.termActions input {
-  min-height: 30px;
-  max-width: 100%;
-  height: auto;
-  overflow-wrap: anywhere;
-}
-
-.termCandidates button {
-  flex: none;
+.termPrompt summary span {
+  color: var(--muted);
+  max-width: 40%;
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.termCandidates button[aria-pressed="true"] {
-  border-color: var(--ink);
-  font-weight: 600;
+.termEvidence {
+  max-height: min(15vh, 132px);
+  margin-bottom: 6px;
+  overflow-y: auto;
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+}
+
+.termEvidence > div + div { margin-top: 4px; }
+
+.termChoices,
+.termCandidates,
+.termActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.termCandidates {
+  margin-left: -6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.termCandidates:empty { display: none; }
+
+.termActions {
+  flex: 1 0 min(288px, 100%);
+}
+
+.termActions input {
+  flex: 1 1 100px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--field-border);
+  border-radius: 6px;
+  background: var(--field-bg);
+  color: var(--ink);
+  font: inherit;
+}
+
+.termActions input:focus-visible {
+  border-color: var(--muted);
+  box-shadow: none;
+}
+
+.termChoices button,
+.termReopen {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .termReopen {
-  composes: jobBtnPrimary;
   align-self: flex-end;
+  font-size: 13px;
 }
 
-.composerWrap:has(.termPrompt, .termReopen) .input {
-  min-height: 38px;
-  max-height: 18vh;
+.termCandidates button { max-width: 100%; }
+.termCandidates span {
+  padding: 4px 0 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 2px solid transparent;
+}
+
+.termCandidates button[aria-pressed="true"] span {
+  color: var(--ink);
+  font-weight: 600;
+  border-color: var(--accent);
+}
+
+.termActions button[type="submit"] { padding: 0; }
+.termActions button[type="submit"] span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  min-height: 34px;
+  border-radius: 6px;
+  color: var(--action-fg);
+  background: var(--action);
+  font-weight: 500;
+}
+
+.termChoices button:disabled { opacity: .45; cursor: default; }
+.termChoices button:focus-visible,
+.termReopen:focus-visible,
+.termPrompt summary:focus-visible {
+  box-shadow: none;
+  outline: 1px solid var(--muted);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .termChoices button:enabled:hover,
+  .termReopen:hover,
+  .termPrompt summary:hover svg { color: var(--ink); }
+  .termActions button[type="submit"]:enabled:hover span { background: var(--action-hover); }
+}
+
+.termChoices button:enabled:active,
+.termReopen:active,
+.termPrompt summary:active svg { color: var(--ink); }
+.termActions button[type="submit"]:enabled:active span { background: var(--action-hover); }
+
+.chat[data-confirming] .input {
+  min-height: 40px;
+  max-height: max(40px, 14vh);
 }
 
 @media (max-height: 680px) {
-  .chat:has(.termPrompt, .termReopen) .livePlanList { max-height: 9vh; }
-  .composerWrap:has(.termPrompt, .termReopen) .templateList {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-  }
-  .composerWrap:has(.termPrompt, .termReopen) .savedTemplate { flex: none; }
+  .chat[data-confirming] .livePlanList { max-height: 9vh; }
+  .chat[data-confirming] .composerWrap { padding-bottom: 8px; }
+  .chat[data-confirming] .input { max-height: 56px; }
+  .termEvidence { max-height: calc(3lh + 8px); }
 }
 
 @media (max-height: 576px) {
-  .chat:has(.termPrompt, .termReopen) .scroll { min-height: 0; }
-  .chat:has(.termPrompt, .termReopen) .livePlanList { max-height: 20px; }
+  .chat[data-confirming] .livePlanList { max-height: 20px; }
+  .termEvidence { max-height: 40px; }
+
+  .chat[data-confirming] .input { max-height: 40px; }
 }
