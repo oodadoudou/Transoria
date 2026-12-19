@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import test, { after, before } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+
+const root = fileURLToPath(new URL("../src/", import.meta.url));
+let server;
+let Proposals;
+const stored = new Map();
+
+before(async () => {
+  globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
+  server = await createServer({
+    configFile: false,
+    resolve: { alias: [
+      { find: "@/components/ModalOverlay", replacement: fileURLToPath(new URL("./fixtures/inlineModal.mjs", import.meta.url)) },
+      { find: /^@\//, replacement: root },
+    ] },
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  ({ Proposals } = await server.ssrLoadModule("/src/pages/assistant/Proposals.tsx"));
+});
+after(() => server.close());
+
+const proposal = (n, extra = {}) => ({
+  id: `p${n}`, kind: "text", status: "pending", source: "1", source_label: "Book", segment_id: `1/0:${n}`,
+  src: "원문", original_dst: `旧句子${n}`, suggested_dst: `新句子${n}`, issue: "mistranslation", reason: "", ...extra,
+});
+const question = (n) => ({
+  id: `q${n}`, status: "open", source: "1", source_label: "Book", segment_id: `1/0:${n}`, question: "?", src: "원문", dst: `译文${n}`,
+  candidates: [], reason: "",
+});
+const draw = (props) => renderToStaticMarkup(createElement(Proposals, {
+  sessionId: "s", rejected: [], notice: null, blocked: false, proposals: [], uncertainties: [], busy: false,
+  onResolve() {}, onAcceptQuestions() {}, onClose() {}, ...props,
+}));
+const cards = (html) => html.match(/<article/g)?.length ?? 0;
+const many = (make) => Array.from({ length: 3000 }, (_, n) => make(n));
+
+for (const [name, props] of [
+  ["suggestions", { proposals: many(proposal) }],
+  ["conflicts", { proposals: many((n) => proposal(n, { conflict_dst: "别的" })) }],
+  ["competing versions", { proposals: many((n) => proposal(n, { alternative: true, segment_id: `1/0:${n >> 1}` })) }],
+  ["questions", { initialTab: "uncertainties", uncertainties: many(question) }],
+]) {
+  test(`a whole book of ${name} draws only the first cards but keeps every place and count`, () => {
+    const html = draw(props);
+    assert.ok(cards(html) > 0 && cards(html) <= 20, `${cards(html)} cards drawn`);
+    assert.equal(html.match(/slotEmpty/g).length + cards(html), 3000);
+    assert.match(html, /3000/);
+  });
+}
+
+test("the card being read and the card last selected are drawn wherever they are", () => {
+  stored.set("transoria.assistant.review.s", JSON.stringify({
+    anchor: "p2500", offsets: { pending: 99999 }, resume: { pending: { unit: "p1700", past: 10 } },
+  }));
+  const html = draw({ proposals: many(proposal) });
+  stored.clear();
+  assert.match(html, /data-unit="p2500"/);
+  assert.match(html, /data-unit="p1700"/);
+  assert.ok(cards(html) <= 20);
+});

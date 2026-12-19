@@ -29,9 +29,11 @@ interface ReviewView {
   selected: string[];
   anchor: string | null;
   offsets: Partial<Record<ReviewFilter | "uncertainties", number>>;
+  /** The first visible card and how far it is scrolled past the top; heights above it are only estimates. */
+  resume: Partial<Record<ReviewFilter | "uncertainties", { unit: string; past: number }>>;
 }
 
-const defaults: ReviewView = { open: false, tab: "proposals", filter: "pending", expanded: [], selected: [], anchor: null, offsets: {} };
+const defaults: ReviewView = { open: false, tab: "proposals", filter: "pending", expanded: [], selected: [], anchor: null, offsets: {}, resume: {} };
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
@@ -48,6 +50,7 @@ export function readReviewView(sessionId: string, defaultTab: ReviewTab = "propo
       selected: stringList(data.selected),
       anchor: typeof data.anchor === "string" ? data.anchor : null,
       offsets: data.offsets ?? {},
+      resume: data.resume ?? {},
     };
   } catch {
     return { ...defaults, tab: defaultTab };
@@ -59,6 +62,7 @@ export function saveReviewView(sessionId: string, patch: Partial<ReviewView>) {
     const previous = readReviewView(sessionId);
     localStorage.setItem("transoria.assistant.review." + sessionId, JSON.stringify({
       ...previous, ...patch, offsets: { ...previous.offsets, ...patch.offsets },
+      resume: { ...previous.resume, ...patch.resume },
     }));
   } catch {
     // The review records themselves are stored by the backend.

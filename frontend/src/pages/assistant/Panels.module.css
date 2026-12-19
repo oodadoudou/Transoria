@@ -122,8 +122,22 @@
   gap: 4px;
 }
 
-.batch > .card + .card {
+.batch > .slot + .slot,
+.batch > .slot + .slotEmpty,
+.batch > .slotEmpty + .slot,
+.batch > .slotEmpty + .slotEmpty {
   margin-left: 12px;
+}
+
+.slot,
+.slotEmpty {
+  flex: none;
+}
+
+.slotEmpty {
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--panel);
 }
 
 .cardHead {

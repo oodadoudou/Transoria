@@ -1,7 +1,7 @@
 import { discussionKey } from "./discussionTopic";
 import { AskButton, DiscussionContext } from "./DiscussionContext";
 import { BookA } from "lucide-react";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
 import { Button } from "@/components/Button";
 import { CheckIcon, CloseIcon, EditIcon } from "@/components/Icon";
@@ -11,6 +11,7 @@ import { nameReplacement } from "./nameReplacement";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { splitDiff } from "../translation/AiReviewPanel";
 import { Action, BatchCard, ProposalCard, type Resolve } from "./ProposalCard";
+import { ReviewSlot } from "./ReviewSlot";
 import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewFilter, type ReviewTab } from "./reviewView";
 import styles from "./Panels.module.css";
 
@@ -40,6 +41,15 @@ interface ProposalsProps {
 }
 
 const ISSUE_ORDER: ReviewIssue[] = ["name", "gender", "pronoun", "omission", "mistranslation", "address", "style", "residue", "other"];
+
+const FIRST_CARDS = 12;
+const CARD_HEIGHT = 132;
+const QUESTION_HEIGHT = 190;
+const SAVE_SCROLL_MS = 200;
+
+function unitNode(list: Element | null, key: string) {
+  return list?.querySelector<HTMLElement>(`[data-unit="${CSS.escape(key)}"]`);
+}
 
 type Entry = { kind: "single"; item: AssistantProposal } | { kind: "batch"; name: string; items: AssistantProposal[] };
 
@@ -171,14 +181,19 @@ export function Proposals({
   const briefNotice = notice && !notice.includes("\n") && notice.length <= 64;
   const positionKey = tab === "uncertainties" ? tab : filter;
   const restored = useRef("");
+  const resume = useMemo(() => readReviewView(sessionId).resume[positionKey], [sessionId, positionKey]);
   const count = tab === "uncertainties" ? uncertainties.length : counts[filter];
   useLayoutEffect(() => {
     if (!count || !listRef.current || restored.current === positionKey) return;
     const node = listRef.current;
-    const target = readReviewView(sessionId).offsets[positionKey] ?? 0;
+    const saved = readReviewView(sessionId);
+    const target = saved.offsets[positionKey] ?? 0;
     const restore = () => {
       if (target > 0 && node.scrollHeight <= node.clientHeight) return false;
-      node.scrollTop = target;
+      const unit = target > 0 && resume ? unitNode(node, resume.unit) : null;
+      node.scrollTop = unit
+        ? node.scrollTop + unit.getBoundingClientRect().top - node.getBoundingClientRect().top + resume!.past
+        : target;
       restored.current = positionKey;
       return true;
     };
@@ -190,12 +205,30 @@ export function Proposals({
     observer.observe(node);
     return () => observer.disconnect();
   }, [sessionId, positionKey, count]);
-  const rememberScroll = () => {
-    if (listRef.current && restored.current === positionKey)
-      saveReviewView(sessionId, { offsets: { [positionKey]: listRef.current.scrollTop } });
+  const scrollTimer = useRef(0);
+  const saveScroll = () => {
+    window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = 0;
+    const node = listRef.current;
+    if (!node || restored.current !== positionKey) return;
+    const top = node.getBoundingClientRect().top;
+    const first = [...node.querySelectorAll<HTMLElement>("[data-unit]")].find((unit) => unit.getBoundingClientRect().bottom > top);
+    saveReviewView(sessionId, {
+      offsets: { [positionKey]: node.scrollTop },
+      ...(first && { resume: { [positionKey]: { unit: first.dataset.unit!, past: top - first.getBoundingClientRect().top } } }),
+    });
   };
+  const rememberScroll = () => {
+    if (!scrollTimer.current) scrollTimer.current = window.setTimeout(() => saveScrollRef.current(), SAVE_SCROLL_MS);
+  };
+  const saveScrollRef = useRef(saveScroll);
+  saveScrollRef.current = saveScroll;
+  useLayoutEffect(() => () => {
+    if (scrollTimer.current) saveScrollRef.current();
+  }, []);
   const changeView = (nextTab: ReviewTab, nextFilter = filter) => {
     if (nextTab === tab && nextFilter === filter) return;
+    if (scrollTimer.current) saveScroll();
     restored.current = "";
     setSelected(new Set());
     setAnchor(null);
@@ -277,6 +310,13 @@ export function Proposals({
     setAnchor(next?.key ?? null);
   };
 
+  const follow = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!anchor || follow.current !== anchor) return;
+    follow.current = null;
+    unitNode(listRef.current, anchor)?.scrollIntoView({ block: "nearest" });
+  }, [anchor]);
+
   const keyboard = tab === "proposals" && filter === "pending";
   const latest = useRef({ units, selected, anchor, resolveSelected, select, onClose, keyboard, blocked });
   latest.current = { units, selected, anchor, resolveSelected, select, onClose, keyboard, blocked };
@@ -317,7 +357,9 @@ export function Proposals({
       } else {
         pick(target, { shiftKey: false, metaKey: false, ctrlKey: false });
       }
-      listRef.current?.querySelector(`[data-unit="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
+      const node = unitNode(listRef.current, target);
+      if (node) node.scrollIntoView({ block: "nearest" });
+      else follow.current = target;
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -352,18 +394,27 @@ export function Proposals({
     saveReviewView(sessionId, { expanded: [...next] });
   };
   const onSelectOf = (key: string) => (event: MouseEvent) => select(key, event);
-  const card = (item: AssistantProposal) => (
-    <ProposalCard
-      key={item.kind === "text" && item.conflict_dst !== undefined ? JSON.stringify([item.id, item.conflict_dst]) : item.id}
-      unitKey={item.id}
-      item={item}
-      selector={item.kind === "text" ? check(item.id) : null}
-      selected={selected.has(item.id)}
-      onSelect={onSelectOf(item.id)}
-      busy={busy}
-      onResolve={onResolve}
-      onLocate={item.kind === "text" ? locateFor?.(item) : undefined}
-    />
+  let drawn = 0;
+  const slot = (key: string, unit: string, content: () => ReactNode, height = CARD_HEIGHT) => (
+    <ReviewSlot key={key} height={height} eager={drawn++ < FIRST_CARDS} pinned={unit === anchor || unit === resume?.unit}>
+      {content}
+    </ReviewSlot>
+  );
+  const card = (item: AssistantProposal) => slot(
+    item.kind === "text" && item.conflict_dst !== undefined ? JSON.stringify([item.id, item.conflict_dst]) : item.id,
+    item.id,
+    () => (
+      <ProposalCard
+        unitKey={item.id}
+        item={item}
+        selector={item.kind === "text" ? check(item.id) : null}
+        selected={selected.has(item.id)}
+        onSelect={onSelectOf(item.id)}
+        busy={busy}
+        onResolve={onResolve}
+        onLocate={item.kind === "text" ? locateFor?.(item) : undefined}
+      />
+    ),
   );
 
   return (
@@ -430,14 +481,14 @@ export function Proposals({
           </div>
         )}
         {briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
-        <div key={positionKey} className={styles.proposalsList} ref={listRef} onScroll={rememberScroll}>
+        <div key={positionKey} className={styles.proposalsList} ref={listRef} data-review-list onScroll={rememberScroll}>
           {notice && !briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
           {tab === "uncertainties" ? <>
             {uncertainties.length === 0 ? <p className={styles.empty}>{m.noUncertainties}</p> : null}
-            {uncertainties.map((item) => (
-              <UncertaintyCard key={questionKey(item)} item={item} busy={busy} onResolve={onResolveUncertainty}
+            {uncertainties.map((item) => slot(questionKey(item), questionKey(item), () => (
+              <UncertaintyCard unitKey={questionKey(item)} item={item} busy={busy} onResolve={onResolveUncertainty}
                 selector={item.status === "open" ? check(questionKey(item)) : null} />
-            ))}
+            ), QUESTION_HEIGHT))}
           </> : <>
             {complete ? (
               <div className={styles.reviewComplete}>
@@ -483,17 +534,19 @@ export function Proposals({
                     const key = batchKey(entry.name, entry.items);
                     return (
                       <div key={key} className={styles.batch}>
-                        <BatchCard
-                          name={entry.name}
-                          items={entry.items}
-                          unitKey={key}
-                          expanded={expanded.has(key)}
-                          onToggle={() => toggle(key)}
-                          selected={selected.has(key)}
-                          onSelect={onSelectOf(key)}
-                          busy={busy}
-                          onResolve={onResolve}
-                        />
+                        {slot(key, key, () => (
+                          <BatchCard
+                            name={entry.name}
+                            items={entry.items}
+                            unitKey={key}
+                            expanded={expanded.has(key)}
+                            onToggle={() => toggle(key)}
+                            selected={selected.has(key)}
+                            onSelect={onSelectOf(key)}
+                            busy={busy}
+                            onResolve={onResolve}
+                          />
+                        ))}
                         {expanded.has(key) ? entry.items.map(card) : null}
                       </div>
                     );
@@ -516,12 +569,13 @@ function repeatsReplacement(candidate: string, before: string, replacements: str
 }
 
 function UncertaintyCard({
-  item, selector,
+  item, selector, unitKey,
   busy,
   onResolve,
 }: {
   item: AssistantUncertainty;
-  selector: React.ReactNode;
+  unitKey: string;
+  selector: ReactNode;
   busy: boolean;
   onResolve?: ResolveUncertainty;
 }) {
@@ -556,7 +610,7 @@ function UncertaintyCard({
   const resolve = !resolved && mode === "none" ? onResolve : undefined;
 
   return (
-    <article className={`${styles.card} ${styles.doubtCard} ${resolved ? styles.cardDone : ""}`.trim()}>
+    <article data-unit={unitKey} className={`${styles.card} ${styles.doubtCard} ${resolved ? styles.cardDone : ""}`.trim()}>
       <div className={styles.cardHead}>
         {!isRange && selector}
         <h3 className={styles.uncertaintyQuestion} title={item.source_label}>

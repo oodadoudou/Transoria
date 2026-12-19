@@ -12,8 +12,10 @@ import {
   type AssistantTermDecision,
   type AssistantUsage,
 } from "@/bridge";
+import { reloadGate } from "./reloadGate";
 
 const POLL_MS = 700;
+const RELOAD_PAUSE_MS = 3000;
 const EMPTY_USAGE: AssistantUsage = { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0 };
 const LAST_SESSION_KEY = "transoria.assistant.session";
 
@@ -38,7 +40,7 @@ function lastSession(): string | null {
   }
 }
 
-export function useAssistantSession(onProposed: () => void, onUncertainties?: () => void) {
+export function useAssistantSession(onProposed: () => Promise<void>, onUncertainties?: () => Promise<void>) {
   const [sessions, setSessions] = useState<AssistantSessionSummary[]>([]);
   const [sessionId, setSessionIdState] = useState<string | null>(null);
   const [events, setEvents] = useState<AssistantEvent[]>([]);
@@ -68,6 +70,10 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
   onProposedRef.current = onProposed;
   const onUncertaintiesRef = useRef(onUncertainties);
   onUncertaintiesRef.current = onUncertainties;
+  const [reloads] = useState(() => ({
+    proposals: reloadGate(() => onProposedRef.current(), RELOAD_PAUSE_MS),
+    uncertainties: reloadGate(() => onUncertaintiesRef.current?.(), RELOAD_PAUSE_MS),
+  }));
 
   const setSessionId = useCallback((id: string | null) => {
     if (activeSession.current !== id) {
@@ -105,14 +111,14 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     if (fresh.length > 0) {
       setEvents((current) => [...current, ...fresh]);
       if (fresh.some((event) => (event.kind === "proposals" && event.count > 0) || event.kind === "job_summary")) {
-        onProposedRef.current();
+        reloads.proposals.request(!poll.running);
       }
       if (fresh.some((event) => event.kind === "uncertainties" || event.kind === "job_summary")) {
-        onUncertaintiesRef.current?.();
+        reloads.uncertainties.request(!poll.running);
       }
     }
     const done = poll.doing.done ?? 0;
-    if (done > 0 && done !== doneRef.current) onProposedRef.current();
+    if (done > 0 && done !== doneRef.current) reloads.proposals.request(!poll.running);
     doneRef.current = done;
     setRunning(poll.running);
     setActivity(poll.activity);
@@ -125,7 +131,7 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
     setJob(poll.job ?? null);
     setAmbiguousWorks(poll.ambiguous_works ?? []);
     setTermDecisions(poll.term_decisions ?? []);
-  }, []);
+  }, [reloads]);
 
   const pollSession = useCallback(async (id: string, cursor: number) => {
     const version = generation.current;
@@ -160,8 +166,10 @@ export function useAssistantSession(onProposed: () => void, onUncertainties?: ()
       .catch((err) => !cancelled && setError(errorText(err)));
     return () => {
       cancelled = true;
+      reloads.proposals.cancel();
+      reloads.uncertainties.cancel();
     };
-  }, [sessionId, pollSession]);
+  }, [sessionId, pollSession, reloads]);
 
   useEffect(() => {
     if (!sessionId || !running) return;

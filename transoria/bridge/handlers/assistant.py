@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from transoria.bridge.call_lock import released
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
 from transoria.bridge.handlers.assistant_apply import (
@@ -32,6 +33,7 @@ from transoria.bridge.handlers.assistant_apply import (
     reconcile_pending,
     restore_superseded,
     undone_texts,
+    warm_books,
 )
 from transoria.bridge.handlers.assistant_discussion import build_discussion_handler
 from transoria.bridge.handlers.assistant_log import (
@@ -1338,6 +1340,7 @@ def build_assistant_handlers(
             before = session.usage
         if prepared is None:
             emit(session, "doing", {"what": "loading"})
+            warm_books(sources)
         with session.store_lock:
             if prepared is None:
                 workspace, errors = load_workspace(service, sources, tasks)
@@ -1517,6 +1520,7 @@ def build_assistant_handlers(
                     _run_job_worker(session, saved, backoff_base=backoff_base)
                     return
         emit(session, "doing", {"what": "loading"})
+        warm_books(sources)
         with session.store_lock:
             workspace, errors = load_workspace(service, sources, tasks)
             workspace.decisions = tuple(store.read_uncertainties(session)[1])
@@ -1861,7 +1865,19 @@ def build_assistant_handlers(
             )
         return session.summary()
 
+    def unlocked(read: Callable[[Mapping[str, object]], dict[str, object]]) -> Callable[[Mapping[str, object]], dict[str, object]]:
+        """Reads wait for store_lock, which a worker can hold for seconds on a long book; other pages must not wait too."""
+        def handler(payload: Mapping[str, object]) -> dict[str, object]:
+            with released():
+                return read(payload)
+        return handler
+
     def poll(payload: Mapping[str, object]) -> dict[str, object]:
+        settings = service.settings_store.load_all().assistant
+        with released():
+            return read_poll(payload, settings)
+
+    def read_poll(payload: Mapping[str, object], settings: AssistantSettings) -> dict[str, object]:
         session = session_of(payload)
         cursor = payload.get("cursor")
         after = cursor if isinstance(cursor, int) and cursor >= 0 else 0
@@ -1884,16 +1900,15 @@ def build_assistant_handlers(
                     "backup": session.backup,
                 }
             job = store.read_job(session)
-            prop_items, _ = store.read_proposals(session)
-            unc_items, decisions = store.read_uncertainties(session)
+            pending, open_questions, decisions = store.review_state(session)
         _, ambiguous = suggest_workspace_roles(sources)
         return {
             **snapshot_base,
-            "identity": _effective_identity(service.settings_store.load_all().assistant, session),
+            "identity": _effective_identity(settings, session),
             "job": job.snapshot() if job else None,
             "ambiguous_works": ambiguous,
-            "pending_proposals": sum(1 for item in prop_items if item.get("status") == "pending"),
-            "uncertainty_count": sum(1 for item in visible_uncertainties(unc_items) if item.get("status") == "open"),
+            "pending_proposals": pending,
+            "uncertainty_count": open_questions,
             "term_decisions": decisions,
         }
 
@@ -1939,7 +1954,10 @@ def build_assistant_handlers(
                 session = store.load(session_id)
             except BridgeError:
                 continue
-            with session.discussion_lock, session.lock:
+            if session.running:
+                continue
+            # A read still under way would keep its file open, and Windows could not remove it.
+            with session.discussion_lock, session.store_lock, session.lock:
                 if session.running or session.discussions:
                     continue
                 store.delete(session_id)
@@ -2992,14 +3010,14 @@ def build_assistant_handlers(
         "assistant.sessions": sessions,
         "assistant.rename": rename,
         "assistant.delete": delete,
-        "assistant.resolve_sources": resolve_sources,
+        "assistant.resolve_sources": unlocked(resolve_sources),
         "assistant.set_sources": set_sources,
         "assistant.set_relations": set_relations,
         "assistant.relocate_source": relocate_source,
         "assistant.set_backup": set_backup,
         "assistant.set_identity": set_identity,
-        "assistant.proposals": proposals,
-        "assistant.uncertainties": uncertainties,
+        "assistant.proposals": unlocked(proposals),
+        "assistant.uncertainties": unlocked(uncertainties),
         "assistant.resolve_uncertainty": resolve_uncertainty,
         "assistant.job_action": job_action,
         "assistant.request_log": lambda payload: request_log(session_of(payload), payload),

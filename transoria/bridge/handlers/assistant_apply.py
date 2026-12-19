@@ -9,6 +9,7 @@ import shutil
 import uuid
 import zipfile
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -63,6 +64,14 @@ def _task_text_hash(items: Sequence[Mapping[str, object]]) -> str:
         digest.update(json.dumps(row, ensure_ascii=False).encode("utf-8"))
         digest.update(b"\n")
     return digest.hexdigest()
+
+
+def warm_books(sources: Sequence[Mapping[str, object]]) -> None:
+    """Parse into the book cache before taking a lock; load_workspace still reports any failure."""
+    for source in sources:
+        if source.get("kind") in {"epub", "txt"} and source.get("path"):
+            with suppress(OSError, ValueError, KeyError, zipfile.BadZipFile):
+                load_book(Path(str(source["path"])))
 
 
 def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object]], tasks: TaskAccess) -> tuple[Workspace, list[str]]:
@@ -802,4 +811,4 @@ def _change_label(kind: str, group: Sequence[Mapping[str, object]]) -> str:
     return named
 
 
-__all__ = ["Applier", "ApplyResult", "BOOK_KINDS", "TABLE_KINDS", "TaskAccess", "language", "load_workspace"]
+__all__ = ["Applier", "ApplyResult", "BOOK_KINDS", "TABLE_KINDS", "TaskAccess", "language", "load_workspace", "warm_books"]

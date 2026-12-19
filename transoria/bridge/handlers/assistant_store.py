@@ -183,6 +183,9 @@ class Session:
     # One-shot handoff while in-flight reviews drain. Never restart on session load.
     resume_terms_for: str = ""
 
+    # Counts and term decisions for polling, keyed by the files they came from, under store_lock.
+    review_state: tuple[object, tuple[int, int, list[dict[str, object]]]] | None = None
+
     # Published text changes since the active worker loaded its workspace, under store_lock.
     text_updates: list[tuple[str, str, str, dict[str, str]]] = field(default_factory=list)
 
@@ -459,13 +462,30 @@ class SessionStore:
             self._live.pop(session_id, None)
         shutil.rmtree(self.directory(session_id), ignore_errors=True)
 
+    @staticmethod
+    def _stamp(path: Path) -> tuple[int, ...] | None:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    def review_state(self, session: Session) -> tuple[int, int, list[dict[str, object]]]:
+        """Pending proposals, open questions and term decisions; the caller holds store_lock."""
+        stamp = tuple(self._stamp(session.directory / name) for name in (PROPOSALS_FILE, UNCERTAINTIES_FILE))
+        if session.review_state is None or session.review_state[0] != stamp:
+            items, _ = self.read_proposals(session)
+            questions, decisions = self.read_uncertainties(session)
+            session.review_state = stamp, (
+                sum(item.get("status") == "pending" for item in items),
+                sum(item.get("status") == "open" for item in visible_uncertainties(questions)),
+                decisions,
+            )
+        return session.review_state[1]
+
     def proposal_version(self, session: Session, book: str) -> tuple[object, ...]:
         """Inputs to read_proposals for one book, including live protection of aliases and core names."""
-        try:
-            info = (session.directory / PROPOSALS_FILE).stat()
-            stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        except FileNotFoundError:
-            stamp = None
+        stamp = self._stamp(session.directory / PROPOSALS_FILE)
         relations = [(source.get("core_relations"), source.get("relation_drafts"))
                      for source in session.sources if str(source["id"]) == book]
         return stamp, json.dumps(relations, ensure_ascii=False)
