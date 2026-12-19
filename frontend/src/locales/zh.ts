@@ -1823,6 +1823,7 @@ export const zh: Messages = {
     checkPassages: "按要求核查文本",
     summarizeFindings: "汇总检查结果",
     awaitingModel: "等待模型回复",
+    awaitingMinutes: "等待模型回复 {n} 分钟",
     steeringPending: "{n} 条补充要求待处理",
     stoppingTurn: "正在停止",
     jobRunning: "任务进行中",

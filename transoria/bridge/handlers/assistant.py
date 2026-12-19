@@ -1888,9 +1888,9 @@ def build_assistant_handlers(
                     **session.summary(),
                     "events": [event for event in session.events if int(event.get("seq", 0)) > after],
                     "cursor": len(session.events),
-                    "doing": {**session.doing, "pending_steering": sum(
-                        seq > session.steering_seen for seq, _ in session.steering
-                    )} if session.steering else dict(session.doing),
+                    "doing": {**session.doing, **({"silent_seconds": quiet} if (quiet := session.slots.silence()) else {}),
+                              **({"pending_steering": sum(seq > session.steering_seen for seq, _ in session.steering)}
+                                 if session.steering else {})},
                     "activity": dict(session.activity) or None,
                     "stopping": session.running and session.stop.is_set(),
                     "usage": session.usage.to_dict(),

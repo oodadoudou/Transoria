@@ -806,6 +806,7 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
   };
   usage: AssistantUsage;
   context_tokens: number;
+    silent_seconds?: number;
   context_window: number;
   sources: AssistantSource[];
   backup: boolean | null;

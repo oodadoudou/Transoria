@@ -1271,6 +1271,7 @@ export interface Messages {
     checkPassages: string;
     summarizeFindings: string;
     awaitingModel: string;
+    awaitingMinutes: string;
     steeringPending: string;
     stoppingTurn: string;
     jobRunning: string;

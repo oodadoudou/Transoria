@@ -28,6 +28,12 @@ class RequestSlots:
     lock: threading.Lock = field(default_factory=threading.Lock)
     active: int = 0
     waiting: int = 0
+    quiet_since: float = 0.0
+
+    def silence(self) -> int:
+        """Seconds with requests out and none answered."""
+        with self.lock:
+            return int(time.monotonic() - self.quiet_since) if self.active else 0
 
 
 @dataclass
@@ -47,6 +53,8 @@ class SharedClient:
             while True:
                 with slots.lock:
                     if slots.active < limit and (priority or not slots.waiting):
+                        if not slots.active:
+                            slots.quiet_since = time.monotonic()
                         slots.active += 1
                         slots.waiting -= int(priority)
                         acquired = True
@@ -59,6 +67,7 @@ class SharedClient:
             with slots.lock:
                 if acquired:
                     slots.active -= 1
+                    slots.quiet_since = time.monotonic()
                 elif priority:
                     slots.waiting -= 1
 

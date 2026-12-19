@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from transoria.llm.client import LlmRequestError
+from transoria.llm.retry import is_transient_llm_error
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage
 from transoria.runtime.rate_limit import RequestGuard, request_guard
@@ -646,7 +647,7 @@ def build_job(
 
 
 def _is_transient_error(exc: LlmRequestError) -> bool:
-    if getattr(exc, "retryable", False):
+    if getattr(exc, "retryable", False) or is_transient_llm_error(exc):
         return True
     status = getattr(exc, "status_code", None)
     if status in {408, 429, 500, 502, 503, 504}:

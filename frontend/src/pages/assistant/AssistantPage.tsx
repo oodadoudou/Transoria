@@ -40,6 +40,8 @@ type Pending =
   | { sessionId: string; action: "edit"; uid: string; dst: string };
 
 function saveAssistant<K extends keyof AssistantSettings>(key: K, value: AssistantSettings[K]) {
+const SLOW_REPLY_SECONDS = 120;
+
   const store = useSettingsStore.getState();
   store.updateField("assistant", key, value);
   void store.saveNow("assistant");
@@ -471,6 +473,7 @@ export function AssistantPage() {
         running: messages.status.running,
         paused: messages.status.paused,
         completed: messages.status.completed,
+  const silence = session.doing.silent_seconds ?? 0;
         partial: m.jobPartial,
         pending_confirm: m.jobPendingConfirm,
         cancelled: m.jobCancelled,
@@ -483,6 +486,8 @@ export function AssistantPage() {
     <div
       className={`${styles.page} ${dragging ? styles.pageDragging : ""}`.trim()}
       onDragOver={(event) => {
+  else if (ownsJob && job.status === "running" && silence >= SLOW_REPLY_SECONDS)
+    jobStatusLabel = format(m.awaitingMinutes, { n: Math.floor(silence / 60) });
         event.preventDefault();
         if (!session.running) setDragging(true);
       }}
