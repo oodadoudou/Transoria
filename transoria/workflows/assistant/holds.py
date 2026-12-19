@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from difflib import SequenceMatcher
 
+from transoria.workflows.assistant.merge import merge
 from transoria.workflows.assistant.renames import is_rename
 from transoria.workflows.translation.review import name_in_source
 
@@ -132,6 +134,48 @@ def card_olds(card: Mapping[str, object]) -> set[str]:
     dst = str(card.get("dst") or "")
     return {old for text in card.get("replacements") or () for name in card.get("candidates") or ()
             if name in str(text) and (old := old_name({"original_dst": dst, "suggested_dst": text, "term_to": name}))}
+
+
+def _refreshed(place: dict[str, object], card: Mapping[str, object], text: str) -> dict[str, object] | None:
+    """A waiting place on its present text, or None when the text no longer holds what the card doubts."""
+    if text == place["dst"]:
+        return place
+    if usages := card.get("usages"):
+        return {**place, "dst": text} if any(use["text"] in text for use in usages[1:]) else None
+    options = [option for old in place.get("replacements") or ()
+               if (option := merge(place["dst"], [text, old])) is not None and option != text]
+    return {**place, "dst": text, "replacements": options} if options else None
+
+
+def next_place(card: dict[str, object], live: Callable[[str], str | None]) -> dict[str, object] | None:
+    """After one place of a shared doubt is settled, the same doubt pointed at the next one still in the text."""
+    waiting = card.pop("places", None) or []
+    changes = [(str(card["dst"]), str(card.get("resolution") or ""))]
+    places = []
+    for place in waiting:
+        text = live(str(place["segment_id"])) or str(place["dst"])
+        changes.append((str(place["dst"]), text))
+        if kept := _refreshed(place, card, text):
+            places.append(kept)
+    if not places:
+        return None
+    rest = {k: v for k, v in card.items() if k not in {
+        "resolution", "resolved_by", "evidence", "context_segment_id", "context_quote", "model_reply"}}
+    following = {**rest, "id": uuid.uuid4().hex[:12], "status": "open", **places[0],
+                 **({"places": places[1:]} if places[1:] else {})}
+    if card.get("usages"):
+        usages = [{**use, "count": use["count"] + sum((use["text"] in new) - (use["text"] in old) for old, new in changes),
+                   **({"src": following["src"], "dst": following["dst"], "before": "", "after": ""}
+                      if use["text"] in following["dst"] else {})} for use in card["usages"]]
+        following["usages"] = [use for use in usages if use["count"] > 0]
+        following["reason"] = spelling_reason(following["usages"])
+        following["candidates"] = [use["text"] for use in following["usages"]]
+    return following
+
+
+def spelling_reason(usages: Sequence[Mapping[str, object]]) -> str:
+    counts = "、".join(f"「{use['text']}」{use['count']} 处" for use in usages[1:])
+    return f"同一原文姓名还出现了{counts}。确认后逐处生成待审建议。"
 
 
 def narrows(row: Mapping[str, object], term: str) -> bool:

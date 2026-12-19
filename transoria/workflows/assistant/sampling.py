@@ -195,7 +195,11 @@ def _clue(edit: ReviewSuggestion, src: str) -> tuple[str, str] | None:
     row = {**edit.to_dict(), "kind": "text", "src": src}
     term = edit.term if name_in_source(edit.term, src) and len(edit.term) >= 2 else ""
     if change := correction(row):
-        return change.old, term
+        old, before, at = change.old, edit.original_dst, edit.original_dst.index(change.old)
+        if not term and at and before[at - 1].isalpha() and edit.suggested_dst[at:at + 1] == before[at - 1]:
+            # 哥几个 → 哥哥们: the letter both share may belong to the replaced word, and 几个 alone means something else.
+            old = before[at - 1] + old
+        return old, term
     if not is_rename(row):
         return None
     # Anchor both ends on the entire proposed name. A shared surname can otherwise

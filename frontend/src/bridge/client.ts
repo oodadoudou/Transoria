@@ -632,8 +632,18 @@ export interface AssistantJobSnapshot {
   updated_at: string;
 }
 
+export interface AssistantTermUsage {
+  text: string;
+  count: number;
+  src: string;
+  dst: string;
+  before: string;
+  after: string;
+}
+
 export interface AssistantUncertainty {
   consistency?: boolean;
+  usages?: AssistantTermUsage[];
   bulk_dst?: string;
   origin: "alignment" | "model";
   alignment_end_id?: string;
@@ -796,6 +806,7 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
   cursor: number;
   doing: {
     pending_steering?: number;
+    silent_seconds?: number;
     text?: string;
     what?: "reply" | "thinking" | "tool" | "loading" | "compacting" | "job";
     tool?: AssistantTool;
@@ -806,7 +817,6 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
   };
   usage: AssistantUsage;
   context_tokens: number;
-    silent_seconds?: number;
   context_window: number;
   sources: AssistantSource[];
   backup: boolean | null;

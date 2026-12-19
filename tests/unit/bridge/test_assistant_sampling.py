@@ -276,7 +276,7 @@ def test_sample_search_limits_consistent_hits_and_preserves_ambiguous_names_afte
     assert BookSample.from_dict(legacy).focus == book.focus
 
 
-def test_repeated_term_challenge_opens_one_question_across_batches_and_resume(tmp_path, monkeypatch):
+def test_a_decision_on_one_doubted_place_holds_for_the_rest_of_the_sample_and_a_deep_review(tmp_path, monkeypatch):
     from transoria.workflows.assistant import sampling
 
     segments = [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(100)]
@@ -290,24 +290,13 @@ def test_repeated_term_challenge_opens_one_question_across_batches_and_resume(tm
     transport = QueuedTransport([reply(0, "异能者"), reply(20, "超能力者"), reply(40, "异能者")])
     env = _env(tmp_path, transport, segments)
     sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
-    assert env.wait(sid)["job"]["status"] == "paused"
+    assert env.wait(sid)["job"]["pause_reason"] == "budget_exceeded"
     [first] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
-    assert first["consistency"] and "100" in first["reason"] and "bulk_dst" not in first
-    import pytest
-
-    from transoria.bridge.errors import BridgeError
-
-    assert env.wait(sid)["job"]["pause_reason"] == "term_confirmation"
-    with pytest.raises(BridgeError, match="术语确认"):
-        env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
-    with pytest.raises(BridgeError, match="术语确认"):
-        env.send_with("深度校对", session_id=sid, mode="proofread")
+    assert not first.get("consistency") and "100" in first["missing_evidence"] and "bulk_dst" not in first
     assert len(_requests(tmp_path)) == 1
     decision = env.call("resolve_uncertainty", {"session_id": sid, "id": first["id"], "action": "decide_term",
                                                "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})
     assert decision["term_decisions"][0]["dst"] == "哨兵"
-    assert env.wait(sid)["job"]["pause_reason"] == "budget_exceeded"
-    assert len(_requests(tmp_path)) == 1
     env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
     assert env.wait(sid)["job"]["status"] == "completed"
     [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
@@ -345,8 +334,7 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
     from transoria.workflows.assistant import sampling
 
     monkeypatch.setattr(sampling, "draw", lambda _, rate: (
-        sampling.BookSample(300, {"1/0:0"}), {f"1/0:{i}" for i in range(60)}))
-    # Two requests launch before a term question pauses the third.
+        sampling.BookSample(300, {"1/0:0"}), {f"1/0:{i}" for i in range(80)}))
     monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 2)
     ready, decided = threading.Event(), threading.Event()
 
@@ -355,7 +343,7 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
             result = await super().execute(*args, **kwargs)
             if len(self.captured) == 1:
                 assert await asyncio.to_thread(ready.wait, 5)
-            elif len(self.captured) == 2:
+            elif len(self.captured) < 4:
                 ready.set()
                 assert await asyncio.to_thread(decided.wait, 6)
             return result
@@ -364,7 +352,7 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
         row = {"id": f"1/0:{index}", "old": "哨兵", "new": "异能者", "issue": "mistranslation", "reason": "에스퍼指异能者"}
         return _text_reply(json.dumps(row) + '\n{"done":true,"unfinished":[]}')
 
-    transport = MidReview([reply(0), reply(20), _text_reply("OK")])
+    transport = MidReview([reply(0), reply(20), _text_reply("OK"), _text_reply("OK")])
     env = _env(tmp_path, transport, [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(300)])
     sid = env.call("send", {"message": "抽检", "mode": "sample", "sources": [TASK_SOURCE],
                             "budget_tokens": 50000})["session_id"]
@@ -383,7 +371,7 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
     finally:
         decided.set()
     assert env.wait(sid)["job"]["status"] == "completed"
-    assert not env.proposals(sid) and len(transport.captured) == 3
+    assert not env.proposals(sid) and len(transport.captured) == 4
     assert "에스퍼 → 哨兵" in str(transport.captured[-1]["payload"]["messages"])
     [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
     assert question["status"] == "term_decided"

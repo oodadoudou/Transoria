@@ -82,6 +82,12 @@ class UncertaintyProposal:
     # The source word a name question is about, so the user's answer records it.
     term: str = ""
     consistency: bool = False
+    # For a spelling question: how often the book uses each candidate, and one place that does.
+    usages: tuple[Mapping[str, object], ...] = ()
+    # The other paragraphs the same spelling question is about.
+    others: tuple[str, ...] = ()
+    # The same rewording doubted in several places shares one card.
+    claim: str = ""
 
 
 Proposal = ReviewSuggestion | RowProposal | OpProposal

@@ -104,8 +104,10 @@ def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, 
             ):
                 continue
             olds = sorted(card_olds(item)) if item.get("status") == "open" and item.get("term") else []
-            model_items.append({**{k: v for k, v in item.items() if k not in {"held", "bulk_dst", "resolved_by"}}, "origin": "model",
+            model_items.append({**{k: v for k, v in item.items() if k not in {"held", "bulk_dst", "resolved_by", "places", "claim"}}, "origin": "model",
                                 **({"bulk_dst": choice} if (choice := _bulk_choice(item)) else {}),
+                                **({"missing_evidence": f"{item['missing_evidence']}另有 {len(places)} 处，保留时一并保留。"}
+                                   if (places := item.get("places")) else {}),
                                 **({"olds": olds} if olds else {})})
             continue
         if item.get("status") == "open":

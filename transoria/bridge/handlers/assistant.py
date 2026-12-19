@@ -65,7 +65,7 @@ from transoria.workflows.assistant.job import (
 )
 from transoria.workflows.assistant.discussion import checked_edit
 from transoria.workflows.assistant.holds import (
-    BULK, implicit_rename, card_olds, confirms, decided, decision_for, introduced, makes, name_variants, narrows, old_name, redirect,
+    BULK, implicit_rename, card_olds, confirms, decided, decision_for, introduced, makes, name_variants, narrows, next_place, old_name, redirect,
     rename_key, supports,
 )
 from transoria.workflows.assistant.recheck import Rechecks, certain_rename
@@ -231,6 +231,29 @@ def _proposal_entry(proposal: Proposal, workspace: Workspace) -> dict[str, objec
     }
 
 
+def _joined_residue(proposals: Sequence[Proposal]) -> list[Proposal]:
+    """Untranslated bits of one paragraph, reported one by one, are a single edit to the reader."""
+    joined: list[Proposal] = []
+    at: dict[str, int] = {}
+    for item in proposals:
+        if not isinstance(item, ReviewSuggestion) or item.issue != "residue" or item.term or item.group or item.reference_id:
+            joined.append(item)
+            continue
+        index = at.setdefault(item.segment_id, len(joined))
+        if index == len(joined):
+            joined.append(item)
+            continue
+        first = joined[index]
+        both = (merge(first.original_dst, [Edit(first.suggested_dst, first.quotes), Edit(item.suggested_dst, item.quotes)])
+                if item.original_dst == first.original_dst else None)
+        if both is None:
+            joined.append(item)
+            continue
+        joined[index] = replace(first, suggested_dst=both, quotes=tuple(dict.fromkeys((*first.quotes, *item.quotes))),
+                                reason="\n".join(dict.fromkeys((*first.reason.split("\n"), item.reason))))
+    return joined
+
+
 def _same_change(entry: Mapping[str, object], other: Mapping[str, object]) -> bool:
     """Whether two proposal entries make the same change, so a rejected one is not proposed again."""
 
@@ -372,6 +395,7 @@ def _name_conflict(
         replacements=tuple(text for text in (aligned, proposal.suggested_dst) if text),
         base=proposal.original_dst,
         term=proposal.term,
+        claim=f"{proposal.term}/{settled}/{proposal.term_to}",
     )
 
 
@@ -379,6 +403,10 @@ def _standards(questions, decisions, book: str) -> dict[str, str]:
     return {q["term"]: decided(decisions, q.get("work", ""), q["term"]) or q["candidates"][0]
             for q in questions if q.get("consistency") and q.get("source") == book and q.get("term")
             and q.get("candidates") and q.get("status") != "edited"}
+
+
+def _place(segment: Segment) -> dict[str, object]:
+    return {"segment_id": segment.segment_id, "ref_segment_id": segment.ref_segment_id, "src": segment.src, "dst": segment.dst}
 
 
 def _awaiting_terms(questions, decisions) -> bool:
@@ -408,13 +436,19 @@ def _rechecks(session: Session, store: SessionStore) -> Rechecks:
     return Rechecks(session.directory / RECHECKS_FILE, session.recheck_lock, covered)
 
 
+def _vouched(workspace: Workspace, book: str, term: str, name: str) -> bool:
+    """The user's records, or the book's own uniform usage, already give ``term`` this name."""
+    target = workspace.confirmed_name(book, term)
+    return target == name or not target and workspace.review_index(book).uniform(term, name)
+
+
 def _unconfirmed_name(
     entry: Mapping[str, object], variants: Mapping[str, set[tuple[str, str]]], workspace: Workspace,
 ) -> UncertaintyProposal | None:
     for term, name in sorted(introduced(entry, variants)):
         book = str(entry.get("source") or "")
         target = workspace.confirmed_name(book, term)
-        if target != name:
+        if not _vouched(workspace, book, term, name):
             row = workspace.get(str(entry["segment_id"]))
             if not target and row and row.book == book and row.dst == entry["original_dst"]:
                 restored = workspace.review_index(book).restored_form(row, str(entry["suggested_dst"]), term, name)
@@ -672,7 +706,7 @@ def build_assistant_handlers(
             # Held renames are still the current claim for their name; a rival one must conflict.
             known = name_renames([*items, *waiting])
             standards = {book: _standards(questions, decisions, book) for book in workspace.books}
-            for proposal in proposals:
+            for proposal in _joined_residue(proposals):
                 entry = _proposal_entry(proposal, workspace)
                 if exact and isinstance(proposal, ReviewSuggestion):
                     live = workspace.get(proposal.segment_id)
@@ -723,8 +757,6 @@ def build_assistant_handlers(
                             if not choice or choice != question.candidates[-1]:
                                 if not choice:
                                     conflicts.append(question)
-                                    if question.consistency:
-                                        forms[question.term] = question.candidates[0]
                                 skipped.append(proposal)
                                 continue
                         if protected_term(before, after, segment.src, forms):
@@ -816,7 +848,7 @@ def build_assistant_handlers(
                     book = item.segment_id.split("/", 1)[0]
                     if decision_for(decisions, workspace.books[book].work, item.term):
                         continue
-                    previous = next((q for q in items if q.get("source") == book and q.get("consistency")
+                    previous = next((q for q in reversed(items) if q.get("source") == book and q.get("consistency")
                                      and q.get("term") == item.term and q.get("question") == item.question), None)
                     if previous:
                         variants = previous["candidates"]
@@ -844,6 +876,16 @@ def build_assistant_handlers(
                 existing_keys.add(key)
                 book = item.segment_id.split("/", 1)[0]
                 info = workspace.books.get(book)
+                if item.claim:
+                    shared = next((q for q in reversed(items) if q.get("source") == book and q.get("claim") == item.claim
+                                   and q.get("status") != "edited"), None)
+                    if shared:
+                        if shared["status"] == "open" and segment and all(
+                                place["segment_id"] != item.segment_id for place in [shared, *shared.get("places", [])]):
+                            shared.setdefault("places", []).append(
+                                {**_place(segment), "replacements": replacements, "reason": item.reason})
+                            updated = True
+                        continue
                 items.append(
                     {
                         "id": uuid.uuid4().hex[:12],
@@ -867,6 +909,9 @@ def build_assistant_handlers(
                         "missing_evidence": item.missing_evidence,
                         "candidates": list(item.candidates),
                         **({"consistency": True} if item.consistency else {}),
+                        **({"claim": item.claim} if item.claim else {}),
+                        **({"usages": [dict(row) for row in item.usages]} if item.usages else {}),
+                        **({"places": [_place(workspace.get(sid)) for sid in item.others]} if item.others else {}),
                         **({"term": item.term} if item.term else {}),
                     }
                 )
@@ -2271,7 +2316,7 @@ def build_assistant_handlers(
                 if (entry["suggested_dst"] != after
                         or any(len(dst) >= 2 and (src in seg.src or not seg.src) and seg.dst.count(dst) > after.count(dst)
                                for src, dst in workspace.books[seg.book].core_names)
-                        or any((word, name) != (term, choice) and workspace.confirmed_name(seg.book, word) != name
+                        or any((word, name) != (term, choice) and not _vouched(workspace, seg.book, word, name)
                                for word, name in introduced(entry, variants))
                         or any(_same_change(entry, old) for old in [*waiting, *rejected])):
                     continue
@@ -2308,6 +2353,33 @@ def build_assistant_handlers(
             job = store.read_job(session)
         if job and job.status == "paused" and job.pause_reason == "term_confirmation":
             dispatch_job_action(session, {"action": "resume", "job_id": job.id})
+
+    def resume_if_settled(session: Session, question: Mapping[str, object]) -> list[str]:
+        """Any answer to the last disputed spelling ends the wait, not only a book-wide decision."""
+        if not question.get("consistency") or question.get("status") == "open":
+            return []
+        with session.store_lock:
+            if _awaiting_terms(*store.read_uncertainties(session)):
+                return []
+        try:
+            resume_after_confirmation(session)
+        except BridgeError as exc:
+            return [f"译名已确认，未能自动续查：{exc}"]
+        return []
+
+    def discuss(payload: Mapping[str, object]) -> dict[str, object]:
+        result = discussion(payload)
+        if payload.get("action") == "apply":
+            session = session_of(payload)
+            with session.command_lock:
+                with session.store_lock:
+                    questions = store.read_uncertainties(session)[0]
+                keys = str(payload.get("key") or "")
+                for question in questions:
+                    if f"question:{question['id']}:" in keys:
+                        for warning in resume_if_settled(session, question):
+                            emit(session, "warning", {"message": warning})
+        return result
 
     def resolve_uncertainty(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
@@ -2365,6 +2437,8 @@ def build_assistant_handlers(
                 if entry.get("already_current") or result.changes:
                     target_item["status"] = "edited"
                     target_item["resolution"] = entry["suggested_dst"] if result.changes else new_dst
+                    if following := next_place(target_item, lambda sid: result.texts.get(sid.split("/", 1)[1])):
+                        items.append(following)
                 if result.changes:
                     ledger = store.read_changes(session)
                     ledger.extend(result.changes)
@@ -2428,6 +2502,7 @@ def build_assistant_handlers(
                     raise BridgeError.invalid_argument(
                         f"本作品已确认「{term_src} → {overriding['dst']}」，全局译名在本作品不生效。", field="scope")
                 target_item["status"] = "term_decided"
+                target_item.pop("places", None)
                 target_item["resolution"] = f"{term_src} → {term_dst}"
                 rest = [row for row in held if row not in matching]
                 target_item["held"] = [{**row, "term": term_src} for row in matching]
@@ -2460,12 +2535,9 @@ def build_assistant_handlers(
                 logging.getLogger(__name__).exception("recheck after a name decision failed")
                 result.warnings.append(f"译名已确认，但统一检查未完成：{str(exc)[:160]}")
             else:
-                if (target_item.get("consistency") and target_item["status"] == "term_decided"
-                        and term_src == target_item.get("term") and not _awaiting_terms(items, decisions)):
-                    try:
-                        resume_after_confirmation(session)
-                    except BridgeError as exc:
-                        result.warnings.append(f"译名已确认，未能自动续查：{exc}")
+                result.warnings.extend(resume_if_settled(session, target_item))
+        else:
+            result.warnings.extend(resume_if_settled(session, target_item))
         if released:
             emit(session, "proposals", {"count": released})
         return {
@@ -2996,10 +3068,9 @@ def build_assistant_handlers(
             "identity_scope": "global",
         }
 
+    discussion = build_discussion_handler(service, store, tasks, assistant_model, save, _effective_identity, resolve)
     return {
-        "assistant.discuss": build_discussion_handler(
-            service, store, tasks, assistant_model, save, _effective_identity, resolve,
-        ),
+        "assistant.discuss": discuss,
         "assistant.draft_relations": generate_relations,
         "assistant.create_workspace": create_workspace,
         "assistant.list_tools": list_tools,

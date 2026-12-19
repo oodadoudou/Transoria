@@ -6,8 +6,9 @@ import re
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 
+from transoria.workflows.assistant.holds import spelling_reason
 from transoria.workflows.assistant.recurring import changed_span
-from transoria.workflows.assistant.renames import title_change
+from transoria.workflows.assistant.renames import is_rename, title_change
 from transoria.workflows.assistant.tools import UncertaintyProposal
 from transoria.workflows.assistant.workspace import Segment
 from transoria.workflows.translation.review import ReviewSuggestion
@@ -41,9 +42,12 @@ def literary_risk(before: str, after: str, reason: str) -> str:
 
 
 def protected_term(before: str, after: str, source: str, standards: Mapping[str, str]) -> str:
-    """Detect removal even inside a longer rewrite or on a row without model-supplied term fields."""
+    """Detect removal even inside a longer rewrite or on a row without model-supplied term fields.
+
+    A form the translation uses more often than the original names the term may go: there it stood for someone else.
+    """
     return next((term for term, form in standards.items()
-                 if form and term and term in source and before.count(form) > after.count(form)), "")
+                 if form and term and term in source and before.count(form) > after.count(form) < source.count(term)), "")
 
 
 class SampleIndex:
@@ -154,12 +158,20 @@ class SampleIndex:
     def spelling_questions(self) -> Iterator[UncertaintyProposal]:
         for term, name, variants in self.spelling_groups():
             first = next(iter(variants.values()))[0]
-            counts = "、".join(f"「{old}」{len(rows)} 处" for old, rows in variants.items())
+            common = [row for row in self.sources(term) if name in row.dst]
+            usages = tuple(self.usage(text, rows) for text, rows in ((name, common), *variants.items()))
             yield UncertaintyProposal(
-                first.segment_id, f"「{term}」是否沿用「{name}」？",
-                f"同一原文姓名还出现了{counts}。确认后逐处生成待审建议。",
-                term=term, candidates=(name, *variants), base=first.dst, consistency=True,
+                first.segment_id, f"「{term}」是否沿用「{name}」？", spelling_reason(usages),
+                term=term, candidates=(name, *variants), base=first.dst, consistency=True, usages=usages,
+                others=tuple(row.segment_id for rows in variants.values() for row in rows if row is not first),
             )
+
+    def usage(self, text: str, rows: Sequence[Segment]) -> dict[str, object]:
+        row = rows[0]
+        at = self.rows.index(row)
+        around = [other.dst if other and other.chapter == row.chapter else "" for other in (
+            self.rows[at - 1] if at else None, self.rows[at + 1] if at + 1 < len(self.rows) else None)]
+        return {"text": text, "count": len(rows), "src": row.src, "dst": row.dst, "before": around[0], "after": around[1]}
 
     def hints(self, rows: Sequence[Segment], hidden: frozenset[str]) -> tuple[str, list[str]]:
         """At most one short, earlier original quote per role, never from a refused row."""
@@ -188,6 +200,28 @@ class SampleIndex:
             return "", []
         return "\n前文原句仅供对照，先核实是否同一人，区分亲属与称呼、动作尝试与结果。\n" + "\n".join(quotes), ids
 
+    def uniform(self, term: str, form: str) -> bool:
+        """Whether the book already translates ``term`` as ``form``, counted both ways so a common word never passes."""
+        hits = self.sources(term)
+        both = sum(form in row.dst for row in hits)
+        return both >= 8 and both * 10 >= 9 * max(len(hits), self.count(form))
+
+    def whole_word(self, text: str, start: int, end: int) -> tuple[int, int]:
+        """Widen a difference to the word it is part of: the letters that nearly always surround it in this book."""
+        # A repeated sentence would otherwise pass for one long word.
+        uses = {row.dst for row in self.rows if text[start:end] in row.dst}
+        if len(uses) < 8:
+            return start, end
+
+        def same_word(left: int, right: int) -> bool:
+            return text[left:right].isalpha() and sum(text[left:right] in use for use in uses) * 10 >= 9 * len(uses)
+
+        while start and same_word(start - 1, end):
+            start -= 1
+        while end < len(text) and same_word(start, end + 1):
+            end += 1
+        return start, end
+
     def question(self, edit: ReviewSuggestion, row: Segment,
                  standards: Mapping[str, str] | None = None) -> UncertaintyProposal | None:
         if not paired(row) or edit.reference_id or edit.original_dst != row.dst:
@@ -206,7 +240,9 @@ class SampleIndex:
                         missing_evidence="称谓或亲属关系有变化，请结合前文核对。",
                         candidates=(after,), base=row.dst,
                     )
-        if edit.issue == "address" or title_change(row.dst, after):
+        # A stated name mapping is gathered into one card with its counts once it is saved.
+        if (edit.issue == "address" or title_change(row.dst, after)
+                or not protected and is_rename({**edit.to_dict(), "src": row.src})):
             return None
         start, end, new = changed_span(row.dst, after)
         old = row.dst[start:end]
@@ -239,19 +275,26 @@ class SampleIndex:
             return None
         for term in terms:
             hits = self.sources(term)
-            both = sum(old in r.dst for r in hits)
             # A common prefix of a compound must not make a different word
             # look uniform (e.g. a homonym alongside many longer compounds).
             if re.fullmatch("[가-힣]+", term):
                 suffix = re.compile(re.escape(term) + r"(?:들)?(?:이|가|은|는|을|를|의|와|과|도|만|에게|한테|에서|으로|로|님|씨)?(?![가-힣])")
                 if sum(bool(suffix.search(r.src)) for r in hits) * 2 < len(hits):
                     continue
-            if both < 8 or both * 10 < 9 * max(len(hits), self.count(old)):
+            if after.count(old) >= row.src.count(term) or not self.uniform(term, old):
                 continue
             candidate = new.strip("的") if not edit.term_to and len(new.strip("的")) >= 2 else new
+            at = row.dst.index(old)
+            left, right = self.whole_word(row.dst, at, at + len(old))
+            if row.dst.count(old) == 1 and self.uniform(term, row.dst[left:right]):
+                candidate = row.dst[left:at] + candidate + row.dst[at + len(old):right]
+                old = row.dst[left:right]
+            both = sum(old in r.dst for r in hits)
+            # About this place alone: the book's own usage is settled and never waits for the user.
             return UncertaintyProposal(
-                row.segment_id, f"「{term}」是否沿用「{old}」？",
-                f"可靠对照中，原文含「{term}」的 {len(hits)} 段有 {both} 段使用「{old}」。{edit.reason}",
-                term=term, candidates=(old, candidate), base=row.dst, consistency=True,
+                row.segment_id, f"「{term}」在这里是否不该译作「{old}」？", edit.reason,
+                missing_evidence=f"原文含「{term}」的 {len(hits)} 段有 {both} 段使用「{old}」。",
+                term=term, candidates=(old, candidate), replacements=(after,), base=row.dst,
+                claim=f"{term}/{old}/{candidate}",
             )
         return None

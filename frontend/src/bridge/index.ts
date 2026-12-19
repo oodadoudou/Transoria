@@ -45,6 +45,7 @@ export type {
   AssistantSourceRole,
   AssistantTermDecision,
   AssistantTool,
+  AssistantTermUsage,
   AssistantUncertainty,
   AssistantUsage,
   OpProposal,

@@ -5,10 +5,12 @@ import json
 import pytest
 
 from tests.helpers.transport import QueuedTransport
+from tests.unit.bridge.test_assistant_discussion import ask
 from tests.unit.bridge.test_bridge_handlers_assistant import (
     TASK_SOURCE,
     _env,
     _text_reply,
+    _tool_reply,
 )
 
 
@@ -51,22 +53,18 @@ def test_name_scan_finds_minorities_before_dispatch_and_releases_only_verified_p
     assert len(env.proposals(sid)) == 6
 
 
-def test_deep_review_pauses_on_unlabelled_term_challenge_and_never_resends_completed_batch(tmp_path, monkeypatch):
+def test_deep_review_asks_about_each_doubted_place_and_never_resends_completed_batch(tmp_path, monkeypatch):
     monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
     transport = QueuedTransport([_reply(_edit(0, "哨兵", "超能力者", "에스퍼一词含义不同"),
-                                        _edit(1, "哨兵", "异能者", "另一种译法")),
-                                 _reply(_edit(20, "哨兵", "异能者", "建议改用另一译法")), _text_reply("OK")])
+                                        _edit(1, "哨兵", "异能者", "에스퍼另有译法")),
+                                 _reply(_edit(20, "哨兵", "异能者", "에스퍼建议改用另一译法")), _text_reply("OK")])
     env = _env(tmp_path, transport, [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(48)])
     sid = env.send_with("完整校对", mode="proofread", sources=[TASK_SOURCE])
-    state = env.wait(sid)["job"]
-    assert state["pause_reason"] == "term_confirmation" and len(transport.captured) == 1
-    [q] = _questions(env, sid)
-    assert q["consistency"] and set(q["candidates"]) == {"哨兵", "超能力者", "异能者"}
-    assert not env.proposals(sid)
-    env.call("resolve_uncertainty", {"session_id": sid, "id": q["id"], "action": "decide_term",
-                                     "term_src": "에스퍼", "term_dst": "哨兵"})
-    assert env.wait(sid)["job"]["status"] == "completed"
-    assert not env.proposals(sid) and len(transport.captured) == 3
+    assert env.wait(sid)["job"]["status"] == "completed" and len(transport.captured) == 3
+    questions = _questions(env, sid)
+    assert [q["segment_id"] for q in questions] == ["1/0:0", "1/0:1"]
+    assert "另有 1 处" in questions[1]["missing_evidence"]
+    assert questions[0]["candidates"] == ["哨兵", "超能力者"] and not env.proposals(sid)
     requests = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
     targets = [k for r in requests if r["event"] == "sent" for k in r["targets"]]
     assert len(targets) == len(set(targets)) == 48
@@ -157,3 +155,80 @@ def test_only_the_last_answer_resumes_a_term_pause(tmp_path, reason):
         assert after["status"] == "completed" and transport.captured
     else:
         assert after["pause_reason"] == reason and not transport.captured
+
+
+def _spelling_pause(tmp_path, replies, odd={7: "今"}):
+    rows = [(f"0:{i}", "김하늘 씨가 왔다.", odd.get(i, "金") + f"夏宁先生第{i}次来了。") for i in range(40)]
+    transport = QueuedTransport(replies)
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    assert env.wait(sid)["job"]["pause_reason"] == "term_confirmation" and not transport.captured
+    [question] = _questions(env, sid)
+    return env, sid, question
+
+
+def test_spelling_question_shows_how_often_and_where_each_candidate_is_used(tmp_path):
+    _, _, question = _spelling_pause(tmp_path, [])
+    common, odd = question["usages"]
+    assert (common["text"], common["count"]) == ("金夏宁", 39) and "金夏宁" in common["dst"]
+    assert odd == {"text": "今夏宁", "count": 1, "src": "김하늘 씨가 왔다.", "dst": "今夏宁先生第7次来了。",
+                   "before": "金夏宁先生第6次来了。", "after": "金夏宁先生第8次来了。"}
+
+
+@pytest.mark.parametrize("answer", [{"action": "keep"}, {"action": "edit", "dst": "金夏宁先生第7次来了。"}])
+def test_an_answer_for_one_place_also_ends_the_wait(tmp_path, answer):
+    env, sid, question = _spelling_pause(tmp_path, [_text_reply("OK") for _ in range(8)])
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], **answer})
+    assert env.wait(sid)["job"]["status"] == "completed"
+    assert all(q["status"] != "open" for q in _questions(env, sid))
+
+
+def test_an_edit_found_by_asking_again_also_ends_the_wait(tmp_path):
+    edit = ("propose_edits", {"edits": [{"segment_id": "1/0:7", "old": "今夏宁", "new": "金夏宁",
+                                         "issue": "mistranslation", "reason": "同一人"}]})
+    env, sid, question = _spelling_pause(tmp_path, [_tool_reply(edit), *[_text_reply("OK") for _ in range(8)]])
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    card = {"session_id": sid, "key": f"question:{question['id']}:{question['segment_id']}"}
+    state = ask(env, card, "generate", "只改这一处")
+    assert env.call("poll", {"session_id": sid})["job"]["status"] == "paused"
+    env.call("discuss", {**card, "action": "apply", "version": state["version"]})
+    assert env.wait(sid)["job"]["status"] == "completed"
+
+
+def test_answering_one_place_moves_on_to_the_next_until_none_is_left(tmp_path):
+    env, sid, question = _spelling_pause(
+        tmp_path, [_text_reply("OK") for _ in range(8)], {7: "今", 20: "今", 30: "锦"})
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    seen = []
+    for dst in ("金夏宁先生第7次来了。", "金夏宁先生第20次来了。", "金夏宁先生第30次来了。"):
+        assert env.wait(sid)["job"]["status"] == "paused"
+        [question] = [q for q in _questions(env, sid) if q["status"] == "open"]
+        seen.append((question["segment_id"], [(use["text"], use["count"]) for use in question["usages"]]))
+        env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "edit", "dst": dst})
+    assert seen == [("1/0:7", [("金夏宁", 37), ("今夏宁", 2), ("锦夏宁", 1)]),
+                    ("1/0:20", [("金夏宁", 38), ("今夏宁", 1), ("锦夏宁", 1)]),
+                    ("1/0:30", [("金夏宁", 39), ("锦夏宁", 1)])]
+    assert env.wait(sid)["job"]["status"] == "completed"
+    assert not [q for q in _questions(env, sid) if q["status"] == "open"]
+
+
+def test_a_place_fixed_by_hand_is_skipped_and_the_card_follows_the_live_text(tmp_path):
+    env, sid, question = _spelling_pause(
+        tmp_path, [_text_reply("OK") for _ in range(8)], {7: "今", 20: "今", 30: "锦"})
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    assert "另有 2 处" in question["missing_evidence"]
+    for segment, dst in (("0:20", "金夏宁先生第20次来了！"), ("0:30", "锦夏宁先生第30次来了！")):
+        env.router.call("proofreading.update_segment", {"task_id": TASK_SOURCE["task_id"], "segment_id": segment, "dst": dst})
+    env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "edit", "dst": "金夏宁先生第7次来了。"})
+    [card] = [q for q in _questions(env, sid) if q["status"] == "open"]
+    assert (card["segment_id"], card["dst"]) == ("1/0:30", "锦夏宁先生第30次来了！")
+    assert [(use["text"], use["count"]) for use in card["usages"]] == [("金夏宁", 39), ("锦夏宁", 1)]
+    assert not card["missing_evidence"]
+
+
+def test_deciding_another_source_word_does_not_leave_the_job_waiting_for_nothing(tmp_path):
+    env, sid, question = _spelling_pause(tmp_path, [_text_reply("OK") for _ in range(8)])
+    env.call("resolve_uncertainty", {"session_id": sid, "id": question["id"], "action": "decide_term",
+                                     "term_src": "하늘", "term_dst": "夏宁"})
+    assert env.wait(sid)["job"]["status"] == "completed"

@@ -30,6 +30,7 @@ from transoria.workflows.assistant.discussion import (
     discuss,
     has_tool_markup,
 )
+from transoria.workflows.assistant.holds import next_place
 from transoria.workflows.assistant.relations import relation_lines, relation_rows
 from transoria.workflows.assistant.session import quota_hint
 
@@ -299,6 +300,9 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                             questions, decisions = store.read_uncertainties(session)
                             question = next(q for q in questions if q["id"] == card["id"])
                             question.update(status="edited", resolution=preview["after"], resolved_by=pid)
+                            if following := next_place(
+                                    question, lambda sid: row.dst if (row := workspace.get(sid)) else None):
+                                questions.append(following)
                             store.write_uncertainties(session, questions, decisions)
                         result = "applied"
                         preview["applied_id"] = pid

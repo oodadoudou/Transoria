@@ -1738,21 +1738,22 @@
   overflow-wrap: anywhere;
 }
 
-.termPrompt summary {
+.termPrompt header {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 44px;
-  cursor: pointer;
-  list-style: none;
 }
 
-.termPrompt summary::-webkit-details-marker { display: none; }
-.termPrompt summary strong { font-size: 14px; font-weight: 600; }
-.termPrompt summary svg { flex: none; margin-left: auto; color: var(--muted); }
-.termPrompt details[open] svg { transform: rotate(180deg); }
+.termPrompt header strong { font-size: 14px; font-weight: 600; }
+.termPrompt header button {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: 0 -10px 0 auto;
+}
 
-.termPrompt summary span {
+.termPrompt header > span {
   color: var(--muted);
   max-width: 40%;
   font-size: 12px;
@@ -1761,32 +1762,53 @@
   text-overflow: ellipsis;
 }
 
-.termEvidence {
-  max-height: min(15vh, 132px);
-  margin-bottom: 6px;
-  overflow-y: auto;
+.termPrompt > p {
+  margin: -4px 0 8px;
   color: var(--ink-soft);
-  white-space: pre-wrap;
 }
 
-.termEvidence > div + div { margin-top: 4px; }
+.termOptions {
+  display: grid;
+  gap: 2px;
+  max-height: min(30vh, 300px);
+  margin: 0 -8px 4px;
+  overflow-y: auto;
+}
+
+.termOptions button {
+  display: grid;
+  gap: 2px;
+  min-height: 44px;
+  padding: 7px 8px 7px 12px;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.termOptions button[aria-pressed="true"] {
+  border-left-color: var(--accent);
+  border-radius: 0 4px 4px 0;
+  background: var(--panel);
+}
+
+.termOptions strong { color: var(--ink); font-size: 14px; font-weight: 600; }
+.termOptions strong span { margin-left: 10px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.termOptions mark { background: none; color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.termOptions small { display: block; color: var(--muted); font-size: inherit; }
+.termOptions button:focus-visible { box-shadow: none; outline: 1px solid var(--muted); outline-offset: -2px; }
 
 .termChoices,
-.termCandidates,
 .termActions {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
 }
-
-.termCandidates {
-  margin-left: -6px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
-.termCandidates:empty { display: none; }
 
 .termActions {
   flex: 1 0 min(288px, 100%);
@@ -1831,20 +1853,6 @@
   font-size: 13px;
 }
 
-.termCandidates button { max-width: 100%; }
-.termCandidates span {
-  padding: 4px 0 3px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  border-bottom: 2px solid transparent;
-}
-
-.termCandidates button[aria-pressed="true"] span {
-  color: var(--ink);
-  font-weight: 600;
-  border-color: var(--accent);
-}
-
 .termActions button[type="submit"] { padding: 0; }
 .termActions button[type="submit"] span {
   display: inline-flex;
@@ -1860,8 +1868,7 @@
 
 .termChoices button:disabled { opacity: .45; cursor: default; }
 .termChoices button:focus-visible,
-.termReopen:focus-visible,
-.termPrompt summary:focus-visible {
+.termReopen:focus-visible {
   box-shadow: none;
   outline: 1px solid var(--muted);
   outline-offset: -2px;
@@ -1869,14 +1876,15 @@
 
 @media (hover: hover) {
   .termChoices button:enabled:hover,
-  .termReopen:hover,
-  .termPrompt summary:hover svg { color: var(--ink); }
+  .termReopen:hover { color: var(--ink); }
+  .termOptions button:hover { background: color-mix(in srgb, var(--panel) 60%, transparent); }
+  .termOptions button[aria-pressed="true"]:hover { background: var(--panel); }
   .termActions button[type="submit"]:enabled:hover span { background: var(--action-hover); }
 }
 
 .termChoices button:enabled:active,
-.termReopen:active,
-.termPrompt summary:active svg { color: var(--ink); }
+.termReopen:active { color: var(--ink); }
+.termOptions button:active { background: var(--panel); }
 .termActions button[type="submit"]:enabled:active span { background: var(--action-hover); }
 
 .chat[data-confirming] .input {
@@ -1888,12 +1896,12 @@
   .chat[data-confirming] .livePlanList { max-height: 9vh; }
   .chat[data-confirming] .composerWrap { padding-bottom: 8px; }
   .chat[data-confirming] .input { max-height: 56px; }
-  .termEvidence { max-height: calc(3lh + 8px); }
+  .termOptions { max-height: 26vh; }
 }
 
 @media (max-height: 576px) {
   .chat[data-confirming] .livePlanList { max-height: 20px; }
-  .termEvidence { max-height: 40px; }
+  .termOptions { max-height: 20vh; }
 
   .chat[data-confirming] .input { max-height: 40px; }
 }

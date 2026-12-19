@@ -233,6 +233,8 @@ class ApplyResult:
     skipped: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     glossary_changed: bool = False
+    # The book text each accepted text edit was checked against, by local id.
+    texts: dict[str, str] = field(default_factory=dict)
 
 
 def _local(segment_id: str) -> str:
@@ -594,7 +596,7 @@ class Applier:
                 result.skipped.extend(str(entry["id"]) for entry in group)
                 return []
         if kind == "text":
-            current = self._live_texts(source)
+            current = result.texts = self._live_texts(source)
             by_location: dict[str, list[dict[str, object]]] = {}
             for entry in group:
                 by_location.setdefault(_local(str(entry["segment_id"])), []).append(entry)

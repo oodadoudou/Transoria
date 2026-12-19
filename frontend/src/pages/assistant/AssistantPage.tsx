@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   assistantBridge,
   settingsBridge,
   type AssistantSettings,
   type AssistantProposal,
   type AssistantResolveResult,
+  type AssistantTermUsage,
   type AssistantUncertainty,
   type TextProposal,
 } from "@/bridge";
-import { Check, ChevronDown, Logs, MessageCircleQuestion } from "lucide-react";
+import { Check, Logs, MessageCircleQuestion } from "lucide-react";
 import { EditIcon, PlusIcon } from "@/components/Icon";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
@@ -16,7 +17,7 @@ import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfile
 import { useModuleSettings, useSettingsStore } from "@/store/useSettingsStore";
 import { useTaskStore } from "@/store/useTaskStore";
 import { Discussion } from "./Discussion";
-import { DiscussionContext } from "./DiscussionContext";
+import { AskButton, DiscussionContext } from "./DiscussionContext";
 import { discussionTopic } from "./discussionTopic";
 import { Chat } from "./Chat";
 import { RequestHistory } from "./RequestHistory";
@@ -39,9 +40,9 @@ type Pending =
   | { sessionId: string; action: "accept"; ids: string[]; dst?: string; expectedDst?: string }
   | { sessionId: string; action: "edit"; uid: string; dst: string };
 
-function saveAssistant<K extends keyof AssistantSettings>(key: K, value: AssistantSettings[K]) {
 const SLOW_REPLY_SECONDS = 120;
 
+function saveAssistant<K extends keyof AssistantSettings>(key: K, value: AssistantSettings[K]) {
   const store = useSettingsStore.getState();
   store.updateField("assistant", key, value);
   void store.saveNow("assistant");
@@ -71,30 +72,34 @@ export function TermPrompt({ item, busy, onConfirm, onLater }: {
 }) {
   const m = useMessages().assistant;
   const [value, setValue] = useState(item.candidates[0] ?? "");
+  const options: Partial<AssistantTermUsage>[] = item.candidates.map(text =>
+    item.usages?.find(usage => usage.text === text)
+    ?? { text, ...(item.dst.includes(text) ? { src: item.src, dst: item.dst } : {}) });
   return (
     <form className={styles.termPrompt} aria-label={m.decideTerm} onSubmit={event => {
       event.preventDefault();
       if (!busy && value.trim()) onConfirm(value.trim());
     }}>
-      <details>
-        <summary aria-live="polite">
-          <strong>{item.question}</strong>
-          <span title={item.work || item.source_label}>{item.work || item.source_label}</span>
-          <ChevronDown size={16} aria-hidden="true" />
-        </summary>
-        <div className={styles.termEvidence}>
-          <div>{item.reason}</div>
-          <div>{item.src}</div>
-          <div>{item.dst}</div>
-        </div>
-      </details>
+      <header>
+        <strong aria-live="polite">{item.question}</strong>
+        <span title={item.work || item.source_label}>{item.work || item.source_label}</span>
+        <AskButton threadKey={"question:" + item.id + ":" + item.segment_id} />
+      </header>
+      {!item.usages && item.reason && <p>{item.reason}</p>}
+      <div className={styles.termOptions}>
+        {options.map(({ text = "", count, src, dst, before, after }) => (
+          <button type="button" key={text} aria-pressed={text === value} onClick={() => setValue(text)}>
+            <strong>{text}{!!count && <span>{format(m.opCount, { n: count })}</span>}</strong>
+            {src && <span>{src}</span>}
+            {dst && <span>
+              {text === value && before && <small>{before}</small>}
+              {dst.split(text).map((part, index) => <Fragment key={index}>{index > 0 && <mark>{text}</mark>}{part}</Fragment>)}
+              {text === value && after && <small>{after}</small>}
+            </span>}
+          </button>
+        ))}
+      </div>
       <div className={styles.termChoices}>
-        <div className={styles.termCandidates}>
-          {item.candidates.map(word => (
-            <button type="button" key={word} title={word} aria-pressed={word === value}
-              onClick={() => setValue(word)}><span>{word}</span></button>
-          ))}
-        </div>
         <div className={styles.termActions}>
           <input aria-label={m.termDst} value={value} onChange={event => setValue(event.target.value)} />
           <button type="button" disabled={busy} onClick={onLater}>{m.termLater}</button>
@@ -468,12 +473,12 @@ export function AssistantPage() {
   const refusals = job?.refusals;
   const ownsJob = !!job && session.activity?.kind === "job" && session.activity.job_id === job.id;
   const chatStart = session.activity?.kind === "chat" ? session.activity.from_seq : undefined;
+  const silence = session.doing.silent_seconds ?? 0;
   let jobStatusLabel = job
     ? {
         running: messages.status.running,
         paused: messages.status.paused,
         completed: messages.status.completed,
-  const silence = session.doing.silent_seconds ?? 0;
         partial: m.jobPartial,
         pending_confirm: m.jobPendingConfirm,
         cancelled: m.jobCancelled,
@@ -481,13 +486,13 @@ export function AssistantPage() {
     : "";
   if (session.running && ownsJob && (session.stopping || job.pause_reason === "term_confirmation")) jobStatusLabel = messages.status.pausing;
   else if (ownsJob && job.status === "paused" && session.doing.what === "loading") jobStatusLabel = m.loading;
+  else if (ownsJob && job.status === "running" && silence >= SLOW_REPLY_SECONDS)
+    jobStatusLabel = format(m.awaitingMinutes, { n: Math.floor(silence / 60) });
 
   return (
     <div
       className={`${styles.page} ${dragging ? styles.pageDragging : ""}`.trim()}
       onDragOver={(event) => {
-  else if (ownsJob && job.status === "running" && silence >= SLOW_REPLY_SECONDS)
-    jobStatusLabel = format(m.awaitingMinutes, { n: Math.floor(silence / 60) });
         event.preventDefault();
         if (!session.running) setDragging(true);
       }}
