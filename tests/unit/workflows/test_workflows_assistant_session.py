@@ -404,3 +404,13 @@ def test_resume_legacy_truncation_before_pending_range_keeps_saved_coverage():
     asyncio.run(run_job(job, context, persist_job=lambda _: None))
     assert calls == [1, 5]
     assert job.status == "completed" and job.coverage.summary()["reviewed_total"] == 5
+
+
+def test_review_norms_reach_both_agents_without_naming_a_language():
+    from transoria.workflows.assistant.prompt import _EVIDENCE_RULE
+
+    agent = build_agent_review_prompt(
+        default_preset(PromptKind.TRANSLATION_REVIEW), source_language=Language.JAPANESE, target_language=Language.ENGLISH)
+    assert _EVIDENCE_RULE in agent and _EVIDENCE_RULE in build_system_prompt(books=1, tables=0)
+    assert not any("\uac00" <= char <= "\ud7a3" or "\u3041" <= char <= "\u30ff" for char in _EVIDENCE_RULE)
+    assert not any(name in _EVIDENCE_RULE for name in ("韩语", "日语", "中文", "汉语"))
