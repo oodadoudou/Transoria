@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 import hashlib
 import html.entities
+import io
 import posixpath
 import re
 from pathlib import Path
@@ -157,6 +159,16 @@ def parse_epub_file(path: Path, *, buffer_archive: bool = False) -> EpubDocument
     grow with file size, so a hard ceiling protects the desktop session.
     """
 
+    raw = read_epub_bytes(path) if buffer_archive else None
+    with open_epub(path, raw) as archive:
+        package = parse_package(archive)
+        segments = extract_segments(archive, package)
+    return EpubDocument(
+        path=path, package=package, segments=segments, archive_bytes=raw
+    )
+
+
+def _check_epub_size(path: Path) -> None:
     try:
         size = path.stat().st_size
     except OSError as exc:
@@ -168,31 +180,29 @@ def parse_epub_file(path: Path, *, buffer_archive: bool = False) -> EpubDocument
             f"{_MAX_EPUB_BYTES / 1024 / 1024:.0f} MB cap): {path}"
         )
 
+
+def read_epub_bytes(path: Path) -> bytes:
+    _check_epub_size(path)
     try:
-        raw = path.read_bytes() if buffer_archive else None
+        return path.read_bytes()
     except FileNotFoundError as exc:
         raise ValueError(f"Invalid EPUB archive: {path}") from exc
 
+
+@contextmanager
+def open_epub(path: Path, raw: bytes | None = None) -> Iterator[zipfile.ZipFile]:
+    """Open the file, or bytes already read from it; a malformed book raises ``ValueError``."""
+    if raw is None:
+        _check_epub_size(path)
     try:
-        if raw is not None:
-            import io
-            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                package = parse_package(archive)
-                segments = extract_segments(archive, package)
-        else:
-            with zipfile.ZipFile(path) as archive:
-                package = parse_package(archive)
-                segments = extract_segments(archive, package)
+        with zipfile.ZipFile(path if raw is None else io.BytesIO(raw)) as archive:
+            yield archive
     except zipfile.BadZipFile as exc:
         raise ValueError(f"Invalid EPUB archive: {path}") from exc
     except KeyError as exc:
         raise ValueError(f"Invalid EPUB structure: missing {exc.args[0]}") from exc
     except etree.XMLSyntaxError as exc:
         raise ValueError(f"Invalid EPUB XML: {path}") from exc
-
-    return EpubDocument(
-        path=path, package=package, segments=segments, archive_bytes=raw
-    )
 
 
 def parse_package(archive: zipfile.ZipFile) -> EpubPackageInfo:
@@ -279,6 +289,29 @@ def find_ncx_path(root: etree._Element, manifest: dict[str, dict[str, str]]) -> 
     return None
 
 
+def text_documents(package: EpubPackageInfo) -> list[tuple[str, EpubTextKind, int]]:
+    """Entries holding text as ``(doc_path, kind, spine_index)``, in segment order."""
+    documents = [
+        (doc_path, EpubTextKind.NAV if doc_path == package.nav_path else EpubTextKind.BODY, spine_index)
+        for spine_index, doc_path in enumerate(package.spine_paths)
+        if is_html_document_path(doc_path)
+    ]
+    if package.nav_path and package.nav_path not in {doc_path for doc_path, _, _ in documents}:
+        documents.append((package.nav_path, EpubTextKind.NAV, ROW_BASE_NAV // ROW_MULTIPLIER))
+    if package.ncx_path:
+        documents.append((package.ncx_path, EpubTextKind.NCX, 0))
+    return documents
+
+
+def append_document_segments(
+    archive: zipfile.ZipFile, doc_path: str, kind: EpubTextKind, spine_index: int, segments: list[EpubTextSegment],
+) -> None:
+    if kind is EpubTextKind.NCX:
+        append_ncx_segments(archive, doc_path, segments)
+    else:
+        append_xhtml_segments(archive, doc_path, spine_index, kind, segments)
+
+
 def extract_segments(archive: zipfile.ZipFile, package: EpubPackageInfo) -> list[EpubTextSegment]:
     # OPF metadata <dc:title> is intentionally NOT extracted: many users
     # keep the original-language title alongside the translation as a
@@ -287,26 +320,8 @@ def extract_segments(archive: zipfile.ZipFile, package: EpubPackageInfo) -> list
     # chapter titles, not the book title.
     segments: list[EpubTextSegment] = []
 
-    processed_paths: set[str] = set()
-    for spine_index, doc_path in enumerate(package.spine_paths):
-        if not is_html_document_path(doc_path):
-            continue
-        kind = EpubTextKind.NAV if doc_path == package.nav_path else EpubTextKind.BODY
-        append_xhtml_segments(archive, doc_path, spine_index, kind, segments)
-        processed_paths.add(doc_path)
-
-    if package.nav_path and package.nav_path not in processed_paths:
-        append_xhtml_segments(
-            archive,
-            package.nav_path,
-            ROW_BASE_NAV // ROW_MULTIPLIER,
-            EpubTextKind.NAV,
-            segments,
-        )
-
-    if package.ncx_path:
-        append_ncx_segments(archive, package.ncx_path, segments)
-
+    for doc_path, kind, spine_index in text_documents(package):
+        append_document_segments(archive, doc_path, kind, spine_index, segments)
     return segments
 
 
