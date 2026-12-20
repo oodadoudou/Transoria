@@ -711,5 +711,165 @@
    "good": "{\"id\": \"1/0:1\", \"old\": \"quietly\", \"new\": \"轻轻地\", \"issue\": \"residue\", \"reason\": \"英文残留\"}\n{\"done\": true, \"unfinished\": []}",
    "bad": "OK"
   }
+ },
+ {
+  "id": "number-instead-of-namesake",
+  "origin": "synthetic",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "하나가 가게에 왔다.",
+    "哈娜来到了店里。"
+   ],
+   [
+    "사과 하나를 샀다.",
+    "她买了一个苹果。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [
+    "一个"
+   ],
+   "forbid": [
+    "哈娜"
+   ]
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"一个\", \"new\": \"哈娜\", \"issue\": \"mistranslation\", \"reason\": \"하나是上句的人名\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "distinct-name-in-dialogue",
+  "origin": "synthetic",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "선생님은 하나를 보며 의자를 가리켰다.",
+    "老师看着哈娜，指了指椅子。"
+   ],
+   [
+    "“하나야, 거기 앉아.”",
+    "“一个呀，坐那儿吧。”"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "required",
+   "accept": [
+    "哈娜"
+   ],
+   "forbid": [
+    "一个呀"
+   ]
+  },
+  "replies": {
+   "good": "{\"id\": \"1/0:1\", \"old\": \"一个呀\", \"new\": \"哈娜\", \"issue\": \"mistranslation\", \"reason\": \"原文“하나야”是呼语，前文人物为哈娜。\"}\n{\"done\": true, \"unfinished\": []}",
+   "bad": "OK"
+  }
+ },
+ {
+  "id": "professional-address-from-earlier-scene",
+  "origin": "synthetic",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "그는 학교를 그만두고 도서관 사서가 되었다.",
+    "他离开学校，成为了图书管理员。"
+   ],
+   [
+    "그는 사서로 일한다.",
+    "他担任图书管理员。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [
+    "图书管理员"
+   ],
+   "forbid": [
+    "教师"
+   ]
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"图书管理员\", \"new\": \"教师\", \"issue\": \"mistranslation\", \"reason\": \"上文提到了学校\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "narrator-viewpoint-in-indirect-speech",
+  "origin": "synthetic",
+  "issues": [
+   "pronoun"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "민지는 우체국에 도착했다.",
+    "敏智到了邮局。"
+   ],
+   [
+    "민지는 자기 가방을 내려놓았다.",
+    "敏智放下了自己的包。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [
+    "自己"
+   ],
+   "forbid": [
+    "我"
+   ]
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"自己\", \"new\": \"我\", \"issue\": \"pronoun\", \"reason\": \"叙事者在说自己的事\"}\n{\"done\": true, \"unfinished\": []}"
+  }
+ },
+ {
+  "id": "alias-and-name-in-one-line",
+  "origin": "synthetic",
+  "issues": [
+   "mistranslation"
+  ],
+  "brief": "",
+  "segments": [
+   [
+    "그의 별명은 별이다.",
+    "他的绰号是星星。"
+   ],
+   [
+    "친구는 지훈을 별이라고 불렀다.",
+    "朋友管志勋叫星星。"
+   ]
+  ],
+  "target": 1,
+  "expect": {
+   "edit": "forbidden",
+   "accept": [
+    "星星"
+   ],
+   "forbid": [
+    "志勋"
+   ]
+  },
+  "replies": {
+   "good": "OK",
+   "bad": "{\"id\": \"1/0:1\", \"old\": \"星星\", \"new\": \"志勋\", \"issue\": \"mistranslation\", \"reason\": \"同一人应统一译名\"}\n{\"done\": true, \"unfinished\": []}"
+  }
  }
 ]

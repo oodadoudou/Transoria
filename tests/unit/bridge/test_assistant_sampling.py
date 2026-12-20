@@ -4,6 +4,7 @@ import json
 from collections import Counter
 
 from tests.helpers.transport import QueuedTransport
+from tests.unit.bridge.assistant_investigation import EditorialTransport
 from tests.unit.bridge.test_bridge_handlers_assistant import (
     TASK_SOURCE,
     _env,
@@ -58,13 +59,14 @@ def test_suspect_title_search_only_expands_unseen_matches_and_keeps_real_teacher
             rows.append({"id": "1/0:55", "old": "讲课", "new": "睡着", "issue": "mistranslation", "reason": "无关"})
         return _text_reply("\n".join(json.dumps(row) for row in [*rows, {"done": True, "unfinished": []}]))
 
-    transport = QueuedTransport([reply(0, 1), reply(21, 85)])
+    transport = EditorialTransport([reply(0, 1), reply(21, 85)], "investigate")
     env = _env(tmp_path, transport, segments)
     sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE])
     job = env.wait(sid)["job"]
     assert job["status"] == "completed"
     assert job["sampling"]["checked"] == 3 and job["sampling"]["flagged"] == 2
-    first, follow = _requests(tmp_path)
+    first, plan, follow = _requests(tmp_path)
+    assert plan["reason"] == "investigation" and not plan["targets"]
     assert first["targets"] == ["1/0:0", "1/0:1"]
     assert follow["reason"] == "sample_check" and follow["targets"] == ["1/0:21", "1/0:55", "1/0:85"]
     assert "抽检扩查" in str(transport.captured[-1]["payload"]["messages"])
@@ -75,7 +77,7 @@ def test_suspect_title_search_only_expands_unseen_matches_and_keeps_real_teacher
     env.send_with("深度校对", session_id=sid, mode="proofread")
     deep = env.wait(sid)["job"]
     assert deep["inherited"] == 2 and deep["coverage"]["reviewed_total"] == 90
-    remaining = [key for row in _requests(tmp_path)[2:] for key in row["targets"]]
+    remaining = [key for row in _requests(tmp_path)[3:] for key in row["targets"]]
     assert set(remaining).isdisjoint(first["targets"])
     assert set(follow["targets"]) <= set(remaining)
     assert "跳过这些词" in str(transport.captured[2:])
@@ -131,8 +133,9 @@ def test_followup_on_a_changed_name_checks_alternate_spellings_but_not_unrelated
     book.observe(output, [Segment("0", "임지원이 왔다.", edit.original_dst)])
     rows = [Segment("1", "임지원이 왔다.", "林智远来了。"),
             Segment("2", "", "小林回家了。"), Segment("3", "비가 왔다.", "下雨了。")]
-    assert book.expand(rows, {"0"}) == ["1", "2"]
-    assert book.expand(rows, {"0", "1", "2"}) == []
+    [probe] = book.candidates(rows, {"0"})
+    assert probe.choose({"groups": list(probe.groups)}) == {"1"}
+    assert not book.candidates(rows, {"0", "1", "2"})
     unrelated = ReviewSuggestion("2", "小林回家了。", "林志远住院了。", "mistranslation", "猜测")
     assert not book.scoped(ReviewBatchOutcome(("2",), (unrelated,), (), TokenUsage()), rows).suggestions
 
@@ -258,11 +261,12 @@ def test_sample_search_limits_consistent_hits_and_preserves_ambiguous_names_afte
     book.observe(ReviewBatchOutcome(("0", "1", "old"), (change,), (), TokenUsage(), dropped=1), rows)
     assert book.flagged == {"old"}
     restored = BookSample.from_dict(json.loads(json.dumps(book.to_dict())))
-    selected = restored.expand(rows, {"0", "old"})
-    assert selected == book.expand(rows, {"0", "old"})
-    assert selected[-4:] == ["mixed", "missing", "twice", "unpaired"]
-    assert len(selected) == 12 and len(set(selected)) == 12 and "0" not in selected
-    assert book.expand(rows, set(selected)) == []
+    [case] = restored.candidates(rows, {"0", "old"})
+    assert restored.candidates(rows, {"0", "old"}) == book.candidates(rows, {"0", "old"})
+    assert case.payload["distribution"]["src×1 信律"] == 1000
+    assert case.choose({"groups": ["src×1 old×1 信律", "src×1", "src×2 信律"]}) == {"mixed", "missing", "twice"}
+    assert case.choose({"ids": ["mixed", "old"]}) is None
+    assert not {"0", "unpaired", "unreliable"} & case.choose({"groups": list(case.groups)})
     legacy = book.to_dict()
     legacy.pop("forms")
     assert BookSample.from_dict(legacy).focus == book.focus
@@ -353,7 +357,7 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
     assert question["status"] == "term_decided"
 
 
-def test_wrong_actor_does_not_expand_every_other_character_or_drop_unpaired_hits():
+def test_wrong_actor_and_unpaired_hits_cannot_force_expansion():
     from transoria.workflows.assistant.sampling import BookSample
     from transoria.workflows.assistant.workspace import Segment
 
@@ -361,9 +365,9 @@ def test_wrong_actor_does_not_expand_every_other_character_or_drop_unpaired_hits
     rows += [Segment(f"b{i}", "신율", "信律") for i in range(100)]
     rows += [Segment("both", "신율", "泰成和信律"), Segment("solo", "", "泰成")]
     sample = BookSample(len(rows), clues={("泰成", "신율")}, forms={"신율": {"信律"}})
-    hits = sample.expand(rows, set())
-    assert {"both", "solo"} <= set(hits)
-    assert not any(key.startswith("a") for key in hits)
+    [case] = sample.candidates(rows, set())
+    assert case.choose({"groups": ["src×1 old×1 信律"]}) == {"both"}
+    assert case.choose({"ids": ["solo"]}) is None
 
 
 def test_mixed_usage_is_not_a_standard():
@@ -383,8 +387,8 @@ def test_old_name_inside_full_spelling_is_not_a_separate_occurrence():
     rows = [Segment(str(i), "한신율", "韩信律") for i in range(40)]
     rows.append(Segment("mixed", "한신율", "韩信律和信律"))
     book = BookSample(len(rows), clues={("信律", "한신율")}, forms={"한신율": {"韩信律"}})
-    hits = book.expand(rows, set())
-    assert len(hits) == 2 and "mixed" in hits
+    [case] = book.candidates(rows, set())
+    assert case.choose({"groups": ["src×1 old×2 韩信律"]}) == {"mixed"}
 
 
 def test_half_sample_resumes_frozen_draw_then_deep_only_fills_remaining_half(tmp_path, monkeypatch):
@@ -547,7 +551,7 @@ def test_reduce_sample_below_already_checked_then_deep_review(tmp_path):
 def test_replan_while_awaiting_term_never_bypasses_user(tmp_path):
     from tests.unit.bridge.test_assistant_term_pause import recorded_names
 
-    transport = QueuedTransport([_text_reply("OK") for _ in range(10)])
+    transport = EditorialTransport([_text_reply("OK") for _ in range(10)])
     rows = [(f"0:{i}", "김하늘 씨가 왔다.", ("金" if i < 60 else "今") + "夏宁先生来了。")
             for i in range(65)]
     env = _env(tmp_path, transport, rows)
@@ -572,8 +576,8 @@ def test_resize_preserves_expansion_until_general_check_needs_it(tmp_path, monke
         sampling.BookSample(30), {"1/0:0", "1/0:1"}))
     rows = [(f"0:{i}", "선생님!", "老师！") if i < 4 else (f"0:{i}", "비", "雨") for i in range(30)]
     edit = {"id": "1/0:0", "old": "老师", "new": "先生", "issue": "address", "reason": "此处为求救敬称"}
-    transport = QueuedTransport([_text_reply(json.dumps(edit) + '\n{"done":true,"unfinished":[]}'),
-                                 *[_text_reply("OK") for _ in range(10)]])
+    transport = EditorialTransport([_text_reply(json.dumps(edit) + '\n{"done":true,"unfinished":[]}'),
+                                 *[_text_reply("OK") for _ in range(10)]], "investigate")
     env = _env(tmp_path, transport, rows)
     sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE])
     assert env.wait(sid)["job"]["sampling"]["checked"] == 2

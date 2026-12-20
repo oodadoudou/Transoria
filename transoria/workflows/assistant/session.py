@@ -111,6 +111,7 @@ class Reviewer:
     review: Callable[..., Awaitable[ReviewBatchOutcome]]
     concurrency: int = 4
     save_cast: Callable[[Sequence[tuple[str, ...]]], None] | None = None
+    consult: Callable[..., Awaitable[str]] | None = None
     # survey(book, on_usage): record the main characters from the whole source, once per book
     survey: Callable[[str, Callable[[TokenUsage], None]], Awaitable[None]] | None = None
 
@@ -973,7 +974,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     async def attempt(
         group: Sequence[int], brief: str, depth: int = 0, wider: int = 0, reason: str = "",
         parent: str = "", bare: bool = False, recheck: RecheckRequest | None = None,
-        *, followup: bool = False, context_names: Mapping[str, str] | None = None,
+        *, followup: bool = False, context_names: Mapping[str, str] | None = None, probes: Mapping[str, dict] | None = None,
     ) -> None:
         nonlocal reviewed, doubts, dropped, limit_hit
         nonlocal single_limits, truncations, truncated_tokens, truncated
@@ -987,6 +988,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         request = uuid.uuid4().hex[:12]
         options = {"context": wider or width, "issues": issues, "reason": reason, "request": request,
                    "parent": parent, "bare": bare, "hidden": frozenset(context.refused | context.isolated)}
+        if probes and not bare:
+            options["probes"] = probes
         if context_names and not width:
             options["context_names"] = context_names
         if followup:
@@ -1103,6 +1106,23 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                         gaps={sid: why for sid, why in result.gaps.items() if sid not in stale},
                         more_context={sid: n for sid, n in result.more_context.items() if sid not in stale},
                     )
+            if result.actions and context.save_uncertainties:
+                questions = []
+                for sid, action in result.actions.items():
+                    if sid not in result.reviewed or action["action"] not in ("ask_user", "defer"):
+                        continue
+                    row = workspace.get(sid)
+                    ask = action["action"] == "ask_user"
+                    if ask and workspace.confirmed_name(row.book, action["term"]):
+                        continue
+                    questions.append(UncertaintyProposal(
+                        sid, action["question"], " ".join(filter(None, (action["reason"], action["impact"] if ask else ""))),
+                        evidence=action["evidence"], base=row.dst,
+                        consistency=ask, term=action["term"] if ask else "",
+                        candidates=(action["recommendation"],) if ask else (),
+                    ))
+                if questions:
+                    doubts += context.save_uncertainties(tuple(questions))
             if result.cast and reviewer.save_cast:
                 reviewer.save_cast(result.cast)
             if result.questions and context.save_uncertainties:
@@ -1189,7 +1209,8 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                     stats["context_segments"] += len(extra)
                     prompt = _followup_brief(brief, "请根据补充的前后文独立核实未决问题。", extra, workspace, suggestions)
                     await attempt(extra, prompt, depth, max(width, *result.more_context.values()), "context", request,
-                                  recheck=recheck, followup=True, context_names=result.context_names)
+                                  recheck=recheck, followup=True, context_names=result.context_names,
+                                  probes={sid: a for sid, a in result.actions.items() if sid in result.more_context})
         emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": reviewed, "total": len(positions)})
 
     async def run(group: Sequence[int], *, parent: str = "", wider: int = 0, bare: bool = False,

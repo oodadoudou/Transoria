@@ -114,7 +114,7 @@ def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, 
             if end:
                 item = {**item, "reason": "扫描时未找到能可靠对应的参考段落。", "missing_evidence": ""}
         if not end:
-            if item.get("status") == "open" and not item.get("hold") and (
+            if item.get("status") == "open" and not item.get("hold") and not item.get("consistency") and (
                 item.get("confidence") == "low" or generic_uncertainty_reason(str(item.get("reason") or ""))
             ):
                 continue
@@ -166,6 +166,7 @@ class Session:
     created_at: str
     updated_at: str
     sources: list[dict[str, object]] = field(default_factory=list)
+    review_notes: dict[str, list[dict]] = field(default_factory=dict)
     next_source: int = 1
     events: list[dict[str, object]] = field(default_factory=list)
     history: list[ChatMessage] = field(default_factory=list)
@@ -254,6 +255,7 @@ class Session:
             "updated_at": self.updated_at,
             "sources": [dict(source) for source in self.sources],
             "next_source": self.next_source,
+            "review_notes": self.review_notes,
             "steering_seen": self.steering_seen,
             "usage": self.usage.to_dict(),
             "context_tokens": self.context_tokens,
@@ -276,6 +278,7 @@ class Session:
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
             sources=[dict(item) for item in data.get("sources") or [] if isinstance(item, Mapping)],
+            review_notes=dict(data.get("review_notes") or {}),
             next_source=int(data.get("next_source") or 1),
             events=[dict(event) for event in data.get("events") or [] if isinstance(event, Mapping)],
             history=[message_from_dict(item) for item in data.get("history") or [] if isinstance(item, Mapping)],

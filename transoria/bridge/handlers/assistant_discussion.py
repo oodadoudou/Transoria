@@ -280,7 +280,8 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                             raise BridgeError.invalid_argument("请先确认这组译名的对应关系。")
                         if keys[number - 1].startswith("question:") and current["status"] != "open":
                             raise BridgeError.invalid_argument("此存疑已处理。")
-                    saved = save(session, workspace, [proposal], worker=False, expected_revision=revision)
+                    answering = card["id"] if action == "apply" and keys[number - 1].startswith("question:") else ""
+                    saved = save(session, workspace, [proposal], worker=False, expected_revision=revision, answering=answering)
                     result = "pending" if saved.pending else "held" if saved.held or saved.questions else "skipped"
                     if action == "apply" and result != "held":
                         def matches(row):
@@ -292,7 +293,7 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                         if len(matching) != 1:
                             raise BridgeError.invalid_argument("建议与已有决定冲突或已被处理，请重新核对。")
                         pid = matching[0]["id"]
-                        outcome = resolve({"session_id": session.id, "action": "accept", "ids": [pid]})
+                        outcome = resolve({"session_id": session.id, "action": "accept", "ids": [pid]}, answering=answering)
                         if outcome["skipped"] or not any(p["id"] == pid and p["status"] == "accepted"
                                                          for p in outcome["proposals"]):
                             raise BridgeError.invalid_argument(" ".join(outcome["warnings"]) or "未应用，请重新核对译文。")

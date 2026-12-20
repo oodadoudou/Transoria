@@ -22,7 +22,7 @@
 - **Consistent terminology** — extract, review and enforce a glossary so every name reads the same from the first page to the last.
 - **Built-in proofreading** — check passages against the source for untranslated text, omissions and inconsistent names. Retranslate in one click or adjust a candidate in the editor when its EPUB formatting needs review.
 - **Agent Assistant (beta)** checks names, titles, and pronouns against the original text across a chapter or a whole book.<br>
-  Ask about any suggestion, accept edits individually or in bulk, and undo changes.
+  Spot checks use examples from across the book to target follow-ups. A disputed name that affects later passages pauses the review until you answer. Local doubts remain available for review. You can discuss, accept or undo edits.
 - **Bring your own model** — major providers and OpenAI-compatible endpoints, with presets, multi-route concurrency, rate limits and automatic fallback.
 - **Complete EPUB toolkit** — edit content, batch-replace, compress, merge, convert, repair and update metadata.
 

@@ -85,7 +85,7 @@ export function TermPrompt({ item, busy, onConfirm, onLater }: {
         <span title={item.work || item.source_label}>{item.work || item.source_label}</span>
         <AskButton threadKey={"question:" + item.id + ":" + item.segment_id} />
       </header>
-      {!item.usages && item.reason && <p>{item.reason}</p>}
+      {item.reason && <p>{item.reason}</p>}
       <div className={styles.termOptions}>
         {options.map(({ text = "", count, src, dst, before, after }) => (
           <button type="button" key={text} aria-pressed={text === value} onClick={() => setValue(text)}>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 import asyncio
@@ -16,6 +17,8 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from transoria.llm.client import ChatRequest
+from transoria.workflows.assistant.inquiry import PLAN_PROMPT, digest
 from transoria.bridge.call_lock import released
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
@@ -406,6 +409,24 @@ def _name_conflict(
     )
 
 
+def _awaiting_mapping(item, questions, decisions, answering: str = "") -> bool:
+    """An in-flight response can arrive on either side of the question being saved."""
+    for q in questions:
+        if (not q.get("consistency") or q.get("status") != "open" or q.get("source") != item.get("source")
+                or not (term := q.get("term")) or decided(decisions, q.get("work", ""), term)):
+            continue
+        if answering and q.get("id") == answering and item.get("segment_id") == q.get("segment_id"):
+            continue
+        if item.get("term") == term:
+            return True
+        if term in (item.get("src") or "") and any(
+            form and item["original_dst"].count(form) != item["suggested_dst"].count(form)
+            for form in q.get("candidates") or ()
+        ):
+            return True
+    return False
+
+
 def _standards(questions, decisions, book: str) -> dict[str, str]:
     return {q["term"]: decided(decisions, q.get("work", ""), q["term"]) or q["candidates"][0]
             for q in questions if q.get("consistency") and q.get("source") == book and q.get("term")
@@ -464,9 +485,15 @@ def _rechecks(session: Session, store: SessionStore) -> Rechecks:
 
 
 def _vouched(workspace: Workspace, book: str, term: str, name: str) -> bool:
-    """The user's records, or the book's own uniform usage, already give ``term`` this name."""
+    """An existing spelling can be attested even when other sentences use a pronoun.
+
+    This only gates incidental use. It never creates a confirmed decision or schedules a rename.
+    """
     target = workspace.confirmed_name(book, term)
-    return target == name or not target and workspace.review_index(book).uniform(term, name)
+    if target:
+        return target == name
+    index = workspace.review_index(book)
+    return index.count(name) > 1 and all(term in row.src for row in index.rows if name in row.dst)
 
 
 def _unconfirmed_name(
@@ -710,7 +737,7 @@ def build_assistant_handlers(
     def save(
         session: Session, workspace: Workspace, proposals: Sequence[Proposal], *, worker: bool = True,
         expected_revision: int | None = None, verified_spellings: frozenset[str] = frozenset(),
-        user_supplied: bool = False,
+        user_supplied: bool = False, answering: str = "",
     ) -> Saved:
         conflicts: list[UncertaintyProposal] = []
         with session.store_lock:
@@ -753,6 +780,10 @@ def build_assistant_handlers(
                             or any(_same_change(entry, old) for old in items if old.get("status") in {"accepted", "pending"})
                             or any(_same_change(entry, old) for old in waiting)):
                         # A response can arrive after the translator applied an edit.
+                        skipped.append(proposal)
+                        continue
+                    if not user_supplied and _awaiting_mapping(entry, questions, decisions, answering):
+                        # Keep the paid coverage. The decision's targeted recheck owns this name.
                         skipped.append(proposal)
                         continue
                     if (isinstance(proposal, ReviewSuggestion) and not user_supplied and (worker or standards.get(segment.book))
@@ -851,13 +882,16 @@ def build_assistant_handlers(
             existing_keys = {(str(item.get("segment_id", "")), str(item.get("question", ""))) for item in items}
             for item in uncertainties:
                 if item.consistency:
+                    live = workspace.get(item.segment_id)
+                    if not live or live.dst != item.base or not paired(live) or item.term not in live.src:
+                        continue
                     # One decision per book and spelling across batches and resumptions.
                     # Keep all alternatives, but never reopen a closed question.
                     book = item.segment_id.split("/", 1)[0]
                     if decision_for(decisions, workspace.books[book].work, item.term):
                         continue
                     previous = next((q for q in reversed(items) if q.get("source") == book and q.get("consistency")
-                                     and q.get("term") == item.term and q.get("question") == item.question), None)
+                                     and q.get("term") == item.term), None)
                     if previous:
                         variants = previous["candidates"]
                         if previous["status"] == "open":
@@ -1008,6 +1042,33 @@ def build_assistant_handlers(
             if changed:
                 publish_cast(changed)
 
+        async def consult(payload: dict, on_usage) -> str:
+            request = uuid.uuid4().hex[:12]
+            started = time.monotonic()
+            evidence = list(dict.fromkeys(row[0] for case in payload["cases"]
+                                          for examples in case["examples"].values() for row in examples))
+            store.log_review(session, {"id": request, "event": "sent", "job": session.activity.get("job_id", ""),
+                                       "reason": "investigation", "targets": [], "context": evidence,
+                                       "prompt": digest([PLAN_PROMPT, payload])})
+            result = {"id": request, "event": "failed"}
+            usage = TokenUsage()
+            try:
+                with SessionLog(session, "review", request).scope():
+                    response = await client.chat(ChatRequest(
+                        model=model, system_prompt=PLAN_PROMPT, user_prompt=json.dumps(payload, ensure_ascii=False),
+                        log_label="assistant investigation"))
+                usage = response.usage
+                result.update(event="done", reply_chars=len(response.content), reviewed=[])
+                return response.content
+            except BaseException as exc:
+                result["code"] = getattr(exc, "code", "") or type(exc).__name__
+                if isinstance(getattr(exc, "usage", None), TokenUsage):
+                    usage = exc.usage
+                raise
+            finally:
+                on_usage(usage)
+                store.log_review(session, {**result, "seconds": round(time.monotonic() - started, 1), **usage.to_dict()})
+
         async def survey(book: str, on_usage) -> None:
             with session.lock:
                 source = session.source(book)
@@ -1077,11 +1138,24 @@ def build_assistant_handlers(
             if cast[book] != previous:
                 publish_cast({book})
 
+        def note_scope(book: str) -> str:
+            info = workspace.books[book]
+            ref = workspace.books.get(info.pair_with)
+            return digest([info.work, info.content_hash, info.pair_with, ref.content_hash if ref else "",
+                           info.core_relations, workspace.decisions, session.identity, session.steering])
+
+        def current_notes(book: str, scope: str, hidden) -> list[dict]:
+            return [n for n in session.review_notes.get(book, ()) if n.get("scope") == scope
+                    and n["id"] not in hidden and (row := workspace.get(n["id"])) and row.book == book
+                    and paired(row) and n["quote"] in row.src and digest([row.src, row.dst]) == n["stamp"]]
+
+        feedback_by_book = {}
+
         async def review_group(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0,
             can_widen: bool = True, reason: str = "", request: str = "", parent: str = "", bare: bool = False,
             hidden: frozenset[str] = frozenset(), select: Sequence[Placement] = (),
-            context_names: Mapping[str, str] | None = None,
+            context_names: Mapping[str, str] | None = None, probes: Mapping[str, dict] | None = None,
         ) -> ReviewBatchOutcome:
             nonlocal indexed
             if indexed is not workspace.segments:
@@ -1124,6 +1198,14 @@ def build_assistant_handlers(
                     brief += ("\n人物记录（依据所附引文整理，用户尚未确认）。人物的性别、亲属和长幼以引文为依据，不因译文的代词另作判断；"
                               "本段原文与记录冲突时提出存疑，不直接改写；互相矛盾的记录不作依据：\n"
                               + "\n".join(record_lines(relevant[:MAX_BRIEF_RECORDS])))
+            scope = note_scope(first.book)
+            if not bare and not select:
+                with session.lock:
+                    facts = [[n["id"], n["fact"], n["quote"]] for n in current_notes(first.book, scope, hidden)
+                             if n["key"] in text]
+                if facts:
+                    brief += "\n同书取证笔记（未确认，逐条比对原文，用户要求优先）：" + json.dumps(
+                        facts[-MAX_BRIEF_RECORDS:], ensure_ascii=False)
             request, started, spent = request or uuid.uuid4().hex[:12], time.monotonic(), []
             if recurring:
                 with session.store_lock:
@@ -1134,6 +1216,17 @@ def build_assistant_handlers(
                 if rebuild:
                     recurring.refresh(first.book, mark_alternatives(items, include_hunks=False), rejected)
                     recurring_versions[first.book] = version
+                    feedback_by_book[first.book] = [
+                        [item["segment_id"], item["term"], item["term_to"], status]
+                        for group, status in ((items, "采纳"), (rejected, "拒绝")) for item in group
+                        if item.get("source") == first.book and item.get("term") and item.get("term_to")
+                        and item.get("segment_id") and (status == "拒绝" or item.get("status") == "accepted")]
+                if not select and not bare:
+                    history = [entry for entry in feedback_by_book.get(first.book, ())
+                               if entry[0] not in hidden and entry[1] in text]
+                    if history:
+                        brief += "\n用户对具体位置的反馈（不代表全书决定）：" + json.dumps(
+                            history[-MAX_BRIEF_RECORDS:], ensure_ascii=False)
 
             sent_alone = False
 
@@ -1160,7 +1253,7 @@ def build_assistant_handlers(
                         review_brief=brief,
                         allowed_issues=tuple(issues),
                         context_size=context, context_names=context_names, can_widen=can_widen, defer_widen=True,
-                        strict_reply=True,
+                        strict_reply=True, adaptive=True, probes=probes,
                         collect_cast=collect,
                         picks=recurring.picks(positions, issues) if recurring and not select else (),
                         select=select,
@@ -1188,6 +1281,25 @@ def build_assistant_handlers(
                     "code": getattr(exc, "code", "") or type(exc).__name__, **usage.to_dict(),
                 })
                 raise
+            if outcome.notes or outcome.actions:
+                refresh(session, workspace)
+                # A changed premise invalidates unconfirmed observations, not paid receipts.
+                live = {r.segment_id: r for r in passages if workspace.get(r.segment_id) == r}
+                if scope != note_scope(first.book):
+                    live.clear()
+                outcome = replace(outcome, actions={sid: item for sid, item in outcome.actions.items()
+                                                    if sid in live or sid in outcome.more_context})
+                if live and outcome.notes:
+                    with session.lock:
+                        prior = current_notes(first.book, scope, ())
+                        for sid, key, fact, quote in outcome.notes:
+                            if sid in live and paired(live[sid]):
+                                note = {"id": sid, "key": key, "fact": fact, "quote": quote, "scope": scope,
+                                        "stamp": digest([live[sid].src, live[sid].dst])}
+                                if note not in prior:
+                                    prior.append(note)
+                        session.review_notes[first.book] = prior
+                    store.persist(session)
             if outcome.rejections:
                 record_passages(session, request, passages, outcome.rejections)
             if collect:
@@ -1195,9 +1307,11 @@ def build_assistant_handlers(
             store.log_review(session, {
                 "id": request, "event": "done", "seconds": round(time.monotonic() - started, 1),
                 "reviewed": list(outcome.reviewed), "unresolved": list(outcome.unresolved),
+                **({"actions": {k: v["action"] for k, v in outcome.actions.items()}} if outcome.actions else {}),
                 "more_context": list(outcome.more_context), "suggestions": len(outcome.suggestions),
                 **({"checks": [tag for r in outcome.rejections for tag in r.failed]} if outcome.rejections else {}),
-                "rejected": len(outcome.rejections), "questions": len(outcome.questions), "dropped": outcome.dropped,
+                "rejected": len(outcome.rejections), "dropped": outcome.dropped,
+                "questions": len(outcome.questions) + sum(sid in outcome.reviewed for sid in outcome.actions),
                 **sum(spent, TokenUsage()).to_dict(), "reasoning_tokens": outcome.reasoning_tokens,
                 "reply_chars": outcome.reply_chars,
                 **({"format": outcome.format_issue} if outcome.format_issue else {}),
@@ -1206,7 +1320,7 @@ def build_assistant_handlers(
             })
             return outcome
 
-        return Reviewer(review=review_group, concurrency=effective_concurrency_limit(model), save_cast=save_cast, survey=survey)
+        return Reviewer(review=review_group, concurrency=effective_concurrency_limit(model), save_cast=save_cast, survey=survey, consult=consult)
 
     def feedback(session: Session) -> str:
         """What the user rejected or undid since the model's last turn, told once."""
@@ -2824,7 +2938,7 @@ def build_assistant_handlers(
         if changed:
             store.write_uncertainties(session, questions, decisions)
 
-    def resolve(payload: Mapping[str, object]) -> dict[str, object]:
+    def resolve(payload: Mapping[str, object], *, answering: str = "") -> dict[str, object]:
         session = session_of(payload)
         action = payload.get("action")
         if action not in {"accept", "reject", "undo"}:
@@ -2870,8 +2984,9 @@ def build_assistant_handlers(
                     # Existing cards can predate the shared checks. Never silently apply a contrary spelling.
                     guarded = [item for item in picked if item.get("kind") == "text"
                                and not (len(picked) == 1 and item.get("user_supplied"))
-                               and protected_term(item["original_dst"], item["suggested_dst"], item.get("src", ""),
-                                                  _standards(questions, decisions, item["source"]))]
+                               and (_awaiting_mapping(item, questions, decisions, answering)
+                                    or protected_term(item["original_dst"], item["suggested_dst"], item.get("src", ""),
+                                                      _standards(questions, decisions, item["source"])))]
                     if guarded:
                         result.skipped.extend(str(item["id"]) for item in guarded)
                         result.warnings.append(f"{len(guarded)} 条修改涉及术语决定，请单独核对。")

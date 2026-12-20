@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 
-from transoria.workflows.assistant.holds import spelling_reason
 from transoria.workflows.assistant.recurring import changed_span
 from transoria.workflows.assistant.renames import is_rename, title_change
 from transoria.workflows.assistant.tools import UncertaintyProposal
@@ -69,17 +67,8 @@ class SampleIndex:
             self._counts[text] = sum(text in row.dst for row in self.rows)
         return self._counts[text]
 
-    def common(self, term: str, forms: set[str]) -> str:
-        # Without user confirmation only prune unambiguous, well-attested spellings.
-        if len(forms) != 1:
-            return ""
-        form = next(iter(forms))
-        hits = self.sources(term)
-        matches = sum(row.dst.count(form) == row.src.count(term) for row in hits)
-        return form if matches >= 8 and matches * 10 >= 9 * len(hits) else ""
-
     def spelling_groups(self, names: Iterable[tuple[str, str]]) -> Iterator[tuple[str, str, dict[str, list[Segment]]]]:
-        """Names a person or reviewer paired with several translations, when the book clearly prefers one of them."""
+        """Safety check for a spelling card already answered by the user. Never opens a new question."""
         options: dict[str, list[str]] = {}
         for term, form in names:
             options.setdefault(term, []).append(form)
@@ -90,23 +79,12 @@ class SampleIndex:
             hits = self.sources(term)
             name = max(forms, key=lambda form: sum(form in row.dst for row in hits))
             both = sum(name in row.dst for row in hits)
-            if both < 8 or both * 10 < 9 * len(hits):
+            if not both or any(sum(form in r.dst for r in hits) >= both for form in forms if form != name):
                 continue
             variants = {form: [row for row in hits if form in row.dst and name not in row.dst]
                         for form in forms if misspelled(form, name)}
             if variants := {form: rows for form, rows in variants.items() if rows}:
                 yield term, name, variants
-
-    def spelling_questions(self, names: Iterable[tuple[str, str]]) -> Iterator[UncertaintyProposal]:
-        for term, name, variants in self.spelling_groups(names):
-            first = next(iter(variants.values()))[0]
-            common = [row for row in self.sources(term) if name in row.dst]
-            usages = tuple(self.usage(text, rows) for text, rows in ((name, common), *variants.items()))
-            yield UncertaintyProposal(
-                first.segment_id, f"「{term}」是否沿用「{name}」？", spelling_reason(usages),
-                term=term, candidates=(name, *variants), base=first.dst, consistency=True, usages=usages,
-                others=tuple(row.segment_id for rows in variants.values() for row in rows if row is not first),
-            )
 
     def usage(self, text: str, rows: Sequence[Segment]) -> dict[str, object]:
         row = rows[0]
@@ -116,11 +94,11 @@ class SampleIndex:
         return {"text": text, "count": len(rows), "src": row.src, "dst": row.dst, "before": around[0], "after": around[1]}
 
     def inside_longer_word(self, term: str, row: Segment) -> bool:
-        """Whether the book nearly always writes ``term`` inside one longer word that ``row`` does not use."""
+        """Whether the book consistently writes ``term`` inside one longer word that ``row`` does not use."""
         hits = self.sources(term)
         for side in (lambda src: src[:src.index(term)][-1:], lambda src: src[src.index(term) + len(term):][:1]):
-            letter, count = Counter(side(hit.src) for hit in hits).most_common(1)[0]
-            if letter.isalpha() and count * 10 >= 9 * len(hits) and side(row.src) != letter:
+            others = {side(hit.src) for hit in hits if hit.segment_id != row.segment_id}
+            if len(others) == 1 and next(iter(others)).isalpha() and side(row.src) not in others:
                 return True
         return False
 
@@ -128,17 +106,17 @@ class SampleIndex:
         """Whether the book already translates ``term`` as ``form``, counted both ways so a common word never passes."""
         hits = self.sources(term)
         both = sum(form in row.dst for row in hits)
-        return both >= 8 and both * 10 >= 9 * max(len(hits), self.count(form))
+        return both > 1 and both == len(hits) == self.count(form)
 
     def whole_word(self, text: str, start: int, end: int) -> tuple[int, int]:
-        """Widen a difference to the word it is part of: the letters that nearly always surround it in this book."""
+        """Widen a difference to the word it is part of: the letters that consistently surround it in this book."""
         # A repeated sentence would otherwise pass for one long word.
         uses = {row.dst for row in self.rows if text[start:end] in row.dst}
-        if len(uses) < 8:
+        if len(uses) < 2:
             return start, end
 
         def same_word(left: int, right: int) -> bool:
-            return text[left:right].isalpha() and sum(text[left:right] in use for use in uses) * 10 >= 9 * len(uses)
+            return text[left:right].isalpha() and all(text[left:right] in use for use in uses)
 
         while start and same_word(start - 1, end):
             start -= 1
@@ -166,7 +144,7 @@ class SampleIndex:
             old = row.dst[start:start + len(row.dst) - len(after) + len(new)]
         if not old or not new or row.dst[:start] + new + row.dst[start + len(old):] != after:
             return None
-        if not edit.term_to and len(new) == len(old) and len(old) <= 16 and (len(old) == 1 or self.count(old) < 8):
+        if not edit.term_to and len(new) == len(old) and len(old) <= 16 and (len(old) == 1 or self.count(old) < 2):
             # A change in the modifier can hide a one-character term change
             # sharing a final character. Only consider it with book-wide evidence.
             size = start + len(old)
@@ -180,7 +158,7 @@ class SampleIndex:
             terms = [edit.term] if edit.term in row.src else []
         else:
             terms = cited_words(edit.reason, row.src)
-        if not terms or self.count(old) < 8:
+        if not terms or self.count(old) < 2:
             return None
         other_words: list[str] = []
         for term in terms:

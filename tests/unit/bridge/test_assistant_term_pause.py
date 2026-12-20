@@ -6,6 +6,7 @@ import time
 import pytest
 
 from tests.helpers.transport import QueuedTransport
+from tests.unit.bridge.assistant_investigation import EditorialTransport
 from tests.unit.bridge.test_assistant_discussion import ask
 from tests.unit.bridge.test_bridge_handlers_assistant import (
     TASK_SOURCE,
@@ -49,13 +50,13 @@ def test_name_scan_finds_minorities_before_dispatch_and_releases_only_verified_p
     segments[60] = ("0:60", "김하늘 씨, 의사를 불러요.", "今夏宁先生，去叫主治医生。")
     segments += [("0:66", "다른 사람이다.", "今夏宁先生来了。"), ("0:67", "김하늘 씨는 웃었다.", "他笑了。")]
     segments += [(f"0:{i}", "김하늘 씨가 갔다.", "金夏宁先生走了。") for i in range(68, 71)]
-    transport = QueuedTransport([_text_reply("OK") for _ in range(12)])
+    transport = EditorialTransport([_text_reply("OK") for _ in range(12)])
     env = _env(tmp_path, transport, segments)
     sid = recorded_names(env, segments, {"김하늘": ("金夏宁", "今夏宁", "锦夏宁")})
     env.send_with("校对全书", mode=mode, session_id=sid)
     before = env.wait(sid)["job"]
     assert before["status"] == "paused" and before["pause_reason"] == "term_confirmation"
-    assert not transport.captured and not env.proposals(sid)
+    assert len(transport.plans) == 1 and not transport.captured and not env.proposals(sid)
     [q] = _questions(env, sid)
     assert q["term"] == "김하늘" and set(q["candidates"]) == {"金夏宁", "今夏宁", "锦夏宁"}
     assert "4 处" in q["reason"] and "2 处" in q["reason"]
@@ -128,7 +129,7 @@ def test_same_term_twice_and_shared_suffix():
 
 @pytest.mark.parametrize("reason", ["term_confirmation", "user_paused", "source_lost", "budget_exceeded"])
 def test_only_the_last_answer_resumes_a_term_pause(tmp_path, reason):
-    transport = QueuedTransport([_text_reply("OK") for _ in range(10)])
+    transport = EditorialTransport([_text_reply("OK") for _ in range(10)])
     rows = [(f"0:{i}", "김하늘 씨가 왔다.", ("金" if i < 60 else "今") + "夏宁先生来了。")
             for i in range(65)]
     rows += [(f"0:{i}", "이하준 씨가 왔다.", ("李" if i < 125 else "黎") + "河俊先生来了。")
@@ -161,7 +162,7 @@ def test_only_the_last_answer_resumes_a_term_pause(tmp_path, reason):
 
 def _spelling_pause(tmp_path, replies, odd={7: "今"}):
     rows = [(f"0:{i}", "김하늘 씨가 왔다.", odd.get(i, "金") + f"夏宁先生第{i}次来了。") for i in range(40)]
-    transport = QueuedTransport(replies)
+    transport = EditorialTransport(replies)
     env = _env(tmp_path, transport, rows)
     sid = recorded_names(env, rows, {"김하늘": ("金夏宁", *(f"{first}夏宁" for first in dict.fromkeys(odd.values())))})
     env.send_with("校对全书", mode="proofread", session_id=sid)
@@ -241,7 +242,7 @@ def test_spellings_the_reviewers_recorded_are_asked_about_once_the_reading_is_do
     monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
     rows = [(f"0:{i}", "ハルカが来た。", ("今" if i == 30 else "金") + f"夏宁第{i}次来了。") for i in range(40)]
     cast = [_text_reply(f'OK\n{{"cast":["1/0:{i}","ハルカ","{form}","",""]}}') for i, form in ((0, "金夏宁"), (30, "今夏宁"))]
-    transport = QueuedTransport([*cast, _text_reply("OK")])
+    transport = EditorialTransport([*cast, _text_reply("OK")])
     env = _env(tmp_path, transport, rows)
     sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
     job = env.wait(sid)["job"]
@@ -262,8 +263,10 @@ def test_rechecks_behind_several_spelling_questions_run_after_the_last_answer(tm
     rows += [(f"0:{i}", "이하준이 왔다.", ("黎" if i == 39 else "李") + f"河俊第{i}次来了。") for i in range(20, 40)]
     records = {0: ("김하늘", "金夏宁"), 19: ("김하늘", "今夏宁"), 20: ("이하준", "李河俊"), 39: ("이하준", "黎河俊")}
 
-    class Reviewer(QueuedTransport):
+    class Reviewer(EditorialTransport):
         async def execute(self, url, headers, payload, timeout):
+            if '"cases":' in payload["messages"][-1]["content"]:
+                return await super().execute(url, headers, payload, timeout)
             if payload["messages"][-1]["content"] == "聊一句":
                 started.set()
                 assert await asyncio.to_thread(answered.wait, 5)

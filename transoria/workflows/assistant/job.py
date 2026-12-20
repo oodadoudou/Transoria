@@ -16,9 +16,9 @@ from transoria.llm.retry import is_transient_llm_error
 from transoria.llm.usage import TokenUsage
 from transoria.llm.tools import ChatMessage
 from transoria.runtime.rate_limit import RequestGuard, request_guard
-from transoria.workflows.assistant import sampling
+from transoria.workflows.assistant import inquiry, sampling
 from transoria.workflows.assistant.holds import decision_lines
-from transoria.workflows.assistant.sample_index import paired
+from transoria.workflows.assistant.sample_index import SampleIndex, paired
 from transoria.workflows.assistant.session import (
     TurnUsage,
     MAX_STEPS_PER_TURN,
@@ -246,6 +246,8 @@ class JobState:
     issues: list[str] = field(default_factory=list)
     delegated_request: str = ""
     metrics: dict[str, int] = field(default_factory=dict)
+    # Probe stamps include the request, book evidence and current decisions.
+    investigations: dict[str, list[str]] = field(default_factory=dict)
     # Only the unfinished single-model tool exchange. Never included in poll snapshots.
     pending_turn: dict[str, object] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
@@ -472,6 +474,7 @@ class JobState:
             "rounds": self.rounds,
             "max_steps_per_round": self.max_steps_per_round,
             "pending_turn": self.pending_turn,
+            "investigations": self.investigations,
             "delegated_request": self.delegated_request,
             "pinned_hashes": dict(self.pinned_hashes),
             "unsourced": self.unsourced,
@@ -529,6 +532,7 @@ class JobState:
             issues=[str(item) for item in data.get("issues") or []],
             delegated_request=str(data.get("delegated_request") or ""),
             metrics=dict(data.get("metrics") or {}),
+            investigations=dict(data.get("investigations") or {}),
             pending_turn=dict(data["pending_turn"]) if isinstance(data.get("pending_turn"), Mapping) else {},
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
@@ -720,15 +724,16 @@ def _replan_sample(job: JobState, workspace: Workspace, goal: str) -> None:
     job.pending_turn.clear()
 
 
-def _expand_sample(job: JobState, workspace: Workspace) -> set[str]:
+def _expand_sample(job: JobState, workspace: Workspace, selected: dict[str, dict[str, set[str]]]) -> set[str]:
     """One local search after the sample drains. A retry can add new clues but never reschedule old hits."""
     added = set()
     for bid, sample in (job.samples or {}).items():
         if not sample.clues or bid not in workspace.books:
             continue
-        scheduled = {sid for u in job.units if u.book_id == bid for sid in u.selected}
-        confirmed = {term: workspace.confirmed_name(bid, term) for term in sample.forms}
-        hits = sample.expand(workspace.book_segments(bid), scheduled, confirmed)
+        choices = selected.get(bid, {})
+        hits = [r.segment_id for r in workspace.book_segments(bid) if r.segment_id in choices]
+        sample.focus.update({sid: sorted(choices[sid]) for sid in hits})
+        sample.clues.clear()
         by_chapter = {}
         for sid in hits:
             row = workspace.get(sid)
@@ -995,19 +1000,6 @@ async def run_job(
         persist_job(job)
         return True
 
-    def ask_about_spellings() -> None:
-        if not (names_in_scope and job.issues and not job.ranges and context.save_uncertainties) or context.should_stop():
-            return
-        context.refresh()
-        for book in sorted(target_ids):
-            if book not in context.workspace.books or not context.workspace.is_editable_book(book):
-                continue
-            names = context.workspace.books[book].draft_names
-            questions = [q for q in context.workspace.review_index(book).spelling_questions(names)
-                         if not context.workspace.confirmed_name(book, q.term)]
-            if questions:
-                context.save_uncertainties(questions)
-
     async def survey_cast() -> None:
         """A batch sees only its own paragraphs, so a long review first learns who the characters are."""
         survey = context.reviewer.survey if context.reviewer else None
@@ -1028,11 +1020,6 @@ async def run_job(
             except (LlmRequestError, ValueError) as exc:
                 # The review still works from nearby paragraphs; the next run tries again.
                 context.emit("warning", {"message": f"人物关系整理未完成：{str(exc)[:200]}"})
-
-    await survey_cast()
-    ask_about_spellings()
-    if waiting_for_terms():
-        return job
 
     def save_and_pause(proposals):
         saved = context.save(proposals)
@@ -1174,6 +1161,8 @@ async def run_job(
         def save_uncertainties(items):
             added = context.save_uncertainties(items) if context.save_uncertainties is not None else 0
             unit.uncertainties += added
+            if any(item.consistency for item in items):
+                waiting_for_terms()
             return added
 
         reviewer = context.reviewer
@@ -1609,6 +1598,122 @@ async def run_job(
                     except Exception:
                         logging.getLogger(__name__).exception("saving recheck results failed")
 
+    async def investigate(expansion: bool = False) -> dict[str, dict[str, set[str]]] | None:
+        selected = {}
+        consult = context.reviewer.consult if context.reviewer else None
+        if not consult or not context.save_uncertainties or job.ranges or not (expansion or names_in_scope and job.issues):
+            return selected
+
+        def count(usage: TokenUsage) -> None:
+            context.emit("usage", {**TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict(),
+                                   "phase": "investigation"})
+
+        workspace = context.workspace
+        context.refresh()
+        for book in sorted(target_ids):
+            if book not in workspace.books or not workspace.is_editable_book(book):
+                continue
+            info = workspace.books[book]
+            sample = job.samples[book] if expansion else None
+            if not sample:
+                names = {}
+                for term, form in info.draft_names:
+                    if term and form:
+                        names.setdefault(term, set()).add(form)
+                clues = [(term, "", forms) for term, forms in names.items()
+                         if len(forms) > 1 and not workspace.confirmed_name(book, term)]
+            if not (sample.clues if sample else clues):
+                continue
+            hidden = set(job.refused + job.context_unavailable).union(isolated)
+            rows = [r for r in workspace.book_segments(book) if r.segment_id not in hidden]
+            scheduled = {sid for u in job.units if u.book_id == book for sid in u.selected}
+
+            choices = selected.setdefault(book, {})
+            index = SampleIndex(rows)
+            def preferences(bid=book) -> dict:
+                current = workspace.books[bid]
+                return {"goal": review_goal, "focus": job.focus, "instructions": context.instructions,
+                        "identity": context.identity, "issues": job.issues,
+                        "updates": context.steering(), "relations": current.core_relations,
+                        "decisions": list(decision_lines(workspace.decisions, current.work))}
+
+            base = preferences()
+            version = workspace.segments
+            pending = []
+            if sample:
+                confirmed = {term: workspace.confirmed_name(book, term) for _, term in sample.clues}
+                cases = sample.candidates(rows, scheduled, confirmed)
+            else:
+                cases = [case for term, old, forms in clues
+                         if (case := inquiry.probe(rows, term, old, forms, scheduled))]
+            for case in cases:
+                stamp = inquiry.digest([book, info.content_hash, info.pair_with, base, case.fingerprint])
+                if stamp in job.investigations:
+                    eligible = {r.segment_id for group in case.groups.values() for r in group}
+                    for sid in job.investigations[stamp]:
+                        if sid in eligible:
+                            choices.setdefault(sid, set()).update(filter(None, (case.old, case.term)))
+                else:
+                    pending.append((case, stamp))
+            # Bound the prompt size without deleting candidates or limiting reasoning.
+            while pending:
+                if context.should_stop() or pool.halted:
+                    return selected
+                if _check_budget(job, get_tokens_used):
+                    pool.halted = True
+                    job.status, job.pause_reason = "paused", "budget_exceeded"
+                    job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可继续取证。"
+                    persist_job(job)
+                    return selected
+                chunk, size = [], 0
+                while pending and size < 12000:
+                    case, stamp = pending.pop(0)
+                    size += len(json.dumps(case.payload, ensure_ascii=False))
+                    chunk.append((case, stamp))
+                token = request_guard.set(RequestGuard(before_send, lambda status: record_error(status, None)))
+                try:
+                    answers = inquiry.decisions(await consult({"instructions": base, "cases": [
+                        case.payload for case, _ in chunk]}, count))
+                except LlmRequestError as exc:
+                    if quota_hint(exc) or auth_error(exc):
+                        pause_for(exc)
+                        return selected
+                    if pool.halted:
+                        return selected
+                    context.emit("warning", {"message": "取证请求未完成，相关线索已列入存疑。"})
+                    answers = {}
+                finally:
+                    request_guard.reset(token)
+                context.refresh()
+                if new_sample_goal() or workspace.segments is not version or preferences() != base:
+                    # Rebuild from live evidence; no stale selections and no lost outstanding clues.
+                    return None
+                for case, stamp in chunk:
+                    answer = answers.get(case.key, {})
+                    action = inquiry.field(answer, "action")
+                    if action == "resolve":
+                        job.investigations[stamp] = []
+                        continue
+                    if sample and action == "investigate" and (ids := case.choose(answer)):
+                        job.investigations[stamp] = sorted(ids)
+                        for sid in ids:
+                            choices.setdefault(sid, set()).update(filter(None, (case.old, case.term)))
+                        continue
+                    question = case.question(answer, index, confirmed=workspace.confirmed_name(book, case.term))
+                    context.save_uncertainties([question])
+                    job.investigations[stamp] = []
+                persist_job(job)
+                if waiting_for_terms():
+                    return selected
+        return selected
+
+    if waiting_for_terms():
+        return job
+    await survey_cast()
+    await investigate()
+    if pool.halted or waiting_for_terms():
+        return job
+
     try:
         while job.status == "running":
             if new_sample_goal() and not context.should_stop():
@@ -1642,7 +1747,10 @@ async def run_job(
             if not waiting:
                 if job.samples and not context.should_stop() and not pool.halted and job.next_pending() is None:
                     context.refresh()
-                    added = _expand_sample(job, context.workspace)
+                    selected = await investigate(expansion=True)
+                    if selected is None or new_sample_goal() or pool.halted or context.should_stop():
+                        continue
+                    added = _expand_sample(job, context.workspace, selected)
                     if added:
                         job_scope.update(added)
                         total_segments += len(added)
@@ -1682,7 +1790,12 @@ async def run_job(
         return job
 
     # Reviewers record names as they read, so spellings can only be compared book-wide once they are done.
-    ask_about_spellings()
+    await investigate()
+    if pool.halted and job.pause_reason != "term_confirmation":
+        return job
+    if job.pause_reason == "term_confirmation":
+        # At completion there is no further dispatch to pause.
+        job.pause_reason = job.recovery_hint = ""
     counts = job.counts()
     job.status = "partial" if counts["failed"] > 0 else "completed"
     job.updated_at = _now()

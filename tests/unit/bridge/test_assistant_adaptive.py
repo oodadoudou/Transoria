@@ -1,0 +1,217 @@
+"""Exercise the actual review, checkpoint, and model boundary with synthetic, deterministic replies."""
+
+import pytest
+
+from tests.helpers.transport import QueuedTransport
+from tests.unit.bridge.assistant_investigation import EditorialTransport
+from tests.unit.bridge.test_assistant_sampling import _requests
+from tests.unit.bridge.test_assistant_term_pause import (
+    _questions,
+    _reply,
+    recorded_names,
+)
+from tests.unit.bridge.test_bridge_handlers_assistant import (
+    TASK_SOURCE,
+    _env,
+    _text_reply,
+)
+
+
+@pytest.fixture(autouse=True)
+def serial(monkeypatch):
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
+
+
+def book():
+    return [(f"0:{i}", "하나가 왔다.", f"哈娜第{i}次来了。") for i in range(40)]
+
+
+def ask(**changes):
+    return {
+        "action": "ask_user",
+        "issue": "name",
+        "term": "하나",
+        "recommendation": "哈娜",
+        "impact": "影响后续两位同名人物的称谓",
+        "question": "两个角色的译名要如何区分？",
+        "evidence": "하나가 왔다",
+        "reason": "上下文无法区分两个同名人物",
+        "id": "1/0:0",
+        **changes,
+    }
+
+
+@pytest.mark.parametrize("changes", [{"action": "defer"}, {"impact": ""}, {"term": "다른"}])
+def test_local_doubt_or_unsupported_question_does_not_block(tmp_path, changes):
+    transport = QueuedTransport([_reply(ask(**changes)), _text_reply("OK")])
+    env = _env(tmp_path, transport, book())
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 40
+    [question] = _questions(env, sid)
+    assert not question.get("consistency") and not question.get("term")
+    assert len(transport.captured) == 2
+
+
+def test_blocking_decision_drains_receipt_and_resumes_once_with_answer(tmp_path):
+    transport = QueuedTransport([_reply(ask()), _text_reply("OK"), _text_reply("OK")])
+    env = _env(tmp_path, transport, book())
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    job = env.wait(sid)["job"]
+    assert job["pause_reason"] == "term_confirmation" and job["coverage"]["reviewed_total"] == 20
+    assert len(transport.captured) == 1
+    env.reopen()
+    [question] = _questions(env, sid)
+    env.call(
+        "resolve_uncertainty",
+        {"session_id": sid, "id": question["id"], "action": "decide_term", "term_src": "하나", "term_dst": "哈娜"},
+    )
+    after = env.wait(sid)["job"]
+    assert after["id"] == job["id"] and after["status"] == "completed"
+    targets = [i for r in _requests(tmp_path) for i in r["targets"]]
+    assert len(targets) == len(set(targets)) == 40
+    assert "用户确认的译名" in str(transport.captured[1]["payload"])
+
+
+@pytest.mark.parametrize("action", ["verify", "investigate"])
+def test_witness_is_context_only_and_the_first_guess_never_leaks_into_pending(tmp_path, action):
+    rows = book()
+    rows[-1] = ("1:39", "그는 사서였다.", "他是图书管理员。")
+    record = {
+        "action": action,
+        "id": "1/0:0",
+        "query": "사서",
+        "issue": "mistranslation",
+        "question": "职业是什么？",
+        "candidate": "经理",
+    }
+    edit = {"id": "1/0:0", "old": "哈娜", "new": "经理", "issue": "mistranslation", "reason": "职业"}
+    transport = QueuedTransport([_reply(edit, record), _text_reply("OK"), _text_reply("OK"), _text_reply("OK")])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 40
+    reqs = _requests(tmp_path)
+    [follow] = [r for r in reqs if r["reason"] == "context"]
+    assert follow["targets"] == ["1/0:0"] and "1/1:39" in follow["context"]
+    assert sum("1/1:39" in r["targets"] for r in reqs) == 1
+    request = transport.captured[reqs.index(follow)]["payload"]["messages"][-1]["content"]
+    assert request.index("사서였다") < request.index("独立复核")
+    assert not env.proposals(sid)
+
+
+@pytest.mark.parametrize("action", ["resolve", "defer"])
+def test_same_distribution_can_yield_different_nonblocking_choices_without_repeating(tmp_path, action):
+    rows = book()
+    rows[-1] = ("0:39", "하나가 왔다.", "哈娜儿来了。")
+    transport = EditorialTransport([_text_reply("OK"), _text_reply("OK")], action)
+    env = _env(tmp_path, transport, rows)
+    sid = recorded_names(env, rows, {"하나": ("哈娜", "哈娜儿")})
+    env.send_with("校对全书", mode="proofread", session_id=sid)
+    assert env.wait(sid)["job"]["status"] == "completed"
+    assert len(transport.plans) == 1
+    assert len(_questions(env, sid)) == int(action == "defer")
+    assert not _requests(tmp_path)[0]["targets"]
+
+
+def test_only_verbatim_notes_survive_restart_and_they_are_not_confirmations(tmp_path):
+    valid = {"memory": ["1/0:0", "하나", "叙述者提到同事", "하나가 왔다"]}
+    forged = {"memory": ["1/0:1", "하나", "伪造记录", "하나가 웃었다"]}
+    transport = QueuedTransport([_reply(valid, forged), _text_reply("OK")])
+    env = _env(tmp_path, transport, book())
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE], budget_tokens=1)
+    assert env.wait(sid)["job"]["pause_reason"] == "budget_exceeded"
+    env.reopen()
+    env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
+    assert env.wait(sid)["job"]["status"] == "completed"
+    text = str(transport.captured[1]["payload"])
+    assert "叙述者提到同事" in text and "未确认" in text and "伪造记录" not in text
+    assert not env.call("uncertainties", {"session_id": sid})["term_decisions"]
+
+
+def test_inflight_second_batch_keeps_receipt_but_cannot_apply_a_pending_term(tmp_path, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 2)
+
+    class Concurrent(QueuedTransport):
+        async def execute(self, *args, **kwargs):
+            result = await super().execute(*args, **kwargs)
+            if len(self.captured) == 1:
+                for _ in range(100):
+                    if len(self.captured) > 1:
+                        break
+                    await asyncio.sleep(0.001)
+            else:
+                await asyncio.sleep(0.04)
+            return result
+
+    edit = {
+        "id": "1/0:20",
+        "old": "哈娜",
+        "new": "汉娜",
+        "issue": "name",
+        "term": "하나",
+        "term_to": "汉娜",
+        "reason": "原文하나的另一译法",
+    }
+    transport = Concurrent([_reply(ask(recommendation="哈纳")), _reply(edit)])
+    rows = [(f"0:{i}", "지훈이 왔다.", "志勋来了。") for i in range(60)]
+    rows[0], rows[20] = book()[0], book()[20]
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    job = env.wait(sid)["job"]
+    assert job["pause_reason"] == "term_confirmation" and job["coverage"]["reviewed_total"] == 40
+    assert len(transport.captured) == 2
+    assert not env.proposals(sid)
+
+
+def test_submission_with_unseen_evidence_cannot_pause_the_book(tmp_path):
+    import json
+
+    class Invented(QueuedTransport):
+        async def execute(self, url, headers, payload, timeout):
+            text = payload["messages"][-1]["content"]
+            if text.startswith('{"instructions":'):
+                [case] = json.loads(text)["cases"]
+                return _text_reply(json.dumps({**ask(), "key": case["key"], "evidence_ids": ["other/0:8"]}))
+            return await super().execute(url, headers, payload, timeout)
+
+    rows = book()
+    rows[-1] = ("0:39", "하나가 왔다.", "汉娜来了。")
+    transport = Invented([_text_reply("OK"), _text_reply("OK")])
+    env = _env(tmp_path, transport, rows)
+    sid = recorded_names(env, rows, {"하나": ("哈娜", "汉娜")})
+    env.send_with("校对全书", mode="proofread", session_id=sid)
+    assert env.wait(sid)["job"]["status"] == "completed"
+    [card] = _questions(env, sid)
+    assert not card.get("consistency") and not card.get("term")
+    assert len(_requests(tmp_path)) == 3
+
+
+def test_query_excludes_blocked_targets_and_context_and_never_credits_a_witness():
+    from transoria.workflows.translation.review import ReviewItem
+    from transoria.workflows.translation.review_actions import evidence
+
+    rows = [ReviewItem(str(i), f"하나 {i}", "哈娜") for i in range(12)]
+    hits = evidence(rows, {"1", "11"}, {"0": {"query": "하나"}}, {"0"})
+    assert (hits[0].segment_id, hits[-1].segment_id) == ("2", "10")
+    assert not {r.segment_id for r in hits} & {"0", "1", "11"}
+
+
+def test_filtered_investigation_only_admits_matching_unseen_targets():
+    from transoria.workflows.assistant.inquiry import probe
+    from transoria.workflows.assistant.workspace import Segment
+
+    rows = [
+        Segment("a", "하나야", "一个呀"),
+        Segment("b", "사과 하나", "一个苹果"),
+        Segment("c", "하나야", "一个呀"),
+        Segment("d", "하나", "哈娜"),
+    ]
+    case = probe(rows, "하나", "一个", ["哈娜"], {"a"})
+    assert case.choose({"groups": list(case.groups), "contains": "하나야"}) == {"c"}
+    assert case.choose({"ids": ["a"]}) is None
+    assert case.choose({"groups": ["invented"]}) is None
+    assert case.fingerprint != probe(rows, "하나", "一个", ["哈娜"], {"c"}).fingerprint
+    assert case.fingerprint != probe(rows, "하나", "一个", ["哈娜"], {"a"}, confirmed="哈娜").fingerprint

@@ -12,6 +12,7 @@ from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig
 from transoria.llm.usage import TokenUsage, reasoning_tokens
 from transoria.llm.decoders import _parse_json_line
+from transoria.workflows.translation import review_actions
 from transoria.workflows.translation.review import (
     GlossaryTerm,
     ReviewItem,
@@ -74,6 +75,9 @@ class ReviewBatchOutcome:
     # A complete review can leave a correction whose quoted wording cannot be located.
     placements: tuple[Placement, ...] = ()
     context_names: Mapping[str, str] = field(default_factory=dict)
+
+    actions: Mapping[str, dict] = field(default_factory=dict)
+    notes: tuple[tuple[str, ...], ...] = ()
 
     @property
     def format_gaps(self) -> tuple[str, ...]:
@@ -299,6 +303,8 @@ async def review_positions(
     review_brief: str = "",
     allowed_issues: Sequence[str] = (),
     strict_reply: bool = False,
+    adaptive: bool = False,
+    probes: Mapping[str, dict] | None = None,
     on_usage: Callable[[TokenUsage], None] | None = None,
     context_size: int = 0,
     context_names: Mapping[str, str] | None = None,
@@ -316,6 +322,10 @@ async def review_positions(
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
     context = [] if bare else context_items(book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT), hidden, names=context_names)
+    adaptive = adaptive and strict_reply and not bare and not select
+    if adaptive and probes:
+        ids = {item.segment_id for item in context}
+        context.extend(row for row in review_actions.evidence(book, hidden, probes, reviewed) if row.segment_id not in ids)
     terms = matched_terms(glossary, [*items, *context])
     base_prompt = system_prompt
     if strict_reply:
@@ -404,6 +414,10 @@ async def review_positions(
             {str(i): problem.prompt_item() for i, problem in enumerate(select, 1)}, ensure_ascii=False)
     if review_brief:
         user_prompt = f"[Review instructions]\n{review_brief}\n\n{user_prompt}"
+    if adaptive:
+        system_prompt += review_actions.instruction(can_widen)
+        if probes:
+            user_prompt += review_actions.adjudication(probes)
     if on_sent is not None:
         digest = hashlib.sha256(f"{system_prompt}\0{user_prompt}".encode()).hexdigest()[:16]
         on_sent([item.segment_id for item in context], digest)
@@ -423,15 +437,24 @@ async def review_positions(
     translations = {key: item.dst for key, item in by_id.items()}
     edit_reply = _unwrap_review_reply(response.content) if strict_reply else response.content
     cast: list[tuple[str, ...]] = []
-    if strict_reply and collect_cast and '"cast"' in edit_reply:
+    notes = []
+    actions = {}
+    if strict_reply and (collect_cast and '"cast"' in edit_reply or adaptive and '"memory"' in edit_reply):
         # Metadata alone cannot satisfy the review contract. Keep mixed/malformed edit records for validation.
         findings = []
         for line in edit_reply.splitlines():
             try:
-                record = json.loads(line) if '"cast"' in line else None
+                record = json.loads(line) if '"cast"' in line or '"memory"' in line else None
             except ValueError:
                 record = None
-            if not isinstance(record, dict) or set(record) != {"cast"}:
+            if adaptive and isinstance(record, dict) and set(record) == {"memory"}:
+                fields = record["memory"]
+                if (isinstance(fields, list) and len(fields) == 4 and all(isinstance(v, str) and v.strip() for v in fields)
+                        and (source := by_id.get(fields[0])) and not source.candidates
+                        and fields[1] in fields[3] and fields[3] in source.src and max(map(len, fields)) <= 200):
+                    notes.append(tuple(fields))
+                continue
+            if not collect_cast or not isinstance(record, dict) or set(record) != {"cast"}:
                 findings.append(line)
                 continue
             fields = record["cast"]
@@ -542,6 +565,22 @@ async def review_positions(
                     stray(line)
             tail = {sid for record in records for sid in named(record)} or tail
         for line in expanded:
+            if adaptive and '"action"' in line:
+                record = _parse_json_line(line)
+                if isinstance(record, dict) and "action" in record:
+                    sid = str(record.get("id", ""))
+                    if sid not in by_id:
+                        stray(line)
+                        continue
+                    action = review_actions.parse_action(record, by_id[sid], allowed_issues, can_widen)
+                    if not action or sid in actions:
+                        gaps[sid] = "evidence"
+                        continue
+                    seen.add(sid)
+                    actions[sid] = action
+                    if action["action"] in ("investigate", "verify"):
+                        widen[sid] = 2
+                    continue
             parsed = parse_review_reply(line, items=translations)
             if parsed:
                 if allowed_issues and parsed[0].issue not in allowed_issues:
@@ -645,6 +684,8 @@ async def review_positions(
         fragments = _link_role_swaps(fragments, translations)
     local = {item.segment_id: position for item, position in zip(items, positions)}
     for proposal, ref_id in fragments:
+        if proposal.segment_id in actions:
+            continue
         item = by_id[proposal.segment_id]
         if ref_id:
             item = replace(item, src=candidates[ref_id])
@@ -691,8 +732,10 @@ async def review_positions(
     pending = widen if defer_widen else {}
     return ReviewBatchOutcome(
         reviewed=() if select else tuple(item.segment_id for item in items if item.segment_id not in gaps and item.segment_id not in pending),
-        placements=tuple(p for p in placements if p.sid not in gaps and p.sid not in widen),
+        placements=tuple(p for p in placements if p.sid not in gaps and p.sid not in widen and p.sid not in actions),
         more_context=pending, context_names=names if pending else {},
+        actions={sid: action for sid, action in actions.items() if sid not in gaps},
+        notes=tuple(row for row in notes if row[0] not in gaps and row[0] not in widen),
         unresolved=tuple(sorted(gaps)),
         cast=tuple(row for row in cast if row[0] not in gaps),
         suggestions=tuple(suggestions),

@@ -146,7 +146,8 @@ def test_a_phrase_cut_by_a_shared_letter_is_searched_whole():
     book.learn(ReviewSuggestion("a", "哥几个给我打电话。", "哥哥们给我打电话。", "address", "称呼"), "형들이 전화했다.")
     rows = [Segment("a", "형들이 전화했다.", "哥几个给我打电话。"), Segment("b", "몇 개 샀다.", "买了几个。"),
             Segment("c", "형들이 왔다.", "哥几个来了。")]
-    assert book.expand(rows, {"a"}) == ["c"]
+    [case] = book.candidates(rows, {"a"})
+    assert case.choose({"groups": list(case.groups)}) == {"c"}
 
 
 def test_a_settled_name_put_on_someone_else_can_still_be_corrected(tmp_path):

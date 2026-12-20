@@ -16,9 +16,9 @@ from fractions import Fraction
 from math import ceil
 from random import SystemRandom
 
+from transoria.workflows.assistant.inquiry import Probe, probe
 from transoria.workflows.assistant.recurring import correction
 from transoria.workflows.assistant.renames import is_rename, title_change
-from transoria.workflows.assistant.sample_index import SampleIndex, paired
 from transoria.workflows.assistant.workspace import Segment
 from transoria.workflows.translation.review import ReviewSuggestion, name_in_source
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
@@ -164,6 +164,14 @@ def _clue(edit: ReviewSuggestion, src: str) -> tuple[str, str] | None:
     """Recover a search key only, never a book-wide replacement or a confirmed name."""
     row = {**edit.to_dict(), "kind": "text", "src": src}
     term = edit.term if name_in_source(edit.term, src) and len(edit.term) >= 2 else ""
+    # A model-cited address can have any spelling, script or length. Preserve the full quote
+    # rather than treating a shared prefix of the two translations as a separate entity.
+    if edit.issue == "address" and len(edit.quotes) == 1 and (quoted := edit.quotes[0].strip()):
+        before, after = edit.original_dst, edit.suggested_dst
+        left, _, right = before.partition(quoted)
+        if (before.count(quoted) == 1 and after.startswith(left) and after.endswith(right)
+                and len(after) > len(left) + len(right) and quoted not in after):
+            return quoted, term
     if change := correction(row):
         old, before, at = change.old, edit.original_dst, edit.original_dst.index(change.old)
         if not term and at and before[at - 1].isalpha() and edit.suggested_dst[at:at + 1] == before[at - 1]:
@@ -221,6 +229,7 @@ class BookSample:
             if item.segment_id in source:
                 self.flagged.add(item.segment_id)
         self.flagged.update(p.sid for p in result.placements)
+        self.flagged.update(sid for sid in result.actions if sid in result.reviewed)
         # Syntax/receipt failures have their own retry metrics. They cannot
         # implicate unrelated rows; unresolved targets still lack coverage.
         if learn:
@@ -236,65 +245,13 @@ class BookSample:
         if term and edit.issue == "name" and edit.term_to and not title_change(edit.original_dst, edit.suggested_dst):
             self.forms.setdefault(term, set()).add(edit.term_to)
 
-    def expand(self, rows: Sequence[Segment], scheduled: set[str],
-               confirmed: Mapping[str, str] | None = None) -> list[str]:
-        if not self.clues:
-            return []
-        index = SampleIndex(rows)
-        expected = {}
-        for term, forms in self.forms.items():
-            expected[term] = (confirmed or {}).get(term) or index.common(term, forms)
-        # A wrong actor can be a valid frequent name in other scenes.
-        # Only narrow the old-spelling side when the pairing itself disproves it.
-        old_forms: dict[str, set[str]] = {}
-        for old, term in self.clues:
-            old_forms.setdefault(old, set()).add(term)
-        unrelated = {
-            old for old, sources in old_forms.items()
-            if all(expected.get(t) for t in sources) and index.count(old) >= 8
-            and sum(old in r.dst for t in sources for r in index.sources(t)) * 10 < index.count(old)
-        }
-        terms = {term for _, term in self.clues if term}
-        self.clues.clear()
-        hits: dict[str, set[str]] = {}
-        consistent: dict[str, list[str]] = {}
-        for row in rows:
-            sid = row.segment_id
-            if sid in scheduled or sid in self.focus:
-                continue
-            keys = set()
-            for old, sources in old_forms.items():
-                if old not in row.dst:
-                    continue
-                if paired(row):
-                    if old in unrelated and not any(t in row.src for t in sources):
-                        continue
-                    # A shorter old spelling may be contained in the correct full name.
-                    if all((form := expected.get(t)) and t in row.src and old in form
-                           and old not in row.dst.replace(form, "") for t in sources):
-                        continue
-                keys.add(old)
-            if paired(row):
-                for term in terms:
-                    if term not in row.src:
-                        continue
-                    form = expected.get(term)
-                    if form and row.src.count(term) == row.dst.count(form):
-                        consistent.setdefault(term, []).append(sid)
-                    else:
-                        keys.add(term)
-            if keys:
-                hits[sid] = keys
-        # Audit a stable 1% of apparently matching names (up to eight per
-        # name). These are targeted checks and never enlarge the random draw.
-        for term, ids in consistent.items():
-            pool = [sid for sid in ids if sid not in hits]
-            pool.sort(key=lambda sid: hashlib.sha256(f"{term}/{sid}".encode()).digest())
-            for sid in pool[:min(8, ceil(len(ids) / 100))]:
-                hits[sid] = {term}
-        selected = [r.segment_id for r in rows if r.segment_id in hits]
-        self.focus.update({sid: sorted(hits[sid]) for sid in selected})
-        return selected
+    def candidates(self, rows: Sequence[Segment], scheduled: set[str],
+                   confirmed: Mapping[str, str] | None = None) -> list[Probe]:
+        """Offer evidence, never turn a hit into a dispatched paragraph without a decision."""
+        excluded = scheduled.union(self.focus)
+        return [case for old, term in sorted(self.clues)
+                if (case := probe(rows, term, old, self.forms.get(term, ()), excluded,
+                                  confirmed=(confirmed or {}).get(term, "")))]
 
     def instruction(self, rows: Sequence[Segment]) -> str:
         terms = {r.segment_id: self.focus[r.segment_id] for r in rows}
@@ -304,6 +261,7 @@ class BookSample:
 
     def scoped(self, result: ReviewBatchOutcome, rows: Sequence[Segment]) -> ReviewBatchOutcome:
         scoped = restrict_terms(result, rows, self.focus, checking=True)
+        self.flagged.update(sid for sid in scoped.actions if sid in scoped.reviewed)
         for item in (*scoped.questions, *scoped.rejections, *scoped.suggestions):
             self.flagged.add(item.segment_id)
         return scoped
@@ -319,7 +277,14 @@ def restrict_terms(result: ReviewBatchOutcome, rows: Sequence[Segment], focus: M
         relevant = bool(clue and any(key in clue for key in focus.get(edit.segment_id, ())))
         return relevant == checking
 
-    return replace(result, suggestions=tuple(s for s in result.suggestions if include(s)),
+    def relevant(sid: str, action: dict) -> bool:
+        if sid in result.more_context:
+            return True
+        words = [action.get(k, "") for k in ("term", "evidence", "question")]
+        return any(key in word for word in words for key in focus.get(sid, ())) == checking
+
+    return replace(result, actions={sid: a for sid, a in result.actions.items() if relevant(sid, a)},
+                   suggestions=tuple(s for s in result.suggestions if include(s)),
                    rejections=tuple(r for r in result.rejections if include(r.suggestion)),
                    questions=tuple(q for q in result.questions if not checking or any(
                        key in q.evidence or key in q.question for key in focus.get(q.segment_id, ())
