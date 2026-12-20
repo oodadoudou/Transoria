@@ -19,7 +19,7 @@ from transoria.llm.tools import ToolCall, ToolSpec
 from transoria.tools.replacement import ReplacementRule, apply_rules
 from transoria.workflows.assistant import epub_ops, exports
 from transoria.workflows.assistant.workspace import Segment, Workspace
-from transoria.workflows.translation.review_evidence import ROLE_RADIUS, pronoun_swaps
+from transoria.workflows.translation.review_evidence import pronoun_swaps
 from transoria.workflows.translation.review import (
     ISSUE_TYPES,
     ReviewItem,
@@ -805,8 +805,6 @@ def _gated(
     quotes: tuple[str, ...] = (),
 ) -> ReviewSuggestion | ReviewRejection | None:
     source_language, target_language = workspace.languages(segment)
-    pos = workspace.position[segment.segment_id]
-    nearby = workspace.segments[max(0, pos - ROLE_RADIUS):pos + ROLE_RADIUS + 1]
     return gate_proposal(
         ReviewProposal(
             segment_id=segment.segment_id,
@@ -822,9 +820,6 @@ def _gated(
         source_language=source_language,
         target_language=target_language,
         confirmed_names=[name for name, _ in info.core_names] if (info := workspace.books.get(segment.book)) else (),
-        character_facts=info.character_facts if info else (),
-        role_context=[row.src for row in nearby if row.book == segment.book and row.alignment_reliable
-                      and not row.source_candidates and row.segment_id != segment.segment_id],
     )
 
 

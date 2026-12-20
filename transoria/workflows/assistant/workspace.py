@@ -9,14 +9,9 @@ from typing import TYPE_CHECKING
 
 from transoria.domain import Language
 from transoria.workflows.assistant.holds import confirms, decided
-from transoria.workflows.assistant.relations import relation_lines, relation_rows
+from transoria.workflows.assistant.relations import pending_cast, relation_lines, relation_rows
 from transoria.workflows.assistant.tables import TableData
 from transoria.workflows.translation.review import GlossaryTerm
-from transoria.workflows.translation.review_evidence import (
-    CharacterFact,
-    confirmed_facts,
-    source_facts,
-)
 from transoria.workflows.translation.rules import Glossary, rule_flag
 
 if TYPE_CHECKING:
@@ -63,8 +58,8 @@ class BookInfo:
     aligned_unreliable: int = 0
     core_relations: tuple[str, ...] = ()
     core_names: tuple[tuple[str, str], ...] = ()
-    character_facts: tuple[CharacterFact, ...] = ()
-    observed_facts: tuple[CharacterFact, ...] = ()
+    # Source name and translation as reviewers recorded them, not yet confirmed by the user.
+    draft_names: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -139,10 +134,6 @@ class Workspace:
             for item in items
             if isinstance(item, Mapping) and "segment_id" in item
         )
-        originals: dict[str, list[str]] = {}
-        for segment in segments:
-            if segment.src and segment.alignment_reliable and not segment.source_candidates:
-                originals.setdefault(segment.book, []).append(segment.src)
         records = tuple(dict(entry) for entry in glossary if isinstance(entry, Mapping))
 
         def term_key(row: Mapping[str, object]) -> tuple[str, bool, bool]:
@@ -156,13 +147,9 @@ class Workspace:
             local_keys = {term_key(item) for item in items}
             by_book[bid] = (*items, *(row for row in records if term_key(row) not in local_keys))
         all_records = (*records, *(item for items in (scoped or {}).values() for item in items))
-        indexed = {}
-        for info, _items in books:
-            facts = source_facts(originals.get(info.id, ()))
-            indexed[info.id] = replace(info, observed_facts=facts, character_facts=info.character_facts + facts)
         return cls(
             segments=segments,
-            books=indexed,
+            books={info.id: info for info, _ in books},
             tables={table.id: table for table in tables},
             glossary_records=all_records,
             book_records={book.id: by_book.get(book.id, records) for book, _ in books},
@@ -181,9 +168,10 @@ class Workspace:
             rows = relation_rows(source.get("core_relations"))
             lines = relation_lines(rows)
             names = tuple((row["name"], row["translation"]) for row in rows if row["translation"])
-            facts = confirmed_facts(rows) + info.observed_facts
-            if (lines, names, facts) != (info.core_relations, info.core_names, info.character_facts):
-                self.books = {**self.books, bid: replace(info, core_relations=lines, core_names=names, character_facts=facts)}
+            drafts = tuple(dict.fromkeys((row["name"], row["translation"]) for row in pending_cast(source)
+                                         if row["basis"] == "src" and row["translation"]))
+            if (lines, names, drafts) != (info.core_relations, info.core_names, info.draft_names):
+                self.books = {**self.books, bid: replace(info, core_relations=lines, core_names=names, draft_names=drafts)}
 
     def apply_revision(self, book: str, before: str, after: str, edits: Mapping[str, str]) -> None:
         """Publish only a known text-only successor. Keep the existing alignment and index."""

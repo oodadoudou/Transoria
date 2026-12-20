@@ -70,9 +70,9 @@ from transoria.workflows.assistant.holds import (
 )
 from transoria.workflows.assistant.recheck import Rechecks, certain_rename
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
-from transoria.workflows.assistant.relations import MAX_ROWS, draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines, relation_rows
+from transoria.workflows.assistant.relations import draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines, relation_rows
 from transoria.workflows.assistant.recurring import RecurringEdits
-from transoria.workflows.assistant.sample_index import literary_risk, protected_term
+from transoria.workflows.assistant.sample_index import protected_term
 from transoria.workflows.assistant.renames import is_rename, name_conflict, name_renames, title_change
 from transoria.workflows.assistant.sampling import same_sample_request, sample_request, sample_update
 from transoria.workflows.assistant.session import (
@@ -97,7 +97,6 @@ from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.merge import Edit, marks, merge, quoted, rivals
 from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, duplicates_translated_sentence
 from transoria.workflows.translation.review_placement import Placement
-from transoria.workflows.translation.review_evidence import changed_title_gender, unsupported_gender, unverified_deletion
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions, role_swap_parts
 
 if TYPE_CHECKING:
@@ -449,11 +448,6 @@ def _unconfirmed_name(
         book = str(entry.get("source") or "")
         target = workspace.confirmed_name(book, term)
         if not _vouched(workspace, book, term, name):
-            row = workspace.get(str(entry["segment_id"]))
-            if not target and row and row.book == book and row.dst == entry["original_dst"]:
-                restored = workspace.review_index(book).restored_form(row, str(entry["suggested_dst"]), term, name)
-                if restored and workspace.confirmed_name(book, restored[0]) in ("", restored[1]):
-                    continue
             return UncertaintyProposal(
                 segment_id=str(entry["segment_id"]), question=f"{term}：未确认的译名「{name}」",
                 reason=str(entry.get("reason") or ""), candidates=tuple(dict.fromkeys(filter(None, (target, name)))),
@@ -733,23 +727,9 @@ def build_assistant_handlers(
                         # A response can arrive after the translator applied an edit.
                         skipped.append(proposal)
                         continue
-                    if (isinstance(proposal, ReviewSuggestion) and not user_supplied
-                            and proposal.segment_id not in verified_spellings and not entry.get("basis")
-                            and not (proposal.term and proposal.term_to
-                                     and workspace.confirmed_name(segment.book, proposal.term) == proposal.term_to)
-                            and (broken := workspace.review_index(segment.book).broken_form(segment, proposal))):
-                        conflicts.append(broken)
-                        skipped.append(proposal)
-                        continue
                     if (isinstance(proposal, ReviewSuggestion) and not user_supplied and (worker or standards.get(segment.book))
                             and proposal.segment_id not in verified_spellings):
                         before, after = proposal.original_dst, proposal.suggested_dst
-                        if risk := literary_risk(before, after, proposal.reason):
-                            conflicts.append(UncertaintyProposal(
-                                segment.segment_id, risk, proposal.reason, candidates=(after,), base=before,
-                            ))
-                            skipped.append(proposal)
-                            continue
                         forms = standards[segment.book]
                         question = workspace.review_index(segment.book).question(proposal, segment, forms)
                         if question:
@@ -982,29 +962,6 @@ def build_assistant_handlers(
             if changed:
                 publish_cast(changed)
 
-        seeded: set[str] = set()
-
-        def seed_facts(book_id: str) -> None:
-            """Surface direct identifications already found locally, even if the model only returns OK."""
-            if book_id in seeded:
-                return
-            seeded.add(book_id)
-            facts = workspace.books[book_id].observed_facts
-            if not facts:
-                return
-            rows = workspace.book_segments(book_id)
-            for fact in facts[:MAX_ROWS]:
-                seg = next((r for r in rows if r.alignment_reliable and not r.source_candidates
-                            and fact.evidence in r.src), None)
-                if seg is None or len(fact.evidence) > 160:
-                    continue
-                quote = seg.src if len(seg.src) <= 160 else fact.evidence
-                row = {"kind": "person", "name": fact.name, "translation": "", "related": "",
-                       "relation": "男性" if fact.pronoun == "他" else "女性",
-                       "quote": quote, "basis": "src", "evidence_id": seg.segment_id}
-                cast[book_id] = merge_cast(cast[book_id], row)
-            publish_cast({book_id})
-
         def suggest_attested_names(book: str, outcome: ReviewBatchOutcome) -> None:
             # The proposed edit itself is never evidence. Require independent, already translated occurrences.
             previous = cast[book]
@@ -1029,7 +986,7 @@ def build_assistant_handlers(
             positions: Sequence[int], brief: str, on_usage, *, issues: Sequence[str] = (), context: int = 0,
             can_widen: bool = True, reason: str = "", request: str = "", parent: str = "", bare: bool = False,
             hidden: frozenset[str] = frozenset(), select: Sequence[Placement] = (),
-            context_names: Mapping[str, str] | None = None, evidence_ids: Sequence[str] = (),
+            context_names: Mapping[str, str] | None = None,
         ) -> ReviewBatchOutcome:
             nonlocal indexed
             if indexed is not workspace.segments:
@@ -1061,14 +1018,8 @@ def build_assistant_handlers(
             info = workspace.books[first.book]
             if info.core_relations:
                 brief += "\n本书用户确认的核心关系（优先于未确认线索）： " + "；".join(info.core_relations)
-            if info.character_facts:
-                text = " ".join(workspace.segments[pos].src + " " + workspace.segments[pos].dst for pos in positions)
-                facts = [f"{fact.name}（{fact.pronoun}）：{fact.evidence}" for fact in info.character_facts if fact.name in text]
-                if facts:
-                    brief += "\n人物依据（仅供核对，冲突时不推断）： " + "；".join(facts)
             collect = not select and "name" in issues and not session.steering
             if collect:
-                seed_facts(first.book)
                 confirmed = {name for name, _ in workspace.books[first.book].core_names}
                 text = "\n".join(workspace.segments[pos].src or workspace.segments[pos].dst for pos in positions)
                 relevant = [row for row in cast[first.book] if row["name"] not in confirmed and row["relation"]
@@ -1090,7 +1041,6 @@ def build_assistant_handlers(
 
             def sent(context_ids: Sequence[str], digest: str) -> None:
                 nonlocal sent_alone
-                context_ids = list(dict.fromkeys((*context_ids, *evidence_ids)))
                 sent_alone = len(positions) == 1 and not context_ids
                 store.log_review(session, {
                     "id": request, "parent": parent, "event": "sent", "job": session.activity.get("job_id", ""),
@@ -1123,7 +1073,6 @@ def build_assistant_handlers(
                         source_language=source_language,
                         target_language=target_language,
                         confirmed_names=[name for name, _ in workspace.books[first.book].core_names],
-                        character_facts=workspace.books[first.book].character_facts,
                         log_label="assistant review",
                     )
             except BaseException as exc:
@@ -2193,7 +2142,8 @@ def build_assistant_handlers(
         book = decision.get("spelling_book")
         if book in workspace.books and workspace.is_editable_book(book):
             term, name = decision["src"], decision["dst"]
-            for original, standard, variants in workspace.review_index(book).spelling_groups():
+            forms = [(term, form) for form in decision.get("spellings") or ()]
+            for original, standard, variants in workspace.review_index(book).spelling_groups(forms):
                 if original != term or name != standard:
                     continue
                 for old, segments in variants.items():
@@ -2233,9 +2183,11 @@ def build_assistant_handlers(
             # Waits for the user: a paused job or a spent budget never starts model calls on its own.
             held = _recheck_held(job)
             moved = job is not None and _moved_outside(session, job, workspace)
+            with session.store_lock:
+                asking = _awaiting_terms(*store.read_uncertainties(session))
             notes.append(f"{queued} 段已审段落需结合上下文判断，已加入专项回查" + (
-                "，任务继续后处理。" if held else "；目标文本在任务外有改动，确认版本变化后处理。" if moved else "。"))
-            if job and idle and not held and not moved and job.status in {"completed", "partial"}:
+                "，任务继续后处理。" if held else "，其余译名确认后处理。" if asking and idle else "；目标文本在任务外有改动，确认版本变化后处理。" if moved else "。"))
+            if job and idle and not held and not moved and not asking and job.status in {"completed", "partial"}:
                 try:
                     job_action({"session_id": session.id, "action": "resume", "job_id": job.id})
                 except BridgeError as exc:
@@ -2365,6 +2317,12 @@ def build_assistant_handlers(
             resume_after_confirmation(session)
         except BridgeError as exc:
             return [f"译名已确认，未能自动续查：{exc}"]
+        with session.lock:
+            # A finished job has nothing to resume but the rechecks earlier answers queued behind this one.
+            # A chat turn in progress picks them up when it closes.
+            idle, session.recheck_due = not session.running, True
+        if idle:
+            resume_for_rechecks(session)
         return []
 
     def discuss(payload: Mapping[str, object]) -> dict[str, object]:
@@ -2495,6 +2453,7 @@ def build_assistant_handlers(
                 if (target_item.get("consistency") and term_src == target_item.get("term") and scope == "work"
                         and work == target_item.get("work")):
                     decision["spelling_book"] = target_item["source"]
+                    decision["spellings"] = list(target_item.get("candidates") or ())
                 decisions.append(decision)
                 card_work = str(target_item.get("work") or "")
                 if (overriding := decision_for(decisions, card_work, term_src)) is not decision and overriding:
@@ -2781,47 +2740,34 @@ def build_assistant_handlers(
                         picked = [{**entry, "suggested_dst": edited}]
                 questions, decisions = store.read_uncertainties(session)
                 if edited is None or (listed and edited == listed[0].get("suggested_dst")):
-                    # Existing cards can predate the shared checks. Never silently
-                    # apply a contrary spelling or a change of narrative perspective.
+                    # Existing cards can predate the shared checks. Never silently apply a contrary spelling.
                     guarded = [item for item in picked if item.get("kind") == "text"
-                               and not (len(picked) == 1 and item.get("user_supplied")) and (
-                        protected_term(item["original_dst"], item["suggested_dst"], item.get("src", ""),
-                                       _standards(questions, decisions, item["source"]))
-                        or literary_risk(item["original_dst"], item["suggested_dst"], item.get("reason", ""))
-                    )]
+                               and not (len(picked) == 1 and item.get("user_supplied"))
+                               and protected_term(item["original_dst"], item["suggested_dst"], item.get("src", ""),
+                                                  _standards(questions, decisions, item["source"]))]
                     if guarded:
                         result.skipped.extend(str(item["id"]) for item in guarded)
-                        result.warnings.append(f"{len(guarded)} 条修改涉及术语决定、叙事视角或语气，请单独核对。")
+                        result.warnings.append(f"{len(guarded)} 条修改涉及术语决定，请单独核对。")
                         picked = [item for item in picked if item not in guarded]
                     # Older sessions and restored alternatives may predate the batch reconciliation.
                     waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
                     variants = name_variants([*items, *waiting])
                     suspects = [item for item in picked if item.get("kind") == "text" and (
-                        any(introduced(item, variants)) or rename_key(item)
-                        or changed_title_gender(item["original_dst"], item["suggested_dst"], item.get("src", ""))
-                        or unverified_deletion(item["original_dst"], item["suggested_dst"],
-                                               item.get("src", ""), item.get("reason", ""))
-                    )]
+                        any(introduced(item, variants)) or rename_key(item))]
                     if suspects:
                         with session.lock:
                             sources = [dict(source) for source in session.sources]
                         workspace, _ = load_workspace(service, sources, tasks)
                         workspace.decisions = tuple(decisions)
                         for item in suspects:
-                            before, after = item["original_dst"], item["suggested_dst"]
-                            info = workspace.books.get(item["source"])
-                            reason, src = item.get("reason", ""), item.get("src", "")
                             key = rename_key(item)
                             if (_unconfirmed_name(item, variants, workspace)
-                                    or (key and _spelling_warning(item, key, workspace))
-                                    or unverified_deletion(before, after, src, reason)
-                                    or (changed_title_gender(before, after, src) and unsupported_gender(
-                                        before, after, src, reason, info.character_facts if info else ()))):
-                                item.setdefault("conflict_dst", before)
+                                    or (key and _spelling_warning(item, key, workspace))):
+                                item.setdefault("conflict_dst", item["original_dst"])
                                 picked.remove(item)
                                 result.skipped.append(str(item["id"]))
                         if result.skipped:
-                            result.warnings.append(f"{len(result.skipped)} 条建议的译名、性别或删减依据不足，请单独核对。")
+                            result.warnings.append(f"{len(result.skipped)} 条建议的译名依据不足，请单独核对。")
                 outdated = [item for item in picked if item.get("basis") and (
                     not makes(item, str(item.get("term_to") or ""))
                     or (item["basis"] == "decision"

@@ -311,22 +311,6 @@ def test_a_decision_on_one_doubted_place_holds_for_the_rest_of_the_sample_and_a_
     assert not env.proposals(sid)
 
 
-def test_sample_kinship_hints_are_local_logged_and_cannot_be_bulk_accepted(tmp_path, monkeypatch):
-    from transoria.workflows.assistant import sampling
-
-    monkeypatch.setattr(sampling, "draw", lambda _, rate: (sampling.BookSample(2, {"1/1:1"}), {"1/1:1"}))
-    edit = {"id": "1/1:1", "old": "老爸", "new": "混蛋", "issue": "mistranslation", "reason": "애비是骂人的词"}
-    transport = QueuedTransport([_text_reply(json.dumps(edit) + '\n{"done":true,"unfinished":[]}')])
-    env = _env(tmp_path, transport, [("0:0", "아비에게 칼을 맞았다.", "被父亲刺伤。"),
-                                    ("1:1", "찌른 애비는 어딨대?", "捅我的老爸在哪儿？")])
-    sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE])
-    [request] = _requests(tmp_path)
-    assert request["targets"] == ["1/1:1"] and request["context"] == ["1/0:0"]
-    assert "아비에게" in str(transport.captured[0]["payload"]["messages"])
-    [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
-    assert "老爸" in question["question"] and not question.get("bulk_dst") and not env.proposals(sid)
-
-
 def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request(tmp_path, monkeypatch):
     import asyncio
     import threading
@@ -390,15 +374,11 @@ def test_wrong_actor_does_not_expand_every_other_character_or_drop_unpaired_hits
     assert not any(key.startswith("a") for key in hits)
 
 
-def test_refused_role_context_is_never_reintroduced_and_mixed_usage_is_not_a_standard():
+def test_mixed_usage_is_not_a_standard():
     from transoria.workflows.assistant.sample_index import SampleIndex
     from transoria.workflows.assistant.workspace import Segment
     from transoria.workflows.translation.review import ReviewSuggestion
 
-    role = Segment("1/1:1", "아저씨라고 불러라.", "叫大叔。")
-    next_role = Segment("1/2:2", "네, 아저씨.", "是，大叔。")
-    index = SampleIndex([role, next_role])
-    assert index.hints([next_role], frozenset({"1/1:1"})) == ("", [])
     rows = [Segment(str(i), "에스퍼", "哨兵" if i < 10 else "能力者") for i in range(20)]
     change = ReviewSuggestion("0", "哨兵", "异能者", "mistranslation", "原文에스퍼")
     assert SampleIndex(rows).question(change, rows[0]) is None
@@ -572,11 +552,14 @@ def test_reduce_sample_below_already_checked_then_deep_review(tmp_path):
 
 
 def test_replan_while_awaiting_term_never_bypasses_user(tmp_path):
+    from tests.unit.bridge.test_assistant_term_pause import recorded_names
+
     transport = QueuedTransport([_text_reply("OK") for _ in range(10)])
     rows = [(f"0:{i}", "김하늘 씨가 왔다.", ("金" if i < 60 else "今") + "夏宁先生来了。")
             for i in range(65)]
     env = _env(tmp_path, transport, rows)
-    sid = env.send_with("抽检比例：30%\n按章抽检", mode="sample", sources=[TASK_SOURCE])
+    sid = recorded_names(env, rows, {"김하늘": ("金夏宁", "今夏宁")})
+    env.send_with("抽检比例：30%\n按章抽检", mode="sample", session_id=sid)
     [question] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
     env.send_with("抽检比例：40%\n按章抽检", session_id=sid, mode="sample")
     env.send_with("后续保留角色口癖", session_id=sid)

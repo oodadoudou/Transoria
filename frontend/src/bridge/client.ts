@@ -843,7 +843,6 @@ interface ProposalBase {
 
 export interface TextProposal extends ProposalBase {
   group_issue?: ReviewIssue;
-  context_sensitive?: boolean;
   term?: string;
   term_to?: string;
   basis?: "core" | "glossary" | "decision";

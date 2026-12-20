@@ -479,15 +479,6 @@ def test_explicit_gaps_survive_a_later_closing_line_even_if_first_receipt_says_n
     assert result.gaps == {"1/0:1": "unfinished"}
 
 
-@pytest.mark.parametrize("issue", ["gender", "pronoun", "other"])
-def test_gender_swap_without_grounding_is_not_a_pending_edit_or_a_format_retry(issue):
-    book = [ReviewItem("1/0:0", "수현은 문을 열었다.", "他打开了门。")]
-    edit = {"id": "1/0:0", "old": "他", "new": "她", "issue": issue, "reason": "从名字和举止判断是女性"}
-    result = _raw_reply(book, json.dumps(edit) + "\n" + _CLOSED)
-    assert not result.suggestions and result.rejections[0].failed == ("gender_unsupported",)
-    assert not result.format_gaps and result.reviewed == ("1/0:0",)
-
-
 @pytest.mark.parametrize("mode", ["fragment", "full", "punctuation"])
 def test_deleting_a_sentence_is_blocked_without_losing_a_valid_sibling(mode):
     removed = "他们就这样走过了漫长的夏天"
@@ -504,48 +495,9 @@ def test_deleting_a_sentence_is_blocked_without_losing_a_valid_sibling(mode):
     assert result.reviewed == ("1/0:0", "1/0:1")
 
 
-def test_predicate_stem_is_not_proof_of_a_korean_name():
-    item = ReviewItem("0:1", "또 밀리네.", "又是米主管。")
-    proposal = ReviewProposal("0:1", "又是米莉。", "name", "人名", term="밀리", term_to="米莉")
-    assert _gate(proposal, item).failed == ("name_ambiguous",)
-    assert isinstance(_gate(proposal, ReviewItem("0:1", "밀리가 왔다.", item.dst)), ReviewSuggestion)
-
-
 def test_deletion_exception_requires_an_adjacent_duplicate():
     from transoria.workflows.translation.review_evidence import removes_passage
 
     assert not removes_passage("风吹过草地。风。吹过草地。", "风。吹过草地。")
     assert removes_passage("风吹过草地。雨停了。风吹过草地。", "风吹过草地。雨停了。")
     assert removes_passage("雨停了。 天黑了。", "雨停了。")
-
-
-def test_a_number_in_the_source_cannot_validate_an_unrelated_gender_change():
-    item = ReviewItem("0:1", "3층에서 만났다.", "在3楼和他见面。")
-    assert _gate(ReviewProposal("0:1", "在3楼和她见面。", "gender", "女性"), item).failed == ("gender_unsupported",)
-
-
-def test_an_isolated_description_is_not_a_cast_record_and_conflicting_evidence_is_uncertain():
-    from transoria.workflows.translation.review_evidence import (
-        confirmed_facts,
-        source_facts,
-        unsupported_gender,
-    )
-
-    assert not source_facts(["어머니라는 여자가 왔다."])
-    confirmed = confirmed_facts([{"name": "윤하", "translation": "小夏", "kind": "person", "relation": "男"}])
-    assert unsupported_gender("他来了。", "她来了。", "윤하가 왔다.", "윤하", confirmed)
-    assert not unsupported_gender("她来了。", "他来了。", "윤하가 왔다.", "윤하", confirmed)
-    both = confirmed + source_facts(["윤하라는 여자가 왔다.", "윤하가 웃었다."])
-    assert unsupported_gender("她来了。", "他来了。", "윤하가 왔다.", "윤하", both)
-
-
-def test_one_female_pronoun_does_not_identify_a_second_person():
-    item = ReviewItem("0:1", "그녀가 수현에게 손을 흔들었다.", "她向他挥手。")
-    proposal = ReviewProposal("0:1", "她向她挥手。", "pronoun", "原文中出现그녀")
-    assert _gate(proposal, item).failed == ("gender_unsupported",)
-
-
-def test_a_preceding_verb_does_not_hide_a_pronoun_change():
-    item = ReviewItem("0:1", "수현을 보내기로 했다.", "决定安排他过去。")
-    proposal = ReviewProposal("0:1", "决定安排她过去。", "other", "名字像女性")
-    assert _gate(proposal, item).failed == ("gender_unsupported",)

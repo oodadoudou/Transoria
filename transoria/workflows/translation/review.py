@@ -25,14 +25,7 @@ from transoria.workflows.translation.confidence import (
     TAG_TRUNCATED,
     evaluate_segment_confidence,
 )
-from transoria.workflows.translation.review_evidence import (
-    CharacterFact,
-    removes_passage,
-    role_change,
-    role_evidence,
-    unsupported_gender,
-    unverified_deletion,
-)
+from transoria.workflows.translation.review_evidence import removes_passage
 
 ISSUE_TYPES: tuple[str, ...] = (
     "name",
@@ -292,8 +285,7 @@ def duplicates_translated_sentence(original: str, suggested: str, source: str) -
 _PLACEHOLDER = re.compile(r"[�-]|[□■○●◯◇◆△▲☐]{2,}")
 _NAME_PAUSES = re.compile(r"[\s…‥·・.,，、\-—~～]+")
 _EVIDENCE_TAGS = frozenset({
-    "role_unsupported",
-    "name_unsupported", "name_mismatch", "name_collision", "deletion_unsupported", "number_unsupported", "gender_unsupported", "name_ambiguous",
+    "name_unsupported", "name_mismatch", "name_collision", "number_unsupported",
 })
 
 
@@ -365,8 +357,6 @@ def gate_proposal(
     source_language: Language | None,
     target_language: Language | None,
     confirmed_names: Collection[str] = (),
-    character_facts: Sequence[CharacterFact] = (),
-    role_context: Sequence[str] | None = None,
 ) -> ReviewSuggestion | ReviewRejection | None:
     """``None`` means the proposal changes nothing and is dropped silently."""
 
@@ -409,23 +399,9 @@ def gate_proposal(
             return ReviewRejection(suggestion, ("glossary_dropped",), dropped_term=term.dst)
     if removes_passage(item.dst, suggested):
         return ReviewRejection(suggestion, ("passage_removed",))
-    if unverified_deletion(item.dst, suggested, item.src, proposal.reason):
-        return ReviewRejection(suggestion, ("deletion_unsupported",))
     unsupported = _unsupported_tags(suggestion, item.src, confirmed_names)
     if unsupported:
         return ReviewRejection(suggestion, unsupported)
-    if unsupported_gender(item.dst, suggested, item.src, proposal.reason, character_facts, issue=proposal.issue):
-        return ReviewRejection(suggestion, ("gender_unsupported",))
-    if (role_context is not None and item.src and role_change(item.dst, suggested)
-            and not role_evidence(item.src, proposal.reason, role_context)):
-        return ReviewRejection(suggestion, ("role_unsupported",))
-    # A stem immediately followed by a Korean predicate ending may not be a name at all.
-    term = proposal.term
-    if (term and proposal.term_to and term not in confirmed_names and re.fullmatch("[가-힣]+", term)
-            and not any(g.src == term and g.dst == proposal.term_to for g in glossary)
-            and re.search(re.escape(term) + r"(?:네|네요|다|어요|아요|겠다|는데)(?![가-힣])", item.src)
-            and name_count(term, item.src) == 1):
-        return ReviewRejection(suggestion, ("name_ambiguous",))
     return suggestion
 
 

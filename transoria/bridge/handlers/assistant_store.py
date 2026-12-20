@@ -18,7 +18,7 @@ from pathlib import Path
 from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
 from transoria.workflows.translation.review import duplicates_translated_sentence
-from transoria.workflows.translation.review_evidence import changed_title_gender, confirmed_facts, pronoun_swaps
+from transoria.workflows.translation.review_evidence import confirmed_facts, contradicts
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.books import matches_previous_edition
 from transoria.workflows.assistant.discussion import RequestSlots
@@ -532,18 +532,9 @@ class SessionStore:
             removed.update(word for name, word in by_book.get(str(item.get("source")), ())
                            if (name in (item.get("src") or "") or not item.get("src"))
                            and len(word) >= 2 and before.count(word) > after.count(word))
-            facts = genders.get(str(item.get("source")), ())
-            if facts:
-                src = str(item.get("src") or "")
-                cited = str(item.get("reason") or "")
-                titles = changed_title_gender(before, after, src)
-                wanted = titles | (pronoun_swaps(before, after) & {"他", "她"})
-                if wanted:
-                    for fact in facts:
-                        addressed = titles and re.search(re.escape(fact.name) + r"\s*씨", src)
-                        if (fact.pronoun not in wanted and (fact.name in src or fact.name in before)
-                                and (fact.name in cited or addressed)):
-                            removed.add(f"{fact.name} · {fact.evidence}")
+            src, cited = str(item.get("src") or ""), str(item.get("reason") or "")
+            removed.update(f"{fact.names[0]} · {fact.evidence}" for fact in genders.get(str(item.get("source")), ())
+                           if contradicts(fact, before, after, src, cited))
             if removed:
                 item["core_conflict"] = " / ".join(sorted(removed))
             if not item.get("term_to"):

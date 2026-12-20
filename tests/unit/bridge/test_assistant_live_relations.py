@@ -69,20 +69,6 @@ def test_live_settings_do_not_overwrite_newer_edits_or_other_sources(tmp_path):
     assert not json.loads(path.read_text())["sources"][0]["core_relations"]
 
 
-def test_local_source_fact_is_an_editable_draft_even_on_ok(tmp_path):
-    transport = QueuedTransport([_text_reply("OK")])
-    env = _env(tmp_path, transport, [("0:0", "윤하는 남자였다.", "允河是男人。"), ("0:1", "윤하가 웃었다.", "允河笑了。")])
-    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
-    [source] = env.wait(sid)["sources"]
-    [draft] = source["relation_drafts"]
-    assert draft["name"] == "윤하" and draft["relation"] == "男性" and draft["basis"] == "src"
-    assert draft["quote"] == "윤하는 남자였다." and not source.get("core_relations")
-    assert len(transport.captured) == 1
-    _publish(env, sid, [CAST])
-    [updated] = env.wait(sid)["sources"]
-    assert not updated["relation_drafts"]
-
-
 def test_new_confirmations_and_concurrent_drafts_survive_next_batch(tmp_path):
     class Live(QueuedTransport):
         async def execute(self, url, headers, payload, timeout):

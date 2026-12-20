@@ -2,7 +2,7 @@ import type { TextProposal } from "@/bridge";
 
 export function nameReplacement(item: TextProposal): string | null {
   const { term, term_to: replacement, original_dst: before, suggested_dst: after } = item;
-  if (item.context_sensitive || item.issue !== "name" || !term || !replacement || item.alternative || item.stale || item.core_conflict || item.conflict_dst !== undefined) return null;
+  if (item.issue !== "name" || !term || !replacement || item.alternative || item.stale || item.core_conflict || item.conflict_dst !== undefined) return null;
   if (item.reference_kind === "candidate" || (item.src && !item.src.includes(term))) return null;
   const count = after.split(replacement).length - 1;
   if (!count || before.includes(replacement)) return null;

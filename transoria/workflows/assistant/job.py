@@ -997,15 +997,20 @@ async def run_job(
         persist_job(job)
         return True
 
-    if names_in_scope and job.issues and not job.ranges and context.save_uncertainties and not context.should_stop():
+    def ask_about_spellings() -> None:
+        if not (names_in_scope and job.issues and not job.ranges and context.save_uncertainties) or context.should_stop():
+            return
         context.refresh()
         for book in sorted(target_ids):
             if book not in context.workspace.books or not context.workspace.is_editable_book(book):
                 continue
-            questions = [q for q in context.workspace.review_index(book).spelling_questions()
+            names = context.workspace.books[book].draft_names
+            questions = [q for q in context.workspace.review_index(book).spelling_questions(names)
                          if not context.workspace.confirmed_name(book, q.term)]
             if questions:
                 context.save_uncertainties(questions)
+
+    ask_about_spellings()
     if waiting_for_terms():
         return job
 
@@ -1162,11 +1167,6 @@ async def run_job(
                     options["reason"] = "sample_check" if unit.expansion else "sample"
                 if unit.expansion:
                     brief += "\n" + sample.instruction(rows)
-                if not options.get("bare") and not options.get("select"):
-                    hint, ids = context.workspace.review_index(unit.book_id).hints(rows, options.get("hidden", frozenset()))
-                    if ids:
-                        brief += hint
-                        options["evidence_ids"] = ids
                 result = await context.reviewer.review(positions, brief, on_usage, **options)
                 if unit.expansion:
                     result = sample.scoped(result, rows)
@@ -1661,6 +1661,8 @@ async def run_job(
         context.emit("plan", {"steps": job.plan_steps()})
         return job
 
+    # Reviewers record names as they read, so spellings can only be compared book-wide once they are done.
+    ask_about_spellings()
     counts = job.counts()
     job.status = "partial" if counts["failed"] > 0 else "completed"
     job.updated_at = _now()

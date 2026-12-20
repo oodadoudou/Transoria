@@ -24,7 +24,6 @@ from transoria.workflows.translation.review import (
     name_in_source,
     parse_review_reply,
 )
-from transoria.workflows.translation.review_evidence import ROLE_RADIUS, CharacterFact
 from transoria.workflows.translation.review_placement import Placement, choices, locate
 from transoria.workflows.translation.rules import Glossary
 
@@ -308,7 +307,6 @@ async def review_positions(
     collect_cast: bool = False,
     picks: Sequence[ReviewPick] = (),
     confirmed_names: Sequence[str] = (),
-    character_facts: Sequence[CharacterFact] = (),
     hidden: Collection[str] = (),
     bare: bool = False,
     on_sent: Callable[[Sequence[str], str], None] | None = None,
@@ -643,34 +641,21 @@ async def review_positions(
     if strict_reply:
         fragments = _link_role_swaps(fragments, translations)
     local = {item.segment_id: position for item, position in zip(items, positions)}
-    visible = reviewed.union(row.segment_id for row in context)
-    requested = set(widen)
     for proposal, ref_id in fragments:
         item = by_id[proposal.segment_id]
         if ref_id:
             item = replace(item, src=candidates[ref_id])
-        neighbours = []
-        if strict_reply and item.src:
-            pos = local[item.segment_id]
-            neighbours = [row for row in book[max(0, pos - ROLE_RADIUS):pos + ROLE_RADIUS + 1]
-                          if row.src and row.segment_id != item.segment_id and row.segment_id not in hidden]
         outcome = gate_proposal(
             proposal,
             item,
             glossary=matched_terms(glossary, [item]) if ref_id else terms,
             source_language=source_language,
             target_language=target_language,
-            confirmed_names=confirmed_names, character_facts=character_facts,
-            role_context=[row.src for row in neighbours if row.segment_id in visible] if strict_reply else None,
+            confirmed_names=confirmed_names,
         )
         if isinstance(outcome, ReviewSuggestion):
             suggestions.append(replace(outcome, reference_id=ref_id))
         elif isinstance(outcome, ReviewRejection):
-            if (outcome.failed == ("role_unsupported",) and can_widen and not bare and not select
-                    and item.segment_id not in gaps and any(row.segment_id not in visible for row in neighbours)):
-                widen[item.segment_id] = max(ROLE_RADIUS, widen.get(item.segment_id, 0))
-                names.pop(item.segment_id, None)
-                continue
             if strict_reply and proposal.unplaced:
                 gaps.setdefault(item.segment_id, "evidence")
             rejections.append(outcome)
@@ -678,10 +663,9 @@ async def review_positions(
         # Wider context re-reads the whole item, so it is that item's only follow-up.
         gaps.pop(sid, None)
     if widen:
-        # A model-requested reread supersedes its answer. An automatic role check
-        # defers only the unsupported change, keeping independent findings.
-        suggestions = [s for s in suggestions if s.segment_id not in requested]
-        rejections = [r for r in rejections if r.segment_id not in requested]
+        # A requested reread supersedes the answer given without that context.
+        suggestions = [s for s in suggestions if s.segment_id not in widen]
+        rejections = [r for r in rejections if r.segment_id not in widen]
         questions = [q for q in questions if q.segment_id not in widen]
         cast = [row for row in cast if row[0] not in widen]
     if widen and not defer_widen:
@@ -692,7 +676,7 @@ async def review_positions(
             review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
             on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
             collect_cast=collect_cast, picks=picks, confirmed_names=confirmed_names, hidden=hidden,
-            character_facts=character_facts, context_names=None if context_size else names,
+            context_names=None if context_size else names,
         )
         cast.extend(wider.cast)
         suggestions.extend(wider.suggestions)

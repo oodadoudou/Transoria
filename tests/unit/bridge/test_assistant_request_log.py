@@ -43,13 +43,13 @@ def test_log_inspects_splits_without_attributing_parent_to_every_passage(tmp_pat
 
 def test_log_keeps_local_gate_evidence_separate_from_provider_blocks(tmp_path):
     env, sid, _ = _review(tmp_path, [("0:0", "윤하 씨가 웃었다.", "他笑了。")], [
-        {"id": "1/0:0", "old": "他", "new": "她", "reason": "称作公主", "issue": "pronoun"}])
+        {"id": "1/0:0", "old": "他", "new": "3人", "reason": "称作公主", "issue": "mistranslation"}])
     log = env.call("request_log", {"session_id": sid, "filter": "checks"})
     assert log["counts"]["blocked"] == 0
     [check] = log["rows"]
     [detail] = check["details"]
     assert detail["src"] == "윤하 씨가 웃었다." and detail["dst"] == "他笑了。"
-    assert detail["suggested"] == "她笑了。" and detail["failed"]
+    assert detail["suggested"] == "3人笑了。" and detail["failed"]
     assert check["status"] == "completed"
     exported = env.call("request_log", {"session_id": sid, "directory": str(tmp_path)})
     data = json.loads(Path(exported["path"]).read_text(encoding="utf-8"))

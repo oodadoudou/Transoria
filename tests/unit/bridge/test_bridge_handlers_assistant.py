@@ -80,6 +80,12 @@ class Env:
     router: BridgeRouter
     settings: SettingsStore
     root: Path
+    service: TaskService | None = None
+
+    def reopen(self) -> None:
+        """Start again from what is on disk, as after restarting the app."""
+        self.router = BridgeRouter()
+        register(self.router, service=self.service)
 
     def call(self, method: str, payload: Mapping[str, object] | None = None) -> dict:
         return self.router.call(f"assistant.{method}", dict(payload or {}))
@@ -154,7 +160,7 @@ def _env(tmp_path: Path, transport, segments: list[tuple[str, str, str]] | None 
         file_segments=segments or [("0:0", "민지가 들어왔다.", "敏智进来了。"), ("0:1", "그녀가 웃었다.", "他笑了。")],
         metadata_overrides={"glossary": [{"src": "민지", "dst": "敏智", "info": "female"}]},
     )
-    return Env(router=router, settings=settings_store, root=tmp_path)
+    return Env(router=router, settings=settings_store, root=tmp_path, service=service)
 
 
 TASK_SOURCE = {"kind": "task", "task_id": TASK, "label": "任务"}

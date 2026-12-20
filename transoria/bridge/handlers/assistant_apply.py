@@ -18,7 +18,7 @@ from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.assistant_store import Session, SessionStore, now
 from transoria.domain import Language
 from transoria.workflows.translation.review import duplicates_translated_sentence
-from transoria.workflows.translation.review_evidence import confirmed_facts, removes_passage
+from transoria.workflows.translation.review_evidence import removes_passage
 from transoria.workflows.translation.rules import rule_flag
 from transoria.workflows.assistant import epub_ops, exports
 from transoria.workflows.assistant.align import align_books, file_sha256, normalize_work_name, original_windows
@@ -156,8 +156,7 @@ def load_workspace(service: "TaskService", sources: Sequence[Mapping[str, object
     for index, (info, items) in enumerate(books):
         rows = relation_rows(records_by_id[info.id].get("core_relations"))
         names = tuple((row["name"], row["translation"]) for row in rows if row["translation"])
-        books[index] = (replace(info, core_relations=relation_lines(rows), core_names=names,
-                                character_facts=confirmed_facts(rows)), items)
+        books[index] = (replace(info, core_relations=relation_lines(rows), core_names=names), items)
     by_id = {info.id: (idx, info, items) for idx, (info, items) in enumerate(books)}
     for idx, (info, items) in enumerate(list(books)):
         if info.role != "target" or info.bilingual:
