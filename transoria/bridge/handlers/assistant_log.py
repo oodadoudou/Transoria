@@ -12,7 +12,12 @@ from pathlib import Path
 
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.app import _read_app_version
-from transoria.bridge.handlers.assistant_store import REVIEW_LOG_FILE, Session, now
+from transoria.bridge.handlers.assistant_store import (
+    JOB_FILE,
+    REVIEW_LOG_FILE,
+    Session,
+    now,
+)
 from transoria.runtime.request_log import request_log_scope
 from transoria.workflows.assistant.workspace import Segment, Workspace
 from transoria.workflows.translation.review import ReviewRejection
@@ -28,6 +33,7 @@ _FIELDS = {
 }
 _REVIEW = {
     "targets", "context", "reason", "parent", "job", "reviewed", "unresolved", "more_context",
+    "cast_evidence", "note_evidence",
     "suggestions", "rejected", "questions", "format", "code", "reasoning_tokens", "block", "checks",
 }
 
@@ -167,7 +173,7 @@ _EXPORT_PATTERNS = {
     "kind": r"chat|job|review|discussion|compact|tool|storage",
     "status": r"running|completed|failed|cancelled|unknown",
     "block": r"single|batch|context|request", "code": r"llm\.[a-z_]+|[A-Za-z]+Error",
-    "reason": r"filter_split|length_split|format|single_retry|context|evidence",
+    "reason": r"filter_split|length_split|format|single_retry|context|evidence|investigation|trace|cast|sample|sample_check",
     "provider_format": r"[a-z0-9_-]+", "format": r"[a-z_]+",
 }
 
@@ -203,6 +209,19 @@ def request_log(session: Session, payload: Mapping[str, object]) -> dict:
     if mode not in filters or type(offset) is not int or offset < 0:
         raise BridgeError.invalid_argument("Invalid request log filter or offset.")
     page = filters[mode][offset:offset + _PAGE]
+    # Private rationale stays on this device. Never serialize it in a diagnostic export.
+    if any(row.get("reason") == "investigation" for row in page):
+        try:
+            job = json.loads((session.directory / JOB_FILE).read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            job = {}
+        for row in page:
+            if row.get("reason") == "investigation" and row.get("job") == job.get("id"):
+                row["investigations"] = [
+                    {**record, "selected_ids": job.get("investigations", {}).get(stamp, [])}
+                    for stamp, record in job.get("investigation_log", {}).items()
+                    if record.get("request") == (row.get("review") or row["request_id"])
+                ]
     selected = {row.get("review") or row["request_id"]: row for row in page if row.get("block") or row.get("rejected")}
     if selected:
         for record in _records(session.directory / _PASSAGES):

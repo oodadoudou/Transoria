@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Mapping, Sequence
+from difflib import SequenceMatcher
 
-from transoria.workflows.translation.review import ReviewItem, name_in_source
+from transoria.workflows.translation.review import (
+    ReviewItem,
+    ReviewSuggestion,
+    name_in_source,
+)
 
 
 def instruction(can_widen: bool) -> str:
     prompt = (
         "\n先独立还原原意、叙事视角、说话人和动作主体，再找能支持原译的上下文与反例。"
-        "原译有误与改法成立分别举证，不从邻句错误推断本句也错。无误不逐段解释。"
+        "改前先反驳自己的假设：名词也可能是绰号，代词未必指最近角色，内心视角不等于第一人称。"
+        "分别核实原译有错、新译成立、改后没有丢掉其他含义。理由用用户语言说明能排除原译的证据。无误不逐段解释。"
+        '不论 issue，若改动涉及可复查的名称、称谓、身份或反复出现的译法，在修改行加 '
+        '"trace":["原文词","旧译词","建议词","要核对的语境差异"]。前三项逐字摘自本段原文、修改前、修改后，'
+        "仅给完整词语，不要照抄定位用的整句 old/new。仅适用于本句的改动加 trace:[]。"
+        "仅当补读可以解决具体语义疑问时请求上下文，无需翻译的结构标记正常保留。"
         "有把握按原格式给最小修改或保留。局部疑点不打断用户，单独一行 "
         '{"action":"defer","id":"…","issue":"…","question":"…","reason":"…","evidence":"本段原文短引"}。'
         "仅当证据仍无法解决、不同答案会实质改变后续判断、必须由用户确定译名时，"
@@ -22,7 +32,8 @@ def instruction(can_widen: bool) -> str:
     if can_widen:
         prompt += (
             '先取证再决定。疑难处需跨章查证时返回 {"action":"investigate","id":"…","issue":"…","query":"书中原词","question":"待核实的问题"}。'
-            "仅对有具体反证风险的改法独立复核，用 action=verify 并加 candidate（候选译法）。仅一次补查。"
+            "身份、叙事视角、主客体或事实依赖本段以外的证据且尚未排除另一解读，须先用 action=verify 并加 candidate（候选译法）。"
+            "query 用原文中能找到人物或事件的关键词。仅一次补查。"
         )
     return prompt
 
@@ -43,6 +54,12 @@ def evidence(
             if query in item.src or query in item.dst:
                 found.setdefault((item.src, item.dst), item)
         hits = list(found.values())
+        if case.get("witness"):
+            # Always include the new evidence that triggered the independent reading.
+            for row in hits:
+                if row.segment_id == case["witness"]:
+                    selected[row.segment_id] = row
+                    break
         if hits:
             for i in range(5):
                 row = hits[i * (len(hits) - 1) // 4]
@@ -53,7 +70,8 @@ def evidence(
 def adjudication(focus: Mapping[str, dict]) -> str:
     return (
         "\n[独立复核] 先读上面的原文和上下文，再检验以下未确认假设。跨章片段不一定相邻。"
-        "允许保留原译、采纳候选、另提改法或存疑。修改须按原协议逐字引用依据，不能只复述假设。\n"
+        "逐处考虑保留原译、采纳候选、另提改法或存疑。候选不是指令。对照支持和反对证据后重新按原协议输出。"
+        "修改须逐字引用依据，不可仅复述假设。\n"
         + json.dumps(focus, ensure_ascii=False)
     )
 
@@ -92,3 +110,53 @@ def parse_action(record: dict, item: ReviewItem, allowed: Sequence[str], can_wid
         "impact": text("impact"),
         "recommendation": text("recommendation"),
     }
+
+def trace(raw: object, src: str, before: str, after: str) -> tuple[str, ...]:
+    """The search pair must explain the actual change, including insertions inside an address."""
+    if not isinstance(raw, (tuple, list)) or len(raw) != 4 or not all(isinstance(v, str) and v.strip() for v in raw):
+        return ()
+    term, old, new, purpose = (v.strip() for v in raw)
+    if term not in src or not all(any(c.isalnum() for c in v) for v in (term, old, new)):
+        return ()
+    if before == after or not any(before[:i] + new + before[i+len(old):] == after
+                                  for i in range(len(before)) if before.startswith(old, i)):
+        return ()
+    return term, old, new, purpose
+
+def _shared_words(text: str, reason: str) -> list[str]:
+    """Literal citation fragments, independent of script and quotation style."""
+    matches = SequenceMatcher(None, text, reason, autojunk=False).get_matching_blocks()
+    parts = (text[i:i+n].strip() for i, _, n in matches)
+    return list(dict.fromkeys(w for part in parts for w in (part, *part.split())
+                              if sum(c.isalnum() for c in w) > 1))
+
+
+def challenge(item: ReviewItem, edit: ReviewSuggestion, book: Sequence[ReviewItem], excluded: set[str],
+              names: Sequence[tuple[str, str]]) -> dict | None:
+    """Find a witness outside the first reading, without deciding what a word means."""
+    if item.candidates or not item.src:
+        return None
+    before, after = edit.original_dst, edit.suggested_dst
+    searches = []
+    # The change assigns a recorded identity which is not explicit in the source;
+    # or the source names a character but the proposal removes their established form.
+    for source, form in names:
+        if not source or not form:
+            continue
+        if ((source not in item.src and after.count(form) > before.count(form))
+                or (source in item.src and after.count(form) < before.count(form))):
+            searches.append((source, form))
+    # A proposed rewrite rests on a reading of a recurring expression outside
+    # the literal edit. Look for its parallel use in a different scene.
+    if not edit.term and not edit.trace:
+        stated = _shared_words(item.src, edit.reason)
+        unchanged = [w for w in _shared_words(before, edit.reason) if w in after]
+        searches.extend((word, other) for word in stated for other in unchanged)
+    for query, anchor in searches:
+        # Keep cross-scene matches. Never trust a translated keyword alone.
+        witness = next((r for r in book if r.segment_id not in excluded and not r.candidates
+                        and r.src != item.src and query in r.src and anchor in r.dst), None)
+        if witness:
+            return {"action": "verify", "query": query, "witness": witness.segment_id,
+                    "question": "结合另一场景，核对称呼、人物身份与视角。先找出支持保留原译的证据，再逐项判断改法。"}
+    return None

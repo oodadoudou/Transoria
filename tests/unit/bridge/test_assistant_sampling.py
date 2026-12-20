@@ -53,7 +53,8 @@ def test_suspect_title_search_only_expands_unseen_matches_and_keeps_real_teacher
     segments[55] = ("0:55", "수학 선생님이 수업했다.", "数学老师讲课了。")
 
     def reply(*indices):
-        rows = [{"id": f"1/0:{index}", "old": "老师", "new": "先生", "issue": "address", "reason": "此处为求救敬称"}
+        rows = [{"id": f"1/0:{index}", "old": "老师", "new": "先生", "issue": "address", "reason": "此处为求救敬称",
+                 "trace": ["선생님", "老师", "先生", "按说话场景区分职业和敬称"]}
                 for index in indices]
         if 21 in indices:
             rows.append({"id": "1/0:55", "old": "讲课", "new": "睡着", "issue": "mistranslation", "reason": "无关"})
@@ -575,7 +576,8 @@ def test_resize_preserves_expansion_until_general_check_needs_it(tmp_path, monke
     monkeypatch.setattr(sampling, "draw", lambda chapters, rate: (
         sampling.BookSample(30), {"1/0:0", "1/0:1"}))
     rows = [(f"0:{i}", "선생님!", "老师！") if i < 4 else (f"0:{i}", "비", "雨") for i in range(30)]
-    edit = {"id": "1/0:0", "old": "老师", "new": "先生", "issue": "address", "reason": "此处为求救敬称"}
+    edit = {"id": "1/0:0", "old": "老师", "new": "先生", "issue": "address", "reason": "此处为求救敬称",
+                 "trace": ["선생님", "老师", "先生", "按说话场景区分职业和敬称"]}
     transport = EditorialTransport([_text_reply(json.dumps(edit) + '\n{"done":true,"unfinished":[]}'),
                                  *[_text_reply("OK") for _ in range(10)]], "investigate")
     env = _env(tmp_path, transport, rows)

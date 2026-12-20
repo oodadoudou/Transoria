@@ -36,6 +36,7 @@ from transoria.workflows.assistant.session import (
 from transoria.workflows.assistant.recheck import RecheckRequest, Rechecks
 from transoria.workflows.assistant.tools import MAX_BATCH_REVIEW, OpProposal
 from transoria.workflows.translation.review import ReviewSuggestion
+from transoria.workflows.translation.review_actions import trace
 from transoria.workflows.assistant.workspace import Workspace
 
 MAX_PARALLEL_UNITS = 8
@@ -248,6 +249,7 @@ class JobState:
     metrics: dict[str, int] = field(default_factory=dict)
     # Probe stamps include the request, book evidence and current decisions.
     investigations: dict[str, list[str]] = field(default_factory=dict)
+    investigation_log: dict[str, dict] = field(default_factory=dict)
     # Only the unfinished single-model tool exchange. Never included in poll snapshots.
     pending_turn: dict[str, object] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
@@ -475,6 +477,7 @@ class JobState:
             "max_steps_per_round": self.max_steps_per_round,
             "pending_turn": self.pending_turn,
             "investigations": self.investigations,
+            "investigation_log": self.investigation_log,
             "delegated_request": self.delegated_request,
             "pinned_hashes": dict(self.pinned_hashes),
             "unsourced": self.unsourced,
@@ -533,6 +536,7 @@ class JobState:
             delegated_request=str(data.get("delegated_request") or ""),
             metrics=dict(data.get("metrics") or {}),
             investigations=dict(data.get("investigations") or {}),
+            investigation_log=dict(data.get("investigation_log") or {}),
             pending_turn=dict(data["pending_turn"]) if isinstance(data.get("pending_turn"), Mapping) else {},
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
@@ -1622,7 +1626,7 @@ async def run_job(
                         names.setdefault(term, set()).add(form)
                 clues = [(term, "", forms) for term, forms in names.items()
                          if len(forms) > 1 and not workspace.confirmed_name(book, term)]
-            if not (sample.clues if sample else clues):
+            if not ((sample.clues or sample.extraction) if sample else clues):
                 continue
             hidden = set(job.refused + job.context_unavailable).union(isolated)
             rows = [r for r in workspace.book_segments(book) if r.segment_id not in hidden]
@@ -1639,7 +1643,59 @@ async def run_job(
 
             base = preferences()
             version = workspace.segments
-            pending = []
+            async def ask(batch: list, phase: str, request_id: str, *, base=base, version=version):
+                if context.should_stop() or pool.halted:
+                    return None
+                if _check_budget(job, get_tokens_used):
+                    pool.halted = True
+                    job.status, job.pause_reason = "paused", "budget_exceeded"
+                    job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可继续取证。"
+                    persist_job(job)
+                    return None
+                token = request_guard.set(RequestGuard(before_send, lambda status: record_error(status, None)))
+                try:
+                    answers = inquiry.decisions(await consult({"instructions": base, "phase": phase, "cases": batch}, count, request_id))
+                except LlmRequestError as exc:
+                    if quota_hint(exc) or auth_error(exc):
+                        pause_for(exc)
+                        return None
+                    if pool.halted:
+                        return None
+                    context.emit("warning", {"message": "取证请求未完成，相关线索未作定论。"})
+                    answers = {}
+                finally:
+                    request_guard.reset(token)
+                context.refresh()
+                if new_sample_goal() or workspace.segments is not version or preferences() != base:
+                    return None
+                return answers
+
+            if sample and sample.extraction:
+                # The locator quoted to apply an edit may be a whole sentence. Ask for the
+                # semantic search pair separately instead of searching for that sentence.
+                queue = []
+                for key, item in list(sample.extraction.items()):
+                    live = workspace.get(item["id"])
+                    if (not live or live.book != book or live.segment_id in hidden or not paired(live)
+                            or inquiry.digest(live.src) != item["source_hash"] or live.dst not in (item["before"], item["after"])):
+                        del sample.extraction[key]
+                        continue
+                    queue.append({**item, "src": live.src})
+                for chunk in inquiry.chunks(queue):
+                    answers = await ask(chunk, "extract", uuid.uuid4().hex[:12])
+                    if answers is None:
+                        return None
+                    for item in chunk:
+                        key = item["key"]
+                        answer = answers.get(key, {})
+                        hint = trace(answer.get("trace"), item["src"], item["before"], item["after"])
+                        if hint:
+                            sample.add_trace(hint)
+                        elif answer.get("action") != "resolve":
+                            context.emit("warning", {"message": f"{item['id']} 未取得可验证的检索词，保留原建议。"})
+                        del sample.extraction[key]
+                    persist_job(job)
+            pending = {}
             if sample:
                 confirmed = {term: workspace.confirmed_name(book, term) for _, term in sample.clues}
                 cases = sample.candidates(rows, scheduled, confirmed)
@@ -1654,54 +1710,25 @@ async def run_job(
                         if sid in eligible:
                             choices.setdefault(sid, set()).update(filter(None, (case.old, case.term)))
                 else:
-                    pending.append((case, stamp))
-            # Bound the prompt size without deleting candidates or limiting reasoning.
-            while pending:
-                if context.should_stop() or pool.halted:
-                    return selected
-                if _check_budget(job, get_tokens_used):
-                    pool.halted = True
-                    job.status, job.pause_reason = "paused", "budget_exceeded"
-                    job.recovery_hint = f"已达到设定的 Token 预算（{job.budget_tokens:,}），提高预算后可继续取证。"
-                    persist_job(job)
-                    return selected
-                chunk, size = [], 0
-                while pending and size < 12000:
-                    case, stamp = pending.pop(0)
-                    size += len(json.dumps(case.payload, ensure_ascii=False))
-                    chunk.append((case, stamp))
-                token = request_guard.set(RequestGuard(before_send, lambda status: record_error(status, None)))
-                try:
-                    answers = inquiry.decisions(await consult({"instructions": base, "cases": [
-                        case.payload for case, _ in chunk]}, count))
-                except LlmRequestError as exc:
-                    if quota_hint(exc) or auth_error(exc):
-                        pause_for(exc)
-                        return selected
-                    if pool.halted:
-                        return selected
-                    context.emit("warning", {"message": "取证请求未完成，相关线索已列入存疑。"})
-                    answers = {}
-                finally:
-                    request_guard.reset(token)
-                context.refresh()
-                if new_sample_goal() or workspace.segments is not version or preferences() != base:
-                    # Rebuild from live evidence; no stale selections and no lost outstanding clues.
+                    pending[case.key] = case, stamp
+            for chunk in inquiry.chunks([case.payload for case, _ in pending.values()]):
+                request_id = uuid.uuid4().hex[:12]
+                answers = await ask(chunk, "plan", request_id)
+                if answers is None:
                     return None
-                for case, stamp in chunk:
+                for item in chunk:
+                    case, stamp = pending[item["key"]]
                     answer = answers.get(case.key, {})
-                    action = inquiry.field(answer, "action")
-                    if action == "resolve":
-                        job.investigations[stamp] = []
-                        continue
-                    if sample and action == "investigate" and (ids := case.choose(answer)):
-                        job.investigations[stamp] = sorted(ids)
-                        for sid in ids:
-                            choices.setdefault(sid, set()).update(filter(None, (case.old, case.term)))
-                        continue
-                    question = case.question(answer, index, confirmed=workspace.confirmed_name(book, case.term))
-                    context.save_uncertainties([question])
-                    job.investigations[stamp] = []
+                    ids, audit = case.settle(answer)
+                    if audit["action"] == "defer":
+                        question = case.question(answer, index, confirmed=workspace.confirmed_name(book, case.term))
+                        context.save_uncertainties([question])
+                        if question.consistency:
+                            audit["action"] = "ask_user"
+                    job.investigation_log[stamp] = {**audit, "book": book, "key": case.key, "request": request_id}
+                    job.investigations[stamp] = sorted(ids)
+                    for sid in ids:
+                        choices.setdefault(sid, set()).update(filter(None, (case.old, case.term)))
                 persist_job(job)
                 if waiting_for_terms():
                     return selected
@@ -1709,7 +1736,11 @@ async def run_job(
 
     if waiting_for_terms():
         return job
-    await survey_cast()
+    guard = request_guard.set(RequestGuard(before_send, lambda status: record_error(status, None)))
+    try:
+        await survey_cast()
+    finally:
+        request_guard.reset(guard)
     await investigate()
     if pool.halted or waiting_for_terms():
         return job

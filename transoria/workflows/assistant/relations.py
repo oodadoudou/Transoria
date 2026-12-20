@@ -71,8 +71,12 @@ def relation_lines(rows: Sequence[dict[str, str]]) -> tuple[str, ...]:
 
 
 def record_lines(rows: Sequence[Mapping[str, object]]) -> list[str]:
-    return [f"{line}（{'原文' if row['basis'] == 'src' else '译文'}：「{row['quote']}」）"
-            for line, row in zip(relation_lines(rows), rows)]
+    rendered = []
+    for line, row in zip(relation_lines(rows), rows):
+        if aliases := _aliases(row.get("aliases")):
+            line += " · " + " / ".join(aliases)
+        rendered.append(f"{line}（{'原文' if row['basis'] == 'src' else '译文'}：「{row['quote']}」）")
+    return rendered
 
 
 def sample_original(paragraphs: Sequence[str]) -> list[str]:

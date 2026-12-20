@@ -118,6 +118,9 @@ class ReviewSuggestion:
     quotes: tuple[str, ...] = ()
     # For a gender or pronoun fix: whom the changed words refer to.
     who: str = ""
+    # Ephemeral search intent. Never a name decision, a proof of identity or an edit operation.
+    trace: tuple[str, ...] = ()
+    local_only: bool = False
 
     def to_dict(self) -> dict[str, object]:
         data = {

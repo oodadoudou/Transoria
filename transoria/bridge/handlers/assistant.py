@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from transoria.llm.client import ChatRequest
-from transoria.workflows.assistant.inquiry import PLAN_PROMPT, digest
+from transoria.workflows.assistant.inquiry import EXTRACT_PROMPT, PLAN_PROMPT, digest, excerpt
 from transoria.bridge.call_lock import released
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
@@ -1042,20 +1042,22 @@ def build_assistant_handlers(
             if changed:
                 publish_cast(changed)
 
-        async def consult(payload: dict, on_usage) -> str:
-            request = uuid.uuid4().hex[:12]
+        async def consult(payload: dict, on_usage, request: str) -> str:
             started = time.monotonic()
-            evidence = list(dict.fromkeys(row[0] for case in payload["cases"]
-                                          for examples in case["examples"].values() for row in examples))
+            extracting = payload.get("phase") == "extract"
+            prompt = EXTRACT_PROMPT if extracting else PLAN_PROMPT
+            evidence = ([c["id"] for c in payload["cases"]] if extracting else
+                        list(dict.fromkeys(row[0] for case in payload["cases"]
+                                           for examples in case["examples"].values() for row in examples)))
             store.log_review(session, {"id": request, "event": "sent", "job": session.activity.get("job_id", ""),
-                                       "reason": "investigation", "targets": [], "context": evidence,
-                                       "prompt": digest([PLAN_PROMPT, payload])})
+                                       "reason": "trace" if extracting else "investigation", "targets": [], "context": evidence,
+                                       "prompt": digest([prompt, payload])})
             result = {"id": request, "event": "failed"}
             usage = TokenUsage()
             try:
                 with SessionLog(session, "review", request).scope():
                     response = await client.chat(ChatRequest(
-                        model=model, system_prompt=PLAN_PROMPT, user_prompt=json.dumps(payload, ensure_ascii=False),
+                        model=model, system_prompt=prompt, user_prompt=json.dumps(payload, ensure_ascii=False),
                         log_label="assistant investigation"))
                 usage = response.usage
                 result.update(event="done", reply_chars=len(response.content), reviewed=[])
@@ -1096,14 +1098,13 @@ def build_assistant_handlers(
                                        "reason": "cast", "targets": []})
             try:
                 with SessionLog(session, "review", request).scope():
-                    records = await survey_cast(client, model, rows, counted)
+                    records = await survey_cast(client, model, rows, counted,
+                                                concurrency=effective_concurrency_limit(model), stopped=session.stop.is_set)
             except BaseException as exc:
-                if isinstance(usage := getattr(exc, "usage", None), TokenUsage):
-                    counted(usage)
                 finished("failed", code=getattr(exc, "code", "") or type(exc).__name__)
                 with session.lock:
                     source = session.source(book)
-                    if source.pop("cast_surveyed", None) and isinstance(exc, ValueError):
+                    if source.pop("cast_surveyed", None) and isinstance(exc, ValueError) and not session.stop.is_set():
                         # The model cannot answer in this form; asking on every resume would only spend tokens.
                         source["cast_surveyed"] = True
                 raise
@@ -1188,24 +1189,38 @@ def build_assistant_handlers(
             if info.core_relations:
                 brief += "\n本书用户确认的核心关系（优先于人物记录）： " + "；".join(info.core_relations)
             collect = not select and "name" in issues and not session.steering
-            if not select:
+            relevant, facts = [], []
+            scope = note_scope(first.book)
+            identities = list(info.core_names)
+            if not bare and not select:
                 text = "\n".join(f"{workspace.segments[pos].src}\n{workspace.segments[pos].dst}" for pos in positions)
                 gendered = {name for row in cast[first.book] if is_gender(row) for name in recorded_names(row)}
-                relevant = [row for row in cast[first.book] if row["relation"]
-                            and mentions(text, filter(None, (*recorded_names(row), row["related"])), gendered)]
+                direct, related = [], []
+                for row in cast[first.book]:
+                    sid = row["evidence_id"]
+                    origin = workspace.get(sid)
+                    if (not origin or origin.book != first.book or sid in hidden
+                            or row["quote"] not in (origin.src if row["basis"] == "src" else origin.dst)):
+                        continue
+                    if row["basis"] == "src" and row["translation"]:
+                        identities.append((row["name"], row["translation"]))
+                    if mentions(text, recorded_names(row), gendered):
+                        direct.append(row)
+                    elif row["related"] and mentions(text, [row["related"]], gendered):
+                        related.append(row)
+                # A directly named animal/alias is as relevant as a gender. Never displace
+                # direct evidence with records in which someone is merely the other party.
+                relevant = direct + related[:max(0, MAX_BRIEF_RECORDS - len(direct))]
                 if relevant:
-                    relevant.sort(key=lambda row: not is_gender(row))
-                    brief += ("\n人物记录（依据所附引文整理，用户尚未确认）。人物的性别、亲属和长幼以引文为依据，不因译文的代词另作判断；"
-                              "本段原文与记录冲突时提出存疑，不直接改写；互相矛盾的记录不作依据：\n"
-                              + "\n".join(record_lines(relevant[:MAX_BRIEF_RECORDS])))
-            scope = note_scope(first.book)
-            if not bare and not select:
+                    brief += ("\n人物记录（用户尚未确认）。只按引文判断，称谓可能指不同对象。"
+                              "先检查人物、宠物或绰号是否被当作普通词。别名、视角或指代有冲突时取证，不凭共现改写。\n"
+                              + "\n".join(f"[{row['evidence_id']}] {line}" for row, line in zip(relevant, record_lines(relevant))))
                 with session.lock:
                     facts = [[n["id"], n["fact"], n["quote"]] for n in current_notes(first.book, scope, hidden)
-                             if n["key"] in text]
+                             if n["key"] in text or any(n["key"] in recorded_names(r) for r in direct)]
                 if facts:
                     brief += "\n同书取证笔记（未确认，逐条比对原文，用户要求优先）：" + json.dumps(
-                        facts[-MAX_BRIEF_RECORDS:], ensure_ascii=False)
+                        facts, ensure_ascii=False)
             request, started, spent = request or uuid.uuid4().hex[:12], time.monotonic(), []
             if recurring:
                 with session.store_lock:
@@ -1237,6 +1252,8 @@ def build_assistant_handlers(
                     "id": request, "parent": parent, "event": "sent", "job": session.activity.get("job_id", ""),
                     "reason": reason, "targets": [workspace.segments[pos].segment_id for pos in positions],
                     "context": list(context_ids), "issues": list(issues), "prompt": digest,
+                    "cast_evidence": list(dict.fromkeys(r["evidence_id"] for r in relevant)),
+                    "note_evidence": list(dict.fromkeys(r[0] for r in facts)),
                     **({"context_radius": context, "name_lookup_ids": list(context_names or {})} if context else {}),
                 })
 
@@ -1253,7 +1270,7 @@ def build_assistant_handlers(
                         review_brief=brief,
                         allowed_issues=tuple(issues),
                         context_size=context, context_names=context_names, can_widen=can_widen, defer_widen=True,
-                        strict_reply=True, adaptive=True, probes=probes,
+                        strict_reply=True, adaptive=True, probes=probes, identities=tuple(dict.fromkeys(identities)),
                         collect_cast=collect,
                         picks=recurring.picks(positions, issues) if recurring and not select else (),
                         select=select,
@@ -1281,7 +1298,18 @@ def build_assistant_handlers(
                     "code": getattr(exc, "code", "") or type(exc).__name__, **usage.to_dict(),
                 })
                 raise
-            if outcome.notes or outcome.actions:
+            notes = list(outcome.notes)
+            # Store a source witness, never the first reviewer's interpretation, as
+            # memory for later batches. The same source can have more than one sense.
+            if probes and not bare:
+                for sid, case in probes.items():
+                    origin = workspace.get(case.get("witness", ""))
+                    word = case.get("query", "")
+                    if (sid in outcome.reviewed and origin and origin.book == first.book
+                            and origin.segment_id not in hidden and paired(origin) and word and word in origin.src):
+                        notes.append((origin.segment_id, word, "其他场景的原文用例，需核对是否同一所指",
+                                      excerpt(origin.src, [word])))
+            if notes or outcome.actions:
                 refresh(session, workspace)
                 # A changed premise invalidates unconfirmed observations, not paid receipts.
                 live = {r.segment_id: r for r in passages if workspace.get(r.segment_id) == r}
@@ -1289,13 +1317,15 @@ def build_assistant_handlers(
                     live.clear()
                 outcome = replace(outcome, actions={sid: item for sid, item in outcome.actions.items()
                                                     if sid in live or sid in outcome.more_context})
-                if live and outcome.notes:
+                if live and notes:
                     with session.lock:
                         prior = current_notes(first.book, scope, ())
-                        for sid, key, fact, quote in outcome.notes:
-                            if sid in live and paired(live[sid]):
+                        for sid, key, fact, quote in notes:
+                            witness = workspace.get(sid)
+                            if (witness and witness.book == first.book and paired(witness)
+                                    and quote in witness.src and key in quote):
                                 note = {"id": sid, "key": key, "fact": fact, "quote": quote, "scope": scope,
-                                        "stamp": digest([live[sid].src, live[sid].dst])}
+                                        "stamp": digest([witness.src, witness.dst])}
                                 if note not in prior:
                                     prior.append(note)
                         session.review_notes[first.book] = prior

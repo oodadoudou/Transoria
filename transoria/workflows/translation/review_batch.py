@@ -304,6 +304,7 @@ async def review_positions(
     allowed_issues: Sequence[str] = (),
     strict_reply: bool = False,
     adaptive: bool = False,
+    identities: Sequence[tuple[str, str]] = (),
     probes: Mapping[str, dict] | None = None,
     on_usage: Callable[[TokenUsage], None] | None = None,
     context_size: int = 0,
@@ -439,6 +440,8 @@ async def review_positions(
     cast: list[tuple[str, ...]] = []
     notes = []
     actions = {}
+    traces = {}
+    local_only = set()
     if strict_reply and (collect_cast and '"cast"' in edit_reply or adaptive and '"memory"' in edit_reply):
         # Metadata alone cannot satisfy the review contract. Keep mixed/malformed edit records for validation.
         findings = []
@@ -589,7 +592,12 @@ async def review_positions(
                 item = by_id[proposal.segment_id]
                 seen.add(item.segment_id)
                 ref_id = ""
-                record = _parse_json_line(line) if item.candidates or not proposal.quotes else None
+                record = _parse_json_line(line) if item.candidates or not proposal.quotes or adaptive else None
+                if adaptive and isinstance(record, Mapping) and not item.candidates:
+                    if record.get("trace") == []:
+                        local_only.add((item.segment_id, proposal.dst))
+                    traces[(item.segment_id, proposal.dst)] = review_actions.trace(
+                        record.get("trace"), item.src, item.dst, proposal.dst)
                 if isinstance(record, Mapping) and "old" in record and not str(record["old"] or "").strip():
                     gaps.setdefault(item.segment_id, "missing_fields")
                     dropped += 1
@@ -698,11 +706,36 @@ async def review_positions(
             confirmed_names=confirmed_names,
         )
         if isinstance(outcome, ReviewSuggestion):
-            suggestions.append(replace(outcome, reference_id=ref_id))
+            suggestions.append(replace(outcome, reference_id=ref_id, local_only=(item.segment_id, outcome.suggested_dst) in local_only,
+                                       trace=traces.get((item.segment_id, outcome.suggested_dst), ())))
         elif isinstance(outcome, ReviewRejection):
             if strict_reply and proposal.unplaced:
                 gaps.setdefault(item.segment_id, "evidence")
             rejections.append(outcome)
+    if adaptive and can_widen and defer_widen:
+        excluded = set(hidden) | reviewed | {r.segment_id for r in context}
+        for edit in suggestions:
+            sid = edit.segment_id
+            if sid in widen or sid in gaps or edit.reference_id:
+                continue
+            check = review_actions.challenge(by_id[sid], edit, book, excluded, identities)
+            if check:
+                check["candidate"] = [s.suggested_dst for s in suggestions if s.segment_id == sid]
+                actions[sid] = check
+                widen[sid] = max(CONTEXT_BEFORE, CONTEXT_AFTER, context_size)
+    if adaptive and widen and set(widen) == reviewed and not actions and not names:
+        # A smaller window around exactly the same targets is not additional evidence.
+        # Move past the supplied boundary rather than buying the same window twice.
+        previous = {row.segment_id for row in context}
+        radius = min(MAX_CONTEXT, max(widen.values()))
+        while radius < MAX_CONTEXT:
+            extra = context_items(book, positions, reviewed, radius, hidden)
+            if any(row.segment_id not in previous for row in extra):
+                break
+            if len(previous) + len(reviewed) >= len(book):
+                break
+            radius = min(MAX_CONTEXT, max(radius * 2, CONTEXT_BEFORE + 1))
+        widen = dict.fromkeys(widen, radius)
     for sid in widen:
         # Wider context re-reads the whole item, so it is that item's only follow-up.
         gaps.pop(sid, None)

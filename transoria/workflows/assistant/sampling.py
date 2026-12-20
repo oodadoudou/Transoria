@@ -16,11 +16,12 @@ from fractions import Fraction
 from math import ceil
 from random import SystemRandom
 
-from transoria.workflows.assistant.inquiry import Probe, probe
+from transoria.workflows.assistant.inquiry import Probe, digest, probe
 from transoria.workflows.assistant.recurring import correction
 from transoria.workflows.assistant.renames import is_rename, title_change
 from transoria.workflows.assistant.workspace import Segment
 from transoria.workflows.translation.review import ReviewSuggestion, name_in_source
+from transoria.workflows.translation.review_actions import trace
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome
 
 DEFAULT_RATE = Fraction(1, 5)
@@ -164,14 +165,8 @@ def _clue(edit: ReviewSuggestion, src: str) -> tuple[str, str] | None:
     """Recover a search key only, never a book-wide replacement or a confirmed name."""
     row = {**edit.to_dict(), "kind": "text", "src": src}
     term = edit.term if name_in_source(edit.term, src) and len(edit.term) >= 2 else ""
-    # A model-cited address can have any spelling, script or length. Preserve the full quote
-    # rather than treating a shared prefix of the two translations as a separate entity.
-    if edit.issue == "address" and len(edit.quotes) == 1 and (quoted := edit.quotes[0].strip()):
-        before, after = edit.original_dst, edit.suggested_dst
-        left, _, right = before.partition(quoted)
-        if (before.count(quoted) == 1 and after.startswith(left) and after.endswith(right)
-                and len(after) > len(left) + len(right) and quoted not in after):
-            return quoted, term
+    if hint := trace(edit.trace, src, edit.original_dst, edit.suggested_dst):
+        return hint[1], hint[0]
     if change := correction(row):
         old, before, at = change.old, edit.original_dst, edit.original_dst.index(change.old)
         if not term and at and before[at - 1].isalpha() and edit.suggested_dst[at:at + 1] == before[at - 1]:
@@ -212,8 +207,12 @@ class BookSample:
     # Candidate forms are search hints, never confirmed facts.
     forms: dict[str, set[str]] = field(default_factory=dict)
 
+    # Only live, incomplete hints need another model decision. Persist across pauses.
+    extraction: dict[str, dict] = field(default_factory=dict)
+    purposes: dict[str, str] = field(default_factory=dict)
+
     def to_dict(self) -> dict:
-        return {"total": self.total, "flagged": sorted(self.flagged),
+        return {"extraction": self.extraction, "purposes": self.purposes, "total": self.total, "flagged": sorted(self.flagged),
                 "forms": {term: sorted(values) for term, values in self.forms.items()},
                 "clues": sorted(self.clues), "focus": self.focus, "reference": self.reference, "evidence": self.evidence}
 
@@ -221,7 +220,8 @@ class BookSample:
     def from_dict(cls, data: Mapping) -> BookSample:
         return cls(data["total"], set(data["flagged"]),
                    {tuple(pair) for pair in data["clues"]}, dict(data["focus"]), data.get("reference", ""), dict(data.get("evidence", {})),
-                   {term: set(values) for term, values in data.get("forms", {}).items()})
+                   {term: set(values) for term, values in data.get("forms", {}).items()},
+                   dict(data.get("extraction", {})), dict(data.get("purposes", {})))
 
     def observe(self, result: ReviewBatchOutcome, rows: Sequence[Segment], *, learn: bool = True) -> None:
         source = {r.segment_id: r.src if r.alignment_reliable and not r.source_candidates else "" for r in rows}
@@ -238,20 +238,42 @@ class BookSample:
                     self.learn(edit, source[edit.segment_id])
 
     def learn(self, edit: ReviewSuggestion, src: str) -> None:
-        if edit.reference_id or not (clue := _clue(edit, src)):
+        if edit.reference_id or edit.local_only:
             return
-        self.clues.add(clue)
-        term = clue[1]
-        if term and edit.issue == "name" and edit.term_to and not title_change(edit.original_dst, edit.suggested_dst):
-            self.forms.setdefault(term, set()).add(edit.term_to)
+        before, after = edit.original_dst, edit.suggested_dst
+        if hint := trace(edit.trace, src, before, after):
+            self.add_trace(hint)
+            return
+        clue = _clue(edit, src)
+        if src and edit.quotes and not (clue and clue[1]):
+            key = digest([edit.segment_id, src, before, after])[:16]
+            self.extraction[key] = {"key": key, "id": edit.segment_id, "before": before, "after": after,
+                                    "source_hash": digest(src), "reason": edit.reason}
+        elif clue:
+            self.clues.add(clue)
+            term = clue[1]
+            if term and edit.issue == "name" and edit.term_to and not title_change(before, after):
+                self.forms.setdefault(term, set()).add(edit.term_to)
+
+    def add_trace(self, hint: tuple[str, ...]) -> None:
+        term, old, new, purpose = hint
+        self.clues.add((old, term))
+        self.forms.setdefault(term, set()).add(new)
+        self.purposes[digest([old, term])] = purpose
 
     def candidates(self, rows: Sequence[Segment], scheduled: set[str],
                    confirmed: Mapping[str, str] | None = None) -> list[Probe]:
         """Offer evidence, never turn a hit into a dispatched paragraph without a decision."""
         excluded = scheduled.union(self.focus)
-        return [case for old, term in sorted(self.clues)
-                if (case := probe(rows, term, old, self.forms.get(term, ()), excluded,
-                                  confirmed=(confirmed or {}).get(term, "")))]
+        cases = []
+        for old, term in sorted(self.clues):
+            case = probe(rows, term, old, self.forms.get(term, ()), excluded, confirmed=(confirmed or {}).get(term, ""))
+            if case:
+                if purpose := self.purposes.get(digest([old, term])):
+                    case.payload["purpose"] = purpose
+                    case.fingerprint = digest([case.fingerprint, purpose])
+                cases.append(case)
+        return cases
 
     def instruction(self, rows: Sequence[Segment]) -> str:
         terms = {r.segment_id: self.focus[r.segment_id] for r in rows}
@@ -273,6 +295,11 @@ def restrict_terms(result: ReviewBatchOutcome, rows: Sequence[Segment], focus: M
     source = {r.segment_id: r.src for r in rows}
 
     def include(edit: ReviewSuggestion) -> bool:
+        # Even if the model quotes the whole sentence or changes issue label on follow-up,
+        # only an edit touching the selected translation span is within scope.
+        a, b = edit.original_dst, edit.suggested_dst
+        if any(a.count(key) != b.count(key) for key in focus.get(edit.segment_id, ()) if key):
+            return checking
         clue = _clue(edit, source.get(edit.segment_id, ""))
         relevant = bool(clue and any(key in clue for key in focus.get(edit.segment_id, ())))
         return relevant == checking
