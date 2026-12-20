@@ -144,7 +144,16 @@ def test_the_survey_runs_once_per_book_and_its_tokens_count(tmp_path):
     assert sum(row.get("reason") == "cast" for row in rows) == 2
 
 
-@pytest.mark.parametrize("broken", ["抱歉", "[]", "[" * 100_000, '{"people": 3}', '{"people":[{"names":["없는이름"]}]}'])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "抱歉",
+        "[]",
+        pytest.param("[" * 100_000, id="deeply-nested-json"),
+        '{"people": 3}',
+        '{"people":[{"names":["없는이름"]}]}',
+    ],
+)
 def test_a_failed_survey_never_stops_the_review_or_is_paid_for_again(tmp_path, broken):
     transport = QueuedTransport([*[_text_reply(broken)] * (2 if broken[0] in "抱[" else 1), *[_text_reply("OK")] * 12])
     env = _env(tmp_path, transport, SEGMENTS)
