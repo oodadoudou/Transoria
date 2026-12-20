@@ -234,3 +234,185 @@ def test_replaying_mixed_warnings_preserves_messages_and_cursor_without_writing(
         ["first", "second"], ["single"], ["valid"], ["legacy"], ["preferred"], [],
     ]
     assert path.read_bytes() == before
+
+
+def test_specific_finding_survives_group_filter_without_authorizing_unseen_or_excluded_ids():
+    from transoria.workflows.assistant.inquiry import probe
+    from transoria.workflows.assistant.workspace import Segment
+
+    rows = [Segment("1/0:1", "Mira's plan", "米拉的计划"), Segment("1/0:2", "Mira's plan", "米拉的方案"),
+            Segment("1/0:3", "Mira's arm", "米拉那只眼睛"), Segment("1/0:4", "Mira's coat", "外衣")]
+    case = probe(rows, "Mira's", "米拉的", ["属于米拉的"], {"1/0:4"})
+    base = {"action": "investigate", "groups": list(case.groups), "contains": "方案", "reason": "核对同一结构"}
+    for record in ({"ids": ["1/0:3"]}, {"reason": "另请复核1/0:3的眼睛，1/0:4只是参照"},
+                   {"findings": [{"id": "1/0:3", "old": "眼睛", "question": "指手臂还是眼睛？"}]}):
+        ids, _ = case.settle({**base, **record})
+        assert ids == {"1/0:2", "1/0:3"}
+    for record in ({"reason": "核对1/0:30和1/0:4"}, {"reason": "参照1/0:3", "evidence_ids": ["1/0:3"]},
+                   {"findings": [{"id": "1/0:3", "old": "虚构", "question": "何处？"}]}):
+        assert case.settle({**base, **record})[0] == {"1/0:2"}
+
+
+@pytest.mark.parametrize("quoted", ["眼睛", "林安那只眼睛", None])
+def test_planner_carries_a_local_finding_through_resume_and_scoped_review(tmp_path, monkeypatch, quoted):
+    from transoria.workflows.assistant.workspace import Segment
+
+    fixed(monkeypatch)
+    rows = [(f"0:{i}", "비.", "雨。") for i in range(30)]
+    rows[0] = ("0:0", "Rin's memory", "林安的思绪")
+    rows[12] = ("0:12", "Rin's arm", "林安那只眼睛")
+    edit = {"id": "1/0:0", "old": "林安的", "new": "关于林安的", "issue": "mistranslation",
+            "trace": ["Rin's", "林安的", "关于林安的", "属格指向"], "reason": "对象"}
+    fix = {"id": "1/0:12", "old": "眼睛", "new": "手臂", "issue": "mistranslation", "reason": "arm"}
+    unrelated = {**fix, "old": "那只", "new": "这只"}
+
+    class Planner(QueuedTransport):
+        async def execute(self, url, headers, payload, timeout):
+            text = payload["messages"][-1]["content"]
+            if text.startswith('{"instructions":'):
+                case, = json.loads(text)["cases"]
+                decision = ({"action": "investigate", "reason": "核实身体部位，1/0:12把手臂译为眼睛"}
+                            if quoted is None else {"action": "resolve", "reason": "无需整组检查", "findings": [
+                                {"id": "1/0:12", "old": quoted, "question": "核实身体部位，眼睛是否应为手臂"}]})
+                self.responses.insert(0, _text_reply(json.dumps({"key": case["key"], **decision})))
+            return await super().execute(url, headers, payload, timeout)
+
+    transport = Planner([_reply(edit), _reply(fix, unrelated)])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE])
+    assert env.wait(sid)["job"]["sampling"]["checked"] == 1
+    assert {p["suggested_dst"] for p in env.proposals(sid)} == {"关于林安的思绪", "林安那只手臂"}
+    state = json.loads(next(tmp_path.rglob("job.json")).read_text())
+    restored = sampling.BookSample.from_dict(state["samples"]["1"])
+    assert rows[12][2] not in restored.focus["1/0:12"]
+    assert "核实身体部位" in restored.instruction([Segment("1/0:12", *rows[12][1:])])
+
+
+@pytest.mark.parametrize("pause", ["", "extract", "plan"])
+def test_planning_fans_out_within_review_concurrency_and_commits_each_chunk_once(tmp_path, monkeypatch, pause):
+    import asyncio
+    import threading
+
+    from transoria.workflows.assistant import inquiry
+
+    fixed(monkeypatch)
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 2)
+    monkeypatch.setattr(inquiry, "chunks", lambda cases: ([item] for item in cases))
+    monkeypatch.setattr(sampling, "draw", lambda chapters, rate: (sampling.BookSample(30), {"1/0:0", "1/0:1", "1/0:2"}))
+    rows = [(f"0:{i}", "비.", "雨。") for i in range(30)]
+    changes = []
+    hints = {}
+    for i, (src, old, new) in enumerate([("형", "弟弟", "哥哥"), ("누나", "妹妹", "姐姐"), ("아빠", "妈妈", "爸爸")]):
+        for n in (i, i + 10):
+            rows[n] = (f"0:{n}", src + " 도착", old + "来了。")
+        sid = "1/0:" + str(i)
+        changes.append({"id": sid, "old": old, "new": new, "issue": "mistranslation", "reason": "称谓"})
+        hints[sid] = [src, old, new, "身份"]
+
+    class Planner(QueuedTransport):
+        peak = active = 0
+
+        async def execute(self, url, headers, payload, timeout):
+            text = payload["messages"][-1]["content"]
+            if text.startswith('{"instructions":'):
+                plan = json.loads(text)
+                case, = plan["cases"]
+                self.active += 1
+                self.peak = max(self.active, self.peak)
+                phases.append((plan["phase"], case["key"]))
+                try:
+                    started = sum(phase == pause for phase, _ in phases)
+                    if pause == plan["phase"] and started > 1 and not release.is_set():
+                        if started == 3:
+                            ready.set()
+                        await asyncio.wait_for(asyncio.to_thread(release.wait, 3), 5)
+                    await asyncio.sleep(0.03 if self.active == 1 else 0.01)
+                    completed.append((plan["phase"], case["key"]))
+                finally:
+                    self.active -= 1
+                result = {"key": case["key"], "reason": "核实"}
+                if plan["phase"] == "extract":
+                    result["trace"] = hints[case["id"]]
+                else:
+                    result.update(action="investigate", groups=list(case["groups"]))
+                return _text_reply(json.dumps(result))
+            return await super().execute(url, headers, payload, timeout)
+
+    ready, release = threading.Event(), threading.Event()
+    phases, completed = [], []
+    transport = Planner([_reply(*changes), _text_reply("OK")])
+    env = _env(tmp_path, transport, rows)
+    sid = env.call("send", {"message": "抽检", "mode": "sample", "sources": [TASK_SOURCE]})["session_id"]
+    if pause:
+        try:
+            assert ready.wait(3)
+            env.call("stop", {"session_id": sid})
+        finally:
+            release.set()
+        assert env.wait(sid)["job"]["status"] == "paused"
+        assert sum(phase == pause for phase, _ in completed) == 1
+        snapshot = json.loads(next(tmp_path.rglob("job.json")).read_text())
+        if pause == "extract":
+            assert len(snapshot["samples"]["1"]["extraction"]) == 2
+        else:
+            assert len(snapshot["investigations"]) == 1
+        env.reopen()
+        env.call("job_action", {"session_id": sid, "action": "resume"})
+    job = env.wait(sid)["job"]
+    assert transport.peak == 2
+    assert [phase for phase, _ in completed] == ["extract"] * 3 + ["plan"] * 3
+    assert len(set(completed)) == len(set(phases)) == 6 and job["sampling"]["checked"] == 3
+    assert job["coverage"]["reviewed_total"] == 6
+    logs = _requests(tmp_path)
+    assert {key for row in logs if row["reason"] == "sample_check" for key in row["targets"]} == {
+        "1/0:10", "1/0:11", "1/0:12"}
+
+
+def test_context_specific_expansion_needs_an_example_from_each_dismissed_group():
+    from transoria.workflows.assistant.inquiry import probe
+    from transoria.workflows.assistant.workspace import Segment
+
+    rows = [Segment(f"1/0:{i}", f"Rin's coat {i}", f"林安的外套{i}") for i in range(60)]
+    rows.append(Segment("1/0:60", "Rin's arm", "林安抬起头"))
+    case = probe(rows, "Rin's", "林安的", ["关于林安的"], set())
+    reply = {"action": "investigate", "scope": "context", "ids": ["1/0:60"], "reason": "外套的所属无误"}
+    assert case.settle({**reply, "evidence_ids": ["1/0:0"]})[0] == {"1/0:60"}
+    for invalid in ("1/0:60", "1/0:2", "2/0:0"):
+        assert len(case.settle({**reply, "evidence_ids": [invalid]})[0]) == len(rows)
+
+
+def test_parallel_planner_stops_dispatch_while_waiting_for_a_term(tmp_path, monkeypatch):
+    import asyncio
+
+    from tests.unit.bridge.test_assistant_term_pause import recorded_names
+    from transoria.workflows.assistant import inquiry
+
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 2)
+    monkeypatch.setattr(inquiry, "chunks", lambda cases: ([item] for item in cases))
+    names = {"김민수": ("金民洙", "金敏洙"), "한지연": ("韩智妍", "韩知妍"), "이수현": ("李秀贤", "李秀炫")}
+    rows = [(f"0:{i}", src + " 도착", form + "到了。") for i, (src, form) in enumerate(
+        (src, form) for src, forms in names.items() for form in forms)]
+    started, returned = [], []
+
+    class Planner(QueuedTransport):
+        async def execute(self, url, headers, payload, timeout):
+            request = json.loads(payload["messages"][-1]["content"])
+            case, = request["cases"]
+            started.append(case["term"])
+            answer = {"key": case["key"], "action": "resolve", "reason": "核实"}
+            if len(started) == 1:
+                await asyncio.sleep(.05)
+            else:
+                answer.update(action="ask_user", recommendation=case["forms"][0], question="确认译名？",
+                              impact="后文重复出现", evidence_ids=[next(iter(case["examples"].values()))[0][0]])
+            returned.append(case["term"])
+            return _text_reply(json.dumps(answer))
+
+    env = _env(tmp_path, Planner([]), rows)
+    sid = recorded_names(env, rows, names)
+    env.send_with("校对全书", mode="proofread", session_id=sid)
+    assert env.wait(sid)["job"]["pause_reason"] == "term_confirmation"
+    assert len(started) == 2 and returned == started[::-1]
+    state = json.loads(next(tmp_path.rglob("job.json")).read_text())
+    assert {x["action"] for x in state["investigation_log"].values()} == {"ask_user", "resolve"}
+    assert not any(row["targets"] for row in _requests(tmp_path))

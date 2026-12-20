@@ -26,6 +26,7 @@ from transoria.workflows.translation.confidence import (
     evaluate_segment_confidence,
 )
 from transoria.workflows.translation.review_evidence import (
+    added_beside_pronoun,
     pronoun_replacements,
     removes_passage,
 )
@@ -368,17 +369,25 @@ def _unbacked_expansion(edit: ReviewSuggestion, src: str, identities: Sequence[t
                         glossary: Sequence[GlossaryTerm]) -> bool:
     """Each added full name needs its own source occurrence. Context-only review has no such count."""
     before, after = edit.original_dst, edit.suggested_dst
-    for old, change in pronoun_replacements(before, after):
-        names = {name for name, dst in identities if dst and dst == change}
+    direct = {new: old for old, new in pronoun_replacements(before, after)}
+    # Match the entire recorded spelling, not an arbitrary fragment of a word-order edit.
+    candidates = set(direct)
+    forms = {form for _, form in identities}
+    forms.update(term.dst for term in glossary if term.src == edit.who)
+    if edit.term and edit.term_to and (edit.who == edit.term or edit.issue == "name"):
+        forms.add(edit.term_to)
+    for form in forms:
+        if form and form in after and after.count(form) > before.count(form) and added_beside_pronoun(before, after, form):
+            candidates.add(form)
+    for change in candidates:
+        names = {name for name, dst in identities if dst == change}
         names.update(term.src for term in glossary if term.dst == change)
-        if not names and edit.term_to == change and edit.term and edit.term != old:
+        if not names and edit.term_to == change and edit.term and edit.term != direct.get(change):
             names.add(edit.term)
         if not names and edit.who and (change == edit.who or change in before):
             names.add(edit.who)
-        if not names:
-            continue
-        if name_count(change, after) > name_count(change, before) and not any(
-                name_count(name, src) >= name_count(change, after) for name in names):
+        count = name_count(change, after)
+        if names and count > name_count(change, before) and not any(name_count(name, src) >= count for name in names):
             return True
     return False
 

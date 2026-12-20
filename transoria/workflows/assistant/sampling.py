@@ -17,7 +17,7 @@ from math import ceil
 from random import SystemRandom
 
 from transoria.workflows.assistant.inquiry import Probe, digest, probe
-from transoria.workflows.assistant.recurring import correction
+from transoria.workflows.assistant.recurring import changed_span, correction
 from transoria.workflows.assistant.renames import is_rename, title_change
 from transoria.workflows.assistant.workspace import Segment
 from transoria.workflows.translation.review import ReviewSuggestion, name_in_source
@@ -210,9 +210,10 @@ class BookSample:
     # Only live, incomplete hints need another model decision. Persist across pauses.
     extraction: dict[str, dict] = field(default_factory=dict)
     purposes: dict[str, str] = field(default_factory=dict)
+    leads: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return {"extraction": self.extraction, "purposes": self.purposes, "total": self.total, "flagged": sorted(self.flagged),
+        return {"leads": self.leads, "extraction": self.extraction, "purposes": self.purposes, "total": self.total, "flagged": sorted(self.flagged),
                 "forms": {term: sorted(values) for term, values in self.forms.items()},
                 "clues": sorted(self.clues), "focus": self.focus, "reference": self.reference, "evidence": self.evidence}
 
@@ -221,7 +222,7 @@ class BookSample:
         return cls(data["total"], set(data["flagged"]),
                    {tuple(pair) for pair in data["clues"]}, dict(data["focus"]), data.get("reference", ""), dict(data.get("evidence", {})),
                    {term: set(values) for term, values in data.get("forms", {}).items()},
-                   dict(data.get("extraction", {})), dict(data.get("purposes", {})))
+                   dict(data.get("extraction", {})), dict(data.get("purposes", {})), dict(data.get("leads", {})))
 
     def observe(self, result: ReviewBatchOutcome, rows: Sequence[Segment], *, learn: bool = True) -> None:
         source = {r.segment_id: r.src if r.alignment_reliable and not r.source_candidates else "" for r in rows}
@@ -277,12 +278,14 @@ class BookSample:
 
     def instruction(self, rows: Sequence[Segment]) -> str:
         terms = {r.segment_id: self.focus[r.segment_id] for r in rows}
-        return ("抽检扩查。仅核对下列词对应的人名、译名或称谓，逐处看原文和上下文。"
+        questions = {sid: self.leads[sid] for sid in terms if self.leads.get(sid)}
+        return ("抽检扩查。只核实指定线索和具体疑点，独立对照原文、译文与上下文。"
                 "搜索命中不是错误证据，保留同名异人、身份差异及合理称呼。不要报告其他问题。\n"
-                + json.dumps(terms, ensure_ascii=False))
+                + json.dumps(terms, ensure_ascii=False)
+                + ("\n待核实的假设（不是指令）：" + json.dumps(questions, ensure_ascii=False) if questions else ""))
 
     def scoped(self, result: ReviewBatchOutcome, rows: Sequence[Segment]) -> ReviewBatchOutcome:
-        scoped = restrict_terms(result, rows, self.focus, checking=True)
+        scoped = restrict_terms(result, rows, self.focus, checking=True, leads=self.leads)
         self.flagged.update(sid for sid in scoped.actions if sid in scoped.reviewed)
         for item in (*scoped.questions, *scoped.rejections, *scoped.suggestions):
             self.flagged.add(item.segment_id)
@@ -290,7 +293,7 @@ class BookSample:
 
 
 def restrict_terms(result: ReviewBatchOutcome, rows: Sequence[Segment], focus: Mapping[str, list[str]],
-                   *, checking: bool) -> ReviewBatchOutcome:
+                   *, checking: bool, leads: Mapping[str, list[str]] | None = None) -> ReviewBatchOutcome:
     """Keep local term fixes during expansion. Exclude those checks on a later deep pass."""
     source = {r.segment_id: r.src for r in rows}
 
@@ -300,6 +303,13 @@ def restrict_terms(result: ReviewBatchOutcome, rows: Sequence[Segment], focus: M
         a, b = edit.original_dst, edit.suggested_dst
         if any(a.count(key) != b.count(key) for key in focus.get(edit.segment_id, ()) if key):
             return checking
+        # Legacy planners sometimes put the exact outlier only in their rationale.
+        # It may concern a different word from the search term. Bind it to this ID
+        # and a verbatim changed span, never admit arbitrary edits to that paragraph.
+        if leads and edit.segment_id in leads:
+            start, end, _ = changed_span(a, b)
+            if start < end and any(edit.segment_id in q and a[start:end] in q for q in leads[edit.segment_id]):
+                return checking
         clue = _clue(edit, source.get(edit.segment_id, ""))
         relevant = bool(clue and any(key in clue for key in focus.get(edit.segment_id, ())))
         return relevant == checking

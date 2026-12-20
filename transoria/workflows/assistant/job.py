@@ -710,6 +710,7 @@ def _replan_sample(job: JobState, workspace: Workspace, goal: str) -> None:
         reviewed = job.coverage.reviewed_by_check.get(job.focus, {}).get(book, set())
         for sid in selected.intersection(sample.focus):
             terms = sample.focus.pop(sid)
+            sample.leads.pop(sid, None)
             if sid in reviewed:
                 job.checked_terms[sid] = terms
                 reviewed.remove(sid)
@@ -1224,7 +1225,7 @@ async def run_job(
             on_coverage=on_coverage, on_rejections=context.on_rejections,
             check_name=unit.check,
             review_scope=unit_id_set,
-            issues=("name", "address", "mistranslation", "gender") if unit.expansion else tuple(job.issues),
+            issues=tuple(job.issues),
             pending_review_ids=pending_ids,
             review_group_limit=2 if unit is resume_small else context.review_group_limit,
             review_brief=review_goal,
@@ -1614,9 +1615,10 @@ async def run_job(
 
         workspace = context.workspace
         context.refresh()
-        for book in sorted(target_ids):
+
+        async def investigate_book(book: str) -> bool:
             if book not in workspace.books or not workspace.is_editable_book(book):
-                continue
+                return True
             info = workspace.books[book]
             sample = job.samples[book] if expansion else None
             if not sample:
@@ -1627,23 +1629,25 @@ async def run_job(
                 clues = [(term, "", forms) for term, forms in names.items()
                          if len(forms) > 1 and not workspace.confirmed_name(book, term)]
             if not ((sample.clues or sample.extraction) if sample else clues):
-                continue
+                return True
             hidden = set(job.refused + job.context_unavailable).union(isolated)
             rows = [r for r in workspace.book_segments(book) if r.segment_id not in hidden]
             scheduled = {sid for u in job.units if u.book_id == book for sid in u.selected}
 
             choices = selected.setdefault(book, {})
             index = SampleIndex(rows)
-            def preferences(bid=book) -> dict:
-                current = workspace.books[bid]
+
+            def preferences() -> dict:
+                current = workspace.books[book]
                 return {"goal": review_goal, "focus": job.focus, "instructions": context.instructions,
                         "identity": context.identity, "issues": job.issues,
-                        "updates": context.steering(), "relations": current.core_relations,
+                        "updates": tuple(context.steering()), "relations": current.core_relations,
                         "decisions": list(decision_lines(workspace.decisions, current.work))}
 
             base = preferences()
             version = workspace.segments
-            async def ask(batch: list, phase: str, request_id: str, *, base=base, version=version):
+
+            async def ask(batch: list, phase: str, request_id: str):
                 if context.should_stop() or pool.halted:
                     return None
                 if _check_budget(job, get_tokens_used):
@@ -1670,6 +1674,43 @@ async def run_job(
                     return None
                 return answers
 
+            async def dispatch(cases, phase, settle):
+                # Await one phase before deriving the next. Workers only share an iterator;
+                # a completed chunk is validated and checkpointed without yielding.
+                chunks = list(inquiry.chunks(cases))
+                remaining = iter(chunks)
+                stopped = False
+
+                async def worker():
+                    nonlocal stopped
+                    for chunk in remaining:
+                        async with pool.gate:
+                            context.refresh()
+                            if (stopped or pool.halted or context.should_stop() or new_sample_goal()
+                                    or workspace.segments is not version or preferences() != base):
+                                stopped = True
+                                return
+                            request_id = uuid.uuid4().hex[:12]
+                            answers = await ask(chunk, phase, request_id)
+                            if answers is None:
+                                stopped = True
+                                return
+                            settle(chunk, answers, request_id)
+                            persist_job(job)
+                            if waiting_for_terms():
+                                stopped = True
+                                return
+
+                workers = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(chunks)))]
+                try:
+                    await asyncio.gather(*workers)
+                finally:
+                    for task in workers:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*workers, return_exceptions=True)
+                return not stopped
+
             if sample and sample.extraction:
                 # The locator quoted to apply an edit may be a whole sentence. Ask for the
                 # semantic search pair separately instead of searching for that sentence.
@@ -1681,10 +1722,8 @@ async def run_job(
                         del sample.extraction[key]
                         continue
                     queue.append({**item, "src": live.src})
-                for chunk in inquiry.chunks(queue):
-                    answers = await ask(chunk, "extract", uuid.uuid4().hex[:12])
-                    if answers is None:
-                        return None
+
+                def extract(chunk, answers, _request_id):
                     for item in chunk:
                         key = item["key"]
                         answer = answers.get(key, {})
@@ -1694,8 +1733,23 @@ async def run_job(
                         elif answer.get("action") != "resolve":
                             context.emit("warning", {"message": f"{item['id']} 未取得可验证的检索词，保留原建议。"})
                         del sample.extraction[key]
-                    persist_job(job)
+
+                if not await dispatch(queue, "extract", extract):
+                    return False
             pending = {}
+            leads = {}
+
+            def select(case, ids, audit):
+                for sid in ids:
+                    keys = choices.setdefault(sid, set())
+                    keys.update(filter(None, (case.old, case.term)))
+                    for old, question in audit.get("leads", {}).get(sid, []):
+                        if old:
+                            keys.add(old)
+                        leads.setdefault(sid, set()).add(question)
+                    if purpose := case.payload.get("purpose"):
+                        leads.setdefault(sid, set()).add(purpose)
+
             if sample:
                 confirmed = {term: workspace.confirmed_name(book, term) for _, term in sample.clues}
                 cases = sample.candidates(rows, scheduled, confirmed)
@@ -1706,16 +1760,11 @@ async def run_job(
                 stamp = inquiry.digest([book, info.content_hash, info.pair_with, base, case.fingerprint])
                 if stamp in job.investigations:
                     eligible = {r.segment_id for group in case.groups.values() for r in group}
-                    for sid in job.investigations[stamp]:
-                        if sid in eligible:
-                            choices.setdefault(sid, set()).update(filter(None, (case.old, case.term)))
+                    select(case, eligible.intersection(job.investigations[stamp]), job.investigation_log.get(stamp, {}))
                 else:
                     pending[case.key] = case, stamp
-            for chunk in inquiry.chunks([case.payload for case, _ in pending.values()]):
-                request_id = uuid.uuid4().hex[:12]
-                answers = await ask(chunk, "plan", request_id)
-                if answers is None:
-                    return None
+
+            def plan(chunk, answers, request_id):
                 for item in chunk:
                     case, stamp = pending[item["key"]]
                     answer = answers.get(case.key, {})
@@ -1727,11 +1776,17 @@ async def run_job(
                             audit["action"] = "ask_user"
                     job.investigation_log[stamp] = {**audit, "book": book, "key": case.key, "request": request_id}
                     job.investigations[stamp] = sorted(ids)
-                    for sid in ids:
-                        choices.setdefault(sid, set()).update(filter(None, (case.old, case.term)))
-                persist_job(job)
-                if waiting_for_terms():
-                    return selected
+                    select(case, ids, audit)
+
+            if not await dispatch([case.payload for case, _ in pending.values()], "plan", plan):
+                return False
+            if sample:
+                sample.leads.update({sid: sorted(questions) for sid, questions in leads.items()})
+            return True
+
+        for book in sorted(target_ids):
+            if not await investigate_book(book):
+                return None
         return selected
 
     if waiting_for_terms():

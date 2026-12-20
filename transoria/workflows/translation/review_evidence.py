@@ -27,6 +27,22 @@ class CharacterFact:
 _TITLES = {"先生": "他", "小姐": "她", "女士": "她", "夫人": "她"}
 _TITLE = re.compile("|".join(_TITLES))
 _ZH_PRONOUN = re.compile("[他她它祂]")
+_PERSON = re.compile("自己|[我你您他她它祂咱]们?")
+
+
+def person_shift(before: str, after: str) -> bool:
+    """Signals for an evidence check, never a decision about who narrates."""
+    return after.count("我") > before.count("我") and any(
+        before.count(word) > after.count(word) for word in set(_PERSON.findall(before))
+    )
+
+
+def added_beside_pronoun(before: str, after: str, name: str) -> bool:
+    """Find a new mention even when a reflexive survives a reordered clause."""
+    if not name or _PERSON.fullmatch(name) or not _PERSON.search(before):
+        return False
+    return any(name in text and _PERSON.search(text.replace(name, "")) and text not in before
+               for text in re.split(r"[。！？!?\n]", after))
 
 
 _GENDERS = {"男": "他", "男性": "他", "男主": "他", "男主角": "他", "남자": "他", "male": "他",
@@ -118,9 +134,9 @@ def pronoun_replacements(before: str, after: str) -> Iterable[tuple[str, str]]:
             continue
         old = before[i:j].strip()
         new = after[k:end].strip()
-        if _ZH_PRONOUN.fullmatch(new.removesuffix("们")):
+        if _PERSON.fullmatch(new):
             continue
-        if old in {"自己", "我", "你", "您"} or _ZH_PRONOUN.fullmatch(old.removesuffix("们")):
+        if _PERSON.fullmatch(old):
             yield old, new
 
 

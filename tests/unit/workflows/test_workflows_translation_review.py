@@ -572,3 +572,38 @@ def test_translation_only_named_lookup_keeps_dialogue_and_matches_distant_transl
     rows = context_items(book, [0], {target.segment_id}, 60, names=outcome.context_names)
     assert [r.segment_id for r in rows] == [f"1/0:{i}" for i in (*range(1, 21), *range(38, 43))]
     assert not _raw_reply([target], reply.replace("江雨", "江月"), defer_widen=True).context_names
+
+
+def test_reordered_pronoun_expansion_needs_evidence_but_pronouns_are_not_names():
+    def review(src, before, after):
+        edit = {"id": "1/0:0", "dst": after, "issue": "mistranslation", "who": "린", "reason": "核实所指"}
+        return _raw_reply([ReviewItem("1/0:0", src, before)], json.dumps(edit) + "\n" + _CLOSED,
+                          identities=[("린", "林安"), ("나", "我")])
+
+    before = "他拉过自己。林安回过头。"
+    after = "他把林安拉向自己。林安回过头。"
+    assert review("그가 저를 당겼다. 린이 돌아봤다.", before, after).rejections[0].failed == ("pronoun_expansion",)
+    assert review("그가 린을 당겼다. 린이 돌아봤다.", before, after).suggestions
+    assert review("", before, after).suggestions
+    assert review("그가 저를 보았다. 내가 말했다.", "他看着自己。我开口了。", "他看着我。我开口了。").suggestions
+    assert review("그가 너를 보았다.", "你抬头，他看着自己。", "你抬头，他看着你。").suggestions
+
+
+@pytest.mark.parametrize("source", ["그가 저를 보았다.", ""])
+def test_person_switch_checks_the_narrative_frame_without_forcing_an_original(source):
+    items = [ReviewItem("1/0:0", source, "他看着自己。"), ReviewItem("1/0:1", "", "我抬起头。")]
+    edit = {"id": "1/0:0", "old": "自己", "new": "我", "issue": "mistranslation", "reason": "指代"}
+
+    def assess(**values):
+        return _raw_reply(items, json.dumps({**edit, **values}) + "\n" + _CLOSED,
+                          adaptive=True, defer_widen=True)
+
+    for result in (assess(), assess(view=["1/0:1", "虚构的引文"])):
+        assert result.reviewed == ("1/0:1",) and not result.suggestions
+        assert result.actions["1/0:0"]["action"] == "verify"
+    second = _raw_reply(items, json.dumps(edit) + "\n" + _CLOSED, adaptive=True, defer_widen=True,
+                        can_widen=False, probes=assess().actions)
+    assert not second.suggestions and not second.more_context
+    assert second.actions["1/0:0"]["action"] == "defer"
+    assert assess(view=["1/0:1", "我抬起头"]).suggestions
+    assert assess(new="她").suggestions

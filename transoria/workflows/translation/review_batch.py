@@ -26,7 +26,7 @@ from transoria.workflows.translation.review import (
     parse_review_reply,
 )
 from transoria.workflows.translation.review_placement import Placement, choices, locate
-from transoria.workflows.translation.review_evidence import CAST_GUIDANCE, recorded_gender
+from transoria.workflows.translation.review_evidence import CAST_GUIDANCE, person_shift, recorded_gender
 from transoria.workflows.translation.rules import Glossary
 
 CONTEXT_BEFORE = 8
@@ -455,6 +455,10 @@ async def review_positions(
     notes = []
     actions = {}
     traces = {}
+    views = set()
+    local_views = {item.segment_id: book[max(0, pos - CONTEXT_BEFORE):pos + CONTEXT_AFTER + 1]
+                   for item, pos in zip(items, positions)} if adaptive else {}
+    supplied_ids = reviewed.union(row.segment_id for row in context)
     local_only = set()
     if strict_reply and (collect_cast and '"cast"' in edit_reply or adaptive and '"memory"' in edit_reply):
         # Metadata alone cannot satisfy the review contract. Keep mixed/malformed edit records for validation.
@@ -634,6 +638,12 @@ async def review_positions(
                 ref_id = ""
                 record = _parse_json_line(line) if item.candidates or not proposal.quotes or adaptive else None
                 if adaptive and isinstance(record, Mapping) and not item.candidates:
+                    view = record.get("view")
+                    if (isinstance(view, list) and len(view) == 2 and all(isinstance(v, str) and v.strip() for v in view)
+                            and view[0] in supplied_ids
+                            and any(row.segment_id == view[0] and (view[1] in row.src or view[1] in row.dst)
+                                    for row in local_views[item.segment_id])):
+                        views.add((item.segment_id, proposal.dst))
                     if record.get("trace") == []:
                         local_only.add((item.segment_id, proposal.dst))
                     traces[(item.segment_id, proposal.dst)] = review_actions.trace(
@@ -748,6 +758,13 @@ async def review_positions(
             identities=identities if strict_reply else None,
         )
         if isinstance(outcome, ReviewSuggestion):
+            sid = item.segment_id
+            if (adaptive and not can_widen and probes and probes.get(sid, {}).get("view_check")
+                    and person_shift(item.dst, proposal.dst) and (sid, proposal.dst) not in views):
+                actions[sid] = {"action": "defer", "question": "此处应切换到第一人称吗？",
+                                "reason": "复核仍缺少支持切换叙事人称的本段或邻段引文。",
+                                "term": "", "evidence": item.dst}
+                continue
             suggestions.append(replace(outcome, reference_id=ref_id, local_only=(item.segment_id, outcome.suggested_dst) in local_only,
                                        trace=traces.get((item.segment_id, outcome.suggested_dst), ())))
         elif isinstance(outcome, ReviewRejection):
@@ -761,6 +778,13 @@ async def review_positions(
             if sid in widen or sid in gaps or edit.reference_id:
                 continue
             check = review_actions.challenge(by_id[sid], edit, book, excluded, identities)
+            if (person_shift(edit.original_dst, edit.suggested_dst) and (sid, edit.suggested_dst) not in views
+                    and any(row.segment_id != sid and row.segment_id not in hidden for row in local_views[sid])):
+                check = check or {"action": "verify", "query": ""}
+                check["view_check"] = True
+                check["question"] = check.get("question", "") + (
+                    "对照同场景前后旁白，谁在叙述？区分对白和内心自指。若仍要改成第一人称，用 view 附原句依据。"
+                )
             if check:
                 check["candidate"] = [s.suggested_dst for s in suggestions if s.segment_id == sid]
                 actions[sid] = check
