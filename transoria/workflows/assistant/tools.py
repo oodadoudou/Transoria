@@ -824,6 +824,7 @@ def _gated(
         source_language=source_language,
         target_language=target_language,
         confirmed_names=[name for name, _ in info.core_names] if (info := workspace.books.get(segment.book)) else (),
+        identities=workspace.review_names(segment.book),
     )
 
 

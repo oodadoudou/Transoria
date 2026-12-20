@@ -702,7 +702,8 @@ def test_misattributed_person_and_spelling_preference_never_share_a_card(tmp_pat
 def test_pronoun_or_omission_fixes_cannot_spread_an_unconfirmed_spelling(tmp_path):
     segments = [*[(f"0:{i}", "레오넬드가 말했다.", "莱昂内尔德说。") for i in range(2)],
                 ("0:2", "그가 웃었다.", "他笑了。"), ("0:3", "그가 울었다.", "他哭了。"),
-                ("0:4", "그가 갔다.", "莱奥内尔德说他走了。")]
+                ("0:4", "그가 갔다.", "莱奥内尔德说他走了。"),
+                ("0:5", "레오넬드가 울었다.", "他哭了。")]
     env = _env(tmp_path, QueuedTransport(responses=[]), segments)
     sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
 
@@ -723,7 +724,10 @@ def test_pronoun_or_omission_fixes_cannot_spread_an_unconfirmed_spelling(tmp_pat
     env.call("resolve_uncertainty", {"session_id": sid, "id": hold["id"], "action": "decide_term",
                                      "term_src": "레오넬드", "term_dst": "莱奥内尔德"})
     propose({"segment_id": "1/0:3", "old": "他", "new": "莱奥内尔德", "issue": "pronoun", "reason": "指代不明"})
-    [later] = [p for p in env.proposals(sid) if p["segment_id"] == "1/0:3"]
+    # A confirmed spelling does not turn the source pronoun into an explicit name.
+    assert not any(p["segment_id"] == "1/0:3" for p in env.proposals(sid))
+    propose({"segment_id": "1/0:5", "old": "他", "new": "莱奥内尔德", "issue": "pronoun", "reason": "原文点明姓名"})
+    [later] = [p for p in env.proposals(sid) if p["segment_id"] == "1/0:5"]
     assert later["suggested_dst"] == "莱奥内尔德哭了。"
 
 
@@ -1298,3 +1302,41 @@ def test_legacy_unconfirmed_pronoun_cannot_enter_accept_all(tmp_path):
     result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": ["early"]})
     assert result["skipped"] == ["early"] and result["warnings"]
     assert all(p["status"] == "pending" for p in env.proposals(sid))
+
+
+def test_manual_graph_respects_the_models_context_scope(tmp_path):
+    path = tmp_path / "book.txt"
+    path.write_text("Rin met Jo.\nRin is Jo's sister.\n")
+    pair = {"kind": "person", "name": "Rin", "translation": "琳", "related": "Jo"}
+    facts = [
+        {**pair, "relation": "同行", "quote": "Rin met Jo.", "scope": "scene"},
+        {**pair, "relation": "姐姐", "quote": "Rin is Jo's sister.", "scope": "book"},
+    ]
+    env = _env(tmp_path, QueuedTransport([_text_reply(json.dumps(facts))]))
+    [source] = env.call("resolve_sources", {"paths": [str(path)]})["sources"]
+    result = env.call("draft_relations", {"source": {**source, "role": "source_ref"}})
+    assert [row["relation"] for row in result["rows"]] == ["姐姐"]
+
+
+def test_translation_only_review_uses_context_and_keeps_only_reusable_relationships(tmp_path):
+    path = tmp_path / "单译本.txt"
+    path.write_text("叶宁是林悦的姐姐。\n林悦说：“我姐姐叶宁到家了。”\n林悦接过电话，哥哥叶宁在另一头说话。\n")
+    facts = [{"scope": scope, "cast": [sid, "林悦", "林悦", relation, "叶宁", quote]}
+             for scope, sid, relation, quote in [
+                 ("scene", "1/0:2", "接电话的人", "林悦接过电话，哥哥叶宁在另一头说话。"),
+                 ("book", "1/0:0", "妹妹", "叶宁是林悦的姐姐。")]]
+    edit = {"id": "1/0:2", "issue": "gender", "who": "叶宁", "old": "哥哥", "new": "姐姐",
+            "reason": "林悦前面亲口说我姐姐叶宁到家了"}
+    transport = QueuedTransport([_text_reply("\n".join([json.dumps(edit), *map(json.dumps, facts),
+                                                      '{"done":true,"unfinished":[]}']))])
+    env = _env(tmp_path, transport)
+    sources = env.call("resolve_sources", {"paths": [str(path)]})["sources"]
+    sid = env.send_with("核对称呼", mode="proofread", sources=sources)
+    state = env.wait(sid)
+    assert state["job"]["status"] == "completed" and len(transport.captured) == 1
+    assert "只有译文" in str(transport.captured[0]["payload"])
+    [fact] = state["sources"][0]["relation_drafts"]
+    assert fact["basis"] == "dst" and fact["relation"] == "妹妹"
+    [card] = env.proposals(sid)
+    assert "姐姐叶宁" in card["suggested_dst"]
+    assert "哥哥叶宁" in path.read_text()

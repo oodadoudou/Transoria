@@ -501,3 +501,74 @@ def test_deletion_exception_requires_an_adjacent_duplicate():
     assert not removes_passage("风吹过草地。风。吹过草地。", "风。吹过草地。")
     assert removes_passage("风吹过草地。雨停了。风吹过草地。", "风吹过草地。雨停了。")
     assert removes_passage("雨停了。 天黑了。", "雨停了。")
+
+
+def test_inline_records_are_split_only_if_the_whole_line_decodes():
+    change = json.loads(_FIX)
+    change["reason"] = '引号内的 }{ 和 "done" 不是回执'
+    for separator in ("", " ", ", "):
+        result = _raw_reply(_RECEIPT_BOOK, json.dumps(change) + separator + _CLOSED)
+        assert not result.gaps and len(result.reviewed) == 3
+        assert [x.reason for x in result.suggestions] == [change["reason"]]
+    result = _raw_reply(_RECEIPT_BOOK, _FIX + '{"done":true,"unfinished":["1/0:2"]}')
+    assert result.gaps == {"1/0:2": "unfinished"}
+    for suffix in ('{"done":true,"unfinished":[', _CLOSED + " 第三段待定"):
+        assert not _raw_reply(_RECEIPT_BOOK, _FIX + suffix).reviewed
+
+
+def test_missing_id_is_not_guessed_but_a_unique_fragment_only_retries_its_owner():
+    missing = '{"old":"下雨了","new":"下雪了","issue":"mistranslation","reason":"天气"}'
+    result = _raw_reply(_RECEIPT_BOOK, f"{_FIX}\n{missing}\n{_CLOSED}")
+    assert result.format_gaps == ("1/0:2",)
+    assert [s.segment_id for s in result.suggestions] == ["1/0:0"]
+    for ambiguous in (missing.replace("下雨了", "了"), missing.replace("下雨了", "不存在")):
+        result = _raw_reply(_RECEIPT_BOOK, ambiguous + "\n" + _CLOSED)
+        assert not result.reviewed and not result.suggestions
+    assert not _raw_reply(_RECEIPT_BOOK, missing).reviewed
+
+
+@pytest.mark.parametrize("issue", ["pronoun", "mistranslation", "omission"])
+def test_expanding_a_pronoun_needs_an_unused_source_name_not_just_a_known_identity(issue):
+    change = {"id": "1/0:0", "old": "他离开", "new": "陈明离开", "issue": issue, "who": "진명", "reason": "承接上句"}
+
+    def check(src, record):
+        return _raw_reply([ReviewItem("1/0:0", src, "陈明犹豫了。他离开了。")],
+                          json.dumps(record) + "\n" + _CLOSED, identities=[("진명", "陈明")])
+    for record in (change, dict(change, term="그", term_to="陈明"),
+                   {"id": "1/0:0", "dst": "陈明犹豫了。陈明离开了。", "issue": issue, "reason": "更清楚"}):
+        result = check("진명은 망설였다. 그가 떠났다.", record)
+        assert not result.suggestions and result.reviewed == ("1/0:0",)
+        assert result.rejections[0].failed == ("pronoun_expansion",)
+    assert check("진명은 망설였다. 진명이 떠났다.", change).suggestions
+    assert check("", change).suggestions
+    assert check("진명은 망설였다. 그녀가 떠났다.", dict(change, new="她离开")).suggestions
+
+
+def test_scoped_cast_records_use_local_evidence_and_never_consume_review_coverage():
+    src = "린은 민과 윤의 언니다. 린은 수의 동료다."
+    items = [ReviewItem("1/0:0", src, "琳是敏和允的姐姐。琳是秀的同事。")]
+
+    def fact(relation, related, quote, scope="book"):
+        return json.dumps({"scope": scope, "cast": ["1/0:0", "린", "琳", relation, related, quote]})
+    lines = [fact("同伴", "민", src, "scene"), fact("妹妹", "윤", "无此内容"),
+             fact("姐姐", "민", src), fact("姐姐", "윤", src), fact("同事", "수", src)]
+    result = _raw_reply(items, "\n".join([*lines, _CLOSED]), collect_cast=True)
+    assert result.reviewed == ("1/0:0",)
+    assert [(row[3], row[4]) for row in result.cast] == [("姐姐", "민"), ("姐姐", "윤"), ("同事", "수")]
+    translated = [ReviewItem("1/0:0", "", "琳是秀的同事。")]
+    text = json.dumps({"scope": "book", "cast": ["1/0:0", "琳", "琳", "同事", "秀", translated[0].dst]})
+    assert _raw_reply(translated, text + "\n" + _CLOSED, collect_cast=True).cast
+
+
+def test_translation_only_named_lookup_keeps_dialogue_and_matches_distant_translations():
+    from transoria.workflows.translation.review_batch import context_items
+
+    target = ReviewItem("1/0:0", "", "江雨回来了。")
+    reply = '{"id":"1/0:0","more_context":60,"context_name":"江雨"}\n' + _CLOSED
+    outcome = _raw_reply([target], reply, defer_widen=True)
+    assert outcome.context_names == {target.segment_id: "江雨"}
+    book = [target, *[ReviewItem(f"1/0:{i}", "", "风停了。") for i in range(1, 50)]]
+    book[40] = ReviewItem("1/0:40", "Jiang Yu.", "江雨是她的姐姐。")
+    rows = context_items(book, [0], {target.segment_id}, 60, names=outcome.context_names)
+    assert [r.segment_id for r in rows] == [f"1/0:{i}" for i in (*range(1, 21), *range(38, 43))]
+    assert not _raw_reply([target], reply.replace("江雨", "江月"), defer_widen=True).context_names

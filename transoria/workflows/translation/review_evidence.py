@@ -8,6 +8,13 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from os.path import commonprefix
 
+CAST_GUIDANCE = (
+    "记录前判断：离开当前场景，这条事实还能帮助后文辨别身份、称谓、指代或人物关系吗？"
+    "只记录有直接证据且值得跨场景复用的新事实，标注 scope=book。一次明确揭示也可成立。"
+    "动作、请求和当下感受只用于本次判断；若揭示了稳定关系，提炼关系本身，注明必要的时间范围。"
+    "核对谁称呼谁、关系方向及原句依据，不能只凭同段出现。已有关系换说法或换语言不重复记，保留独立关系和真实矛盾。"
+)
+
 
 @dataclass(frozen=True)
 class CharacterFact:
@@ -102,6 +109,19 @@ def pronoun_swaps(before: str, after: str) -> set[str]:
     if any(old.count(c) > new.count(c) for c in set(old)):
         return {c for c in new if new.count(c) > old.count(c)}
     return set()
+
+
+def pronoun_replacements(before: str, after: str) -> Iterable[tuple[str, str]]:
+    """Compare the changed spans, including edits padded with surrounding text."""
+    for op, i, j, k, end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if op != "replace":
+            continue
+        old = before[i:j].strip()
+        new = after[k:end].strip()
+        if _ZH_PRONOUN.fullmatch(new.removesuffix("们")):
+            continue
+        if old in {"自己", "我", "你", "您"} or _ZH_PRONOUN.fullmatch(old.removesuffix("们")):
+            yield old, new
 
 
 def removes_passage(before: str, after: str) -> bool:

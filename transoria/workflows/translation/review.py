@@ -25,7 +25,10 @@ from transoria.workflows.translation.confidence import (
     TAG_TRUNCATED,
     evaluate_segment_confidence,
 )
-from transoria.workflows.translation.review_evidence import removes_passage
+from transoria.workflows.translation.review_evidence import (
+    pronoun_replacements,
+    removes_passage,
+)
 
 ISSUE_TYPES: tuple[str, ...] = (
     "name",
@@ -361,6 +364,25 @@ def _unsupported_tags(suggestion: ReviewSuggestion, src: str, confirmed: Collect
     return ()
 
 
+def _unbacked_expansion(edit: ReviewSuggestion, src: str, identities: Sequence[tuple[str, str]],
+                        glossary: Sequence[GlossaryTerm]) -> bool:
+    """Each added full name needs its own source occurrence. Context-only review has no such count."""
+    before, after = edit.original_dst, edit.suggested_dst
+    for old, change in pronoun_replacements(before, after):
+        names = {name for name, dst in identities if dst and dst == change}
+        names.update(term.src for term in glossary if term.dst == change)
+        if not names and edit.term_to == change and edit.term and edit.term != old:
+            names.add(edit.term)
+        if not names and edit.who and (change == edit.who or change in before):
+            names.add(edit.who)
+        if not names:
+            continue
+        if name_count(change, after) > name_count(change, before) and not any(
+                name_count(name, src) >= name_count(change, after) for name in names):
+            return True
+    return False
+
+
 def gate_proposal(
     proposal: ReviewProposal,
     item: ReviewItem,
@@ -369,6 +391,7 @@ def gate_proposal(
     source_language: Language | None,
     target_language: Language | None,
     confirmed_names: Collection[str] = (),
+    identities: Sequence[tuple[str, str]] | None = None,
 ) -> ReviewSuggestion | ReviewRejection | None:
     """``None`` means the proposal changes nothing and is dropped silently."""
 
@@ -412,6 +435,8 @@ def gate_proposal(
             return ReviewRejection(suggestion, ("glossary_dropped",), dropped_term=term.dst)
     if removes_passage(item.dst, suggested):
         return ReviewRejection(suggestion, ("passage_removed",))
+    if identities is not None and item.src.strip() and _unbacked_expansion(suggestion, item.src, identities, glossary):
+        return ReviewRejection(suggestion, ("pronoun_expansion",))
     unsupported = _unsupported_tags(suggestion, item.src, confirmed_names)
     if unsupported:
         return ReviewRejection(suggestion, unsupported)

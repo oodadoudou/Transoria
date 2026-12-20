@@ -109,3 +109,26 @@ def test_discussion_request_does_not_log_messages(tmp_path):
     [row] = env.call("request_log", {"session_id": card["session_id"]})["rows"]
     assert row["kind"] == "discussion" and row["status"] == "completed"
     assert "private" not in str(row)
+
+
+def test_local_format_recovery_preserves_findings_and_only_resends_the_gap(tmp_path):
+    segments = [("0:0", "문을 닫았다.", "打开了门。"), ("0:1", "비가 온다.", "下雪了。"),
+                ("0:2", "밤이다.", "夜晚。")]
+    first = {"id": "1/0:0", "old": "打开", "new": "关上", "issue": "mistranslation", "reason": "动作相反"}
+    missing = {"old": "下雪", "new": "下雨", "issue": "mistranslation", "reason": "天气"}
+    done = '{"done":true,"unfinished":[]}'
+    transport = QueuedTransport([
+        _text_reply(json.dumps(first) + json.dumps(missing) + done),
+        _text_reply(json.dumps({**missing, "id": "1/0:1"}) + done),
+    ])
+    env = _env(tmp_path, transport, segments)
+    sid = env.send_with("深度校对", mode="proofread", sources=[TASK_SOURCE])
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed" and job["coverage"]["reviewed_total"] == 3
+    assert {x["suggested_dst"] for x in env.proposals(sid)} == {"关上了门。", "下雨了。"}
+    log = [json.loads(line) for line in next(tmp_path.rglob("review-requests.jsonl")).read_text().splitlines()]
+    sent, partial, retry, complete = log
+    assert partial["reviewed"] == ["1/0:0", "1/0:2"]
+    assert retry["reason"] == "format" and retry["parent"] == sent["id"]
+    assert retry["targets"] == complete["reviewed"] == ["1/0:1"]
+    assert job["tokens_used"] == partial["total_tokens"] + complete["total_tokens"]

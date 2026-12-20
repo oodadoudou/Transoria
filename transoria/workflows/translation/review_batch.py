@@ -26,6 +26,7 @@ from transoria.workflows.translation.review import (
     parse_review_reply,
 )
 from transoria.workflows.translation.review_placement import Placement, choices, locate
+from transoria.workflows.translation.review_evidence import CAST_GUIDANCE, recorded_gender
 from transoria.workflows.translation.rules import Glossary
 
 CONTEXT_BEFORE = 8
@@ -107,11 +108,12 @@ def context_items(
         name = (names or {}).get(book[position].segment_id, "")
         excerpts = set()
         # Opt-in entity lookup only. Preserve continuous context for scene, speaker or ambiguous requests.
-        if size > 20 and len(name) >= 2 and name in book[position].src:
+        use_src = bool(book[position].src.strip())
+        if size > 20 and len(name) >= 2 and name in (book[position].src if use_src else book[position].dst):
             for index in window:
                 item = book[index]
                 if (abs(index - position) > 20 and item.segment_id not in hidden
-                        and item.segment_id not in reviewed and name in item.src):
+                        and item.segment_id not in reviewed and name in (item.src if use_src else item.dst)):
                     excerpts.update(range(index - 2, index + 3))
         for neighbour in window:
             if excerpts and abs(neighbour - position) > 20 and neighbour not in excerpts:
@@ -272,18 +274,32 @@ def _unwrap_review_reply(content: str) -> str:
     while pos < len(content):
         end = content.find("\n", pos) % (len(content) + 1)
         start = pos + len(content[pos:end]) - len(content[pos:end].lstrip())
-        if content[start:start + 1] in ("{", "["):
+        # A dropped newline is recoverable if *all* values on that line decode
+        # exactly. Never split inside a string, repair a receipt or discard a suffix.
+        group = []
+        while content[start:start + 1] in ("{", "["):
             try:
                 value, stop = decoder.raw_decode(content, start)
             except ValueError:
-                value = None
-            line_end = content.find("\n", stop) % (len(content) + 1) if value is not None else 0
+                break
             values = value if isinstance(value, list) else [value]
-            if value is not None and content[stop:line_end].strip() in ("", ",") and values and all(
-                    isinstance(item, dict) for item in values):
-                kept.extend(json.dumps(item) for item in values)
+            if not values or not all(isinstance(item, dict) for item in values):
+                break
+            group.extend(values)
+            line_end = content.find("\n", stop) % (len(content) + 1)
+            while stop < line_end and content[stop].isspace():
+                stop += 1
+            if stop < line_end and content[stop] == ",":
+                stop += 1
+                while stop < line_end and content[stop].isspace():
+                    stop += 1
+            if stop == line_end:
+                kept.extend(json.dumps(item) for item in group)
                 pos = line_end + 1
-                continue
+                break
+            start = stop
+        if pos > end:
+            continue
         kept.append(content[pos:end])
         pos = end + 1
     return "\n".join(kept)
@@ -330,21 +346,15 @@ async def review_positions(
     terms = matched_terms(glossary, [*items, *context])
     base_prompt = system_prompt
     if strict_reply:
-        if collect_cast:
-            system_prompt = system_prompt.removesuffix(
-                "- Output nothing for items whose translation is correct. Output nothing else."
-            )
-            system_prompt += "\nIf every [Review] item is reviewed and has no edits or questions, start with OK."
-        else:
-            system_prompt += "\nIf every [Review] item is reviewed and there are no findings, reply exactly OK."
-        system_prompt += ('\nOtherwise end with the line {"done": true, "unfinished": []}, listing in "unfinished" '
-                          "the id of every [Review] item you could not finish reviewing.")
+        system_prompt = system_prompt.removesuffix(
+            "- Output nothing for items whose translation is correct. Output nothing else."
+        )
         if can_widen and not bare:
             system_prompt += (
                 "\nIf an item cannot be judged from the supplied paragraphs, output "
                 '{"id": "<id>", "more_context": <paragraphs needed on each side>} for it instead of guessing; '
                 f"Use the smallest sufficient radius (up to {MAX_CONTEXT}, one follow-up). "
-                'Only for name lookup, add "context_name" copied from src for nearby dialogue and distant mentions. '
+                'Only for name lookup, add "context_name" copied from src (dst if no src) for nearby dialogue and distant mentions. '
                 "Omit it for continuous context, speaker or scene questions."
             )
         else:
@@ -370,16 +380,13 @@ async def review_positions(
     if strict_reply and collect_cast:
         system_prompt += (
             "\nPreserve intentional misnamings, dialect, nicknames and temporary identities. Check the speaker and scene. "
-            "Never normalize these to the legal name. While reviewing, record explicit core characters and "
-            "their relationships even when the translation is correct. When supported, add up to two JSON lines "
-            '{"cast":["id","name","translation","relation","related","quote"]} before the final receipt or after OK. '
-            "Copy names verbatim from the same target paragraph's src (dst if no src), translation from dst. "
-            "Relation describes name relative to related in a few words (alias first for a nickname or pseudonym). "
-            "When src itself states a character's gender, set relation to 男性 or 女性, leave related empty, "
-            "and copy the stating words from src into quote; otherwise leave quote empty. "
-            "A translated pronoun, nickname, looks, clothing, job or romance never states a gender. "
-            "Leave unknown fields empty. "
-            "No inference from co-occurrence. Skip routine mentions and facts the instructions already record."
+            "Never normalize these to the legal name. "
+            f"{CAST_GUIDANCE}"
+            "人物记录与修改分开判断。只有译文也可从上下文核实关系，引用译文。"
+            '每条在回执前另起一行 {"cast":["id","name","translation","relation","related","quote"],"scope":"book"}。'
+            "name 和 related 照抄目标段 src（无原文则用 dst），translation 照抄 dst。relation 简述 name 是 related 的什么人，"
+            "别名在前。quote 逐字摘录包含双方并支持关系的短句。仅原文明确性别时可填男性或女性，related 留空，quote 摘录原文依据。"
+            "未知字段留空。"
         )
     candidates = {key: text for item in items for key, text in item.candidates}
     if candidates:
@@ -419,6 +426,13 @@ async def review_positions(
         system_prompt += review_actions.instruction(can_widen)
         if probes:
             user_prompt += review_actions.adjudication(probes)
+    if strict_reply and not select:
+        system_prompt += (
+            "\nIf all [Review] items are finished with no records, reply exactly OK and stop. "
+            "Otherwise use one JSON object per line, no commentary or fences. Copy exact [Review] IDs. "
+            'Finish the JSON reply with a separate line {"done": true, "unfinished": []}. '
+            'Put every unfinished target ID in "unfinished". Never count paragraphs or report clean ones individually.'
+        )
     if on_sent is not None:
         digest = hashlib.sha256(f"{system_prompt}\0{user_prompt}".encode()).hexdigest()[:16]
         on_sent([item.segment_id for item in context], digest)
@@ -457,13 +471,26 @@ async def review_positions(
                         and fields[1] in fields[3] and fields[3] in source.src and max(map(len, fields)) <= 200):
                     notes.append(tuple(fields))
                 continue
-            if not collect_cast or not isinstance(record, dict) or set(record) != {"cast"}:
+            if not collect_cast or not isinstance(record, dict) or set(record) not in ({"cast"}, {"cast", "scope"}):
                 findings.append(line)
                 continue
             fields = record["cast"]
-            if (len(cast) < 2 and isinstance(fields, list) and len(fields) in (5, 6)
-                    and all(isinstance(v, str) for v in fields) and max(map(len, fields[:5])) <= 64 and fields[0] in by_id):
-                cast.append(tuple(v.strip() for v in fields))
+            if (record.get("scope", "book") != "book" or not isinstance(fields, list) or len(fields) not in (5, 6)
+                    or not all(isinstance(v, str) for v in fields) or max(map(len, fields[:5])) > 64):
+                continue
+            fact = tuple(v.strip() for v in fields)
+            source = by_id.get(fact[0])
+            if not source or source.candidates:
+                continue
+            if "scope" in record:
+                # The model chooses relevance. Only the target itself can substantiate a new link.
+                quote = fact[5] if len(fact) == 6 else ""
+                if fact[4] and not (fact[1] in quote and fact[4] in quote and quote in (source.src or source.dst)):
+                    continue
+                if recorded_gender(fact[3]) and (not quote or quote not in source.src or fact[4]):
+                    continue
+            if fact not in cast:
+                cast.append(fact)
         edit_reply = "\n".join(findings).strip()
     questions: list[ContextQuestion] = []
     widen: dict[str, int] = {}
@@ -531,6 +558,19 @@ async def review_positions(
         def stray(line: str, continued: bool = False) -> None:
             nonlocal unplaced
             ids = named(line)
+            if not ids and closed and not continued:
+                # Only narrow the retry. Never infer an edit's ID or accept the edit.
+                try:
+                    fragment = json.loads(line, object_pairs_hook=_review_object)
+                except ValueError:
+                    fragment = None
+                if (isinstance(fragment, dict) and fragment.get("id") in (None, "")
+                        and set(fragment) <= {"old", "new", "issue", "reason", "id", "who", "term", "term_to"}
+                        and isinstance(fragment.get("new"), str) and isinstance(fragment.get("old"), str)
+                        and (old := fragment["old"]).strip()):
+                    matches = [sid for sid, dst in supplied.items() if old in dst]
+                    if len(matches) == 1 and matches[0] in by_id:
+                        ids = matches
             if len(ids) == 1:
                 gaps.setdefault(ids[0], "syntax")
             elif ids or not (continued or any(f'"{sid}"' in line for sid in supplied)):
@@ -639,7 +679,8 @@ async def review_positions(
                         wanted = int(wanted)
                     radius = wanted if type(wanted) is int and wanted > 0 else MAX_CONTEXT
                     name = record.get("context_name")
-                    if sid not in widen and isinstance(name, str) and 2 <= len(name) <= 40 and name in by_id[sid].src:
+                    basis = by_id[sid].src.strip() or by_id[sid].dst
+                    if sid not in widen and isinstance(name, str) and 2 <= len(name) <= 40 and name in basis:
                         names[sid] = name
                     elif name != names.get(sid):
                         names.pop(sid, None)
@@ -704,6 +745,7 @@ async def review_positions(
             source_language=source_language,
             target_language=target_language,
             confirmed_names=confirmed_names,
+            identities=identities if strict_reply else None,
         )
         if isinstance(outcome, ReviewSuggestion):
             suggestions.append(replace(outcome, reference_id=ref_id, local_only=(item.segment_id, outcome.suggested_dst) in local_only,
@@ -752,7 +794,7 @@ async def review_positions(
             source_language=source_language, target_language=target_language, log_label=log_label,
             review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
             on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
-            collect_cast=collect_cast, picks=picks, confirmed_names=confirmed_names, hidden=hidden,
+            collect_cast=collect_cast, picks=picks, confirmed_names=confirmed_names, hidden=hidden, identities=identities,
             context_names=None if context_size else names,
         )
         cast.extend(wider.cast)

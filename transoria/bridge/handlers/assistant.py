@@ -1229,7 +1229,7 @@ def build_assistant_handlers(
             collect = not select and "name" in issues and not session.steering
             relevant, facts = [], []
             scope = note_scope(first.book)
-            identities = list(info.core_names)
+            identities = list(workspace.review_names(first.book))
             if not bare and not select:
                 text = "\n".join(f"{workspace.segments[pos].src}\n{workspace.segments[pos].dst}" for pos in positions)
                 gendered = {name for row in cast[first.book] if is_gender(row) for name in recorded_names(row)}

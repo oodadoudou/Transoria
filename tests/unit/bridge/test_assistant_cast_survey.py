@@ -554,3 +554,14 @@ def test_pending_large_ensemble_keeps_incoming_links_and_separate_evidence():
     assert len(pending_cast({"relation_drafts": drafts})) == 92
     assert pending_cast({"core_relations": drafts[:90], "relation_drafts": drafts}) == drafts[90:]
     assert not pending_cast({"core_relations": drafts, "relation_drafts": drafts})
+
+
+def test_survey_respects_model_scope_and_requires_evidence_for_both_people(tmp_path):
+    fact = {**SISTER, "scope": "book", "quote": "민지는 윤하의 여동생이다."}
+    temporary = {**fact, "scope": "scene", "relation": "同行"}
+    unsupported = {**fact, "relation": "同事", "quote": "민지는"}
+    _, _, transport, state = _review(tmp_path, [temporary, unsupported, fact])
+    [record] = state["sources"][0]["relation_drafts"]
+    assert (record["name"], record["related"], record["relation"]) == ("민지", "윤하", "妹妹")
+    assert "跨场景" in _messages(transport.captured[1])
+    assert "跨场景" in _messages(transport.captured[2])

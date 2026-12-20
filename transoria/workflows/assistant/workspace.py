@@ -227,6 +227,15 @@ class Workspace:
             return ""
         return "decision" if decided(self.decisions, info.work, src) == dst else ""
 
+    def review_names(self, book: str) -> tuple[tuple[str, str], ...]:
+        """Possible spellings for evidence checks, never a new confirmation."""
+        info = self.books.get(book)
+        if not info:
+            return ()
+        terms = {str(d["src"]) for d in self.decisions if d.get("src")}
+        chosen = [(term, name) for term in sorted(terms) if (name := decided(self.decisions, info.work, term))]
+        return tuple(dict.fromkeys((*info.core_names, *chosen)))
+
     def confirmed_name(self, book: str, src: str) -> str:
         """The one translation the user's records give ``src``: a decision, else core relations, else the glossary."""
         info = self.books.get(book)
