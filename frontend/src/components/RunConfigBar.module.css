@@ -63,3 +63,67 @@
   color: var(--muted);
   font-weight: 500;
 }
+
+/* Only the run pages opt into framed selectors. */
+.framed {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 10px;
+  container-type: inline-size;
+}
+
+.framed .item {
+  grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 46px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--hairline);
+}
+
+.framed .item:not(.itemInactive) {
+  border-color: var(--hairline-strong);
+}
+
+.framed .item:not(.itemInactive):not(:hover):not(:active) {
+  background: var(--panel);
+}
+
+.framed .item:is(:hover, :focus-visible) {
+  border-color: var(--accent);
+}
+
+.framed .value {
+  display: contents;
+}
+
+.framed .primary {
+  max-width: 100%;
+  font-size: var(--text-sm);
+}
+
+.framed .value > svg {
+  grid-column: -2;
+  grid-row: 1;
+}
+
+@container (max-width: 840px) {
+  /* Keep the four existing-glossary inputs readable in a narrow pane. */
+  .framed:has(> :nth-child(4)) .item:nth-child(n + 3) {
+    grid-row: 2;
+  }
+
+  .framed .item:not(:only-child) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding-inline: 8px;
+    column-gap: 5px;
+  }
+
+  .framed .item:not(:only-child) .secondary {
+    grid-column: 1 / 3;
+    grid-row: 2;
+  }
+}

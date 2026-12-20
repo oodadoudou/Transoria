@@ -140,8 +140,8 @@ export function ReviewInputs({ label, presetItem }: { label: string; presetItem:
   ];
 
   return (
-    <Panel aria-label={label}>
-      <RunConfigBar items={items} />
+    <Panel label={label} aria-label={label}>
+      <RunConfigBar framed items={items} />
       {scanError ? <div className={styles.inputError}>{scanError}</div> : null}
       {picker === "xlsx" ? (
         <QuickSwitchModal

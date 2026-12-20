@@ -217,19 +217,21 @@ export function RunPage() {
       {source === "existing" ? (
         <ReviewInputs label={run.activeConfig} presetItem={presetItem} />
       ) : (
-        <Panel aria-label={run.activeConfig}>
-          <RunConfigBar items={[presetItem]} />
-          <CheckboxRow
-            label={run.autoReview}
-            checked={reviewEnabled}
-            disabled={!glossarySettings.draft}
-            onChange={(checked) => {
-              glossarySettings.update("review_after_extraction", checked);
-              void glossarySettings
-                .saveNow()
-                .then(() => useWorkflowPresetsStore.getState().refresh("glossary"));
-            }}
-          />
+        <Panel label={run.activeConfig} aria-label={run.activeConfig}>
+          <div className={styles.extractionConfig}>
+            <RunConfigBar framed items={[presetItem]} />
+            <CheckboxRow
+              label={run.autoReview}
+              checked={reviewEnabled}
+              disabled={!glossarySettings.draft}
+              onChange={(checked) => {
+                glossarySettings.update("review_after_extraction", checked);
+                void glossarySettings
+                  .saveNow()
+                  .then(() => useWorkflowPresetsStore.getState().refresh("glossary"));
+              }}
+            />
+          </div>
         </Panel>
       )}
 

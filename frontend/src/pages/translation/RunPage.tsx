@@ -375,11 +375,7 @@ export function RunPage() {
   const showNextStep = !nextStepDismissed && nextStepKind !== null;
   return (
     <>
-      <Panel
-        title={run.title}
-        subtitle={run.sub}
-        titleExtra={activeTaskId ? <TaskId label={run.taskId} value={activeTaskId} /> : undefined}
-      />
+      <Panel title={run.title} subtitle={run.sub} />
 
       <RunErrorBanner kind="translation" />
 
@@ -394,8 +390,9 @@ export function RunPage() {
         />
       ) : null}
 
-      <Panel aria-label={run.activeConfig}>
+      <Panel label={run.activeConfig} aria-label={run.activeConfig}>
         <RunConfigBar
+          framed
           items={[
             {
               id: "preset",
@@ -490,7 +487,11 @@ export function RunPage() {
         />
       ) : null}
 
-      <Panel aria-label={run.progress}>
+      <Panel
+        aria-label={run.progress}
+        label={showProgressEmpty ? undefined : run.progress}
+        labelExtra={activeTaskId ? <TaskId label={run.taskId} value={activeTaskId} /> : undefined}
+      >
         {showProgressEmpty ? (
           showNextStep ? null : (
           <GuidedEmptyState
