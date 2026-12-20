@@ -1,4 +1,5 @@
 .progressCard {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: auto 1fr;
   align-items: center;
@@ -16,6 +17,20 @@
   margin-bottom: 4px;
   color: var(--muted);
   font-size: var(--text-sm);
+}
+
+@container (max-width: 720px) {
+  .statGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
+
+.extractionConfig {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
 }
 
 .stat b {

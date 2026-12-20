@@ -13,11 +13,12 @@ export interface RunConfigBarItem {
 
 interface RunConfigBarProps {
   items: RunConfigBarItem[];
+  framed?: boolean;
 }
 
-export function RunConfigBar({ items }: RunConfigBarProps) {
+export function RunConfigBar({ items, framed = false }: RunConfigBarProps) {
   return (
-    <div className={styles.bar}>
+    <div className={framed ? styles.framed : styles.bar}>
       {items.map((item) => (
         <button
           key={item.id}

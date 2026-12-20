@@ -5,8 +5,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-top: auto;
-  padding-top: 12px;
+  padding-block: 0 12px;
   background: var(--canvas);
 }
 
@@ -16,10 +15,15 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-soft);
 }
 
 .primaryActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
