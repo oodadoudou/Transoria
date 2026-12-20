@@ -79,6 +79,7 @@ class ReviewBatchOutcome:
 
     actions: Mapping[str, dict] = field(default_factory=dict)
     notes: tuple[tuple[str, ...], ...] = ()
+    narration: tuple[tuple[str, ...], ...] = ()
 
     @property
     def format_gaps(self) -> tuple[str, ...]:
@@ -453,6 +454,7 @@ async def review_positions(
     edit_reply = _unwrap_review_reply(response.content) if strict_reply else response.content
     cast: list[tuple[str, ...]] = []
     notes = []
+    narration = []
     actions = {}
     traces = {}
     views = set()
@@ -460,20 +462,25 @@ async def review_positions(
                    for item, pos in zip(items, positions)} if adaptive else {}
     supplied_ids = reviewed.union(row.segment_id for row in context)
     local_only = set()
-    if strict_reply and (collect_cast and '"cast"' in edit_reply or adaptive and '"memory"' in edit_reply):
+    metadata = (['"cast"'] if collect_cast else []) + (['"memory"', '"narration"'] if adaptive else [])
+    if strict_reply and any(tag in edit_reply for tag in metadata):
         # Metadata alone cannot satisfy the review contract. Keep mixed/malformed edit records for validation.
         findings = []
         for line in edit_reply.splitlines():
             try:
-                record = json.loads(line) if '"cast"' in line or '"memory"' in line else None
+                record = json.loads(line) if any(tag in line for tag in metadata) else None
             except ValueError:
                 record = None
-            if adaptive and isinstance(record, dict) and set(record) == {"memory"}:
-                fields = record["memory"]
-                if (isinstance(fields, list) and len(fields) == 4 and all(isinstance(v, str) and v.strip() for v in fields)
-                        and (source := by_id.get(fields[0])) and not source.candidates
-                        and fields[1] in fields[3] and fields[3] in source.src and max(map(len, fields)) <= 200):
-                    notes.append(tuple(fields))
+            if adaptive and isinstance(record, dict) and set(record) in ({"memory"}, {"narration"}):
+                fields = next(iter(record.values()))
+                if (isinstance(fields, list) and len(fields) == 4
+                        and all(isinstance(v, str) and v.strip() and len(v) <= 200 for v in fields)
+                        and (source := by_id.get(fields[0])) and not source.candidates):
+                    if "narration" in record:
+                        if fields[1] in ("book", "chapter") and fields[3] in source.dst:
+                            narration.append(tuple(fields))
+                    elif fields[1] in fields[3] and fields[3] in source.src:
+                        notes.append(tuple(fields))
                 continue
             if not collect_cast or not isinstance(record, dict) or set(record) not in ({"cast"}, {"cast", "scope"}):
                 findings.append(line)
@@ -639,11 +646,17 @@ async def review_positions(
                 record = _parse_json_line(line) if item.candidates or not proposal.quotes or adaptive else None
                 if adaptive and isinstance(record, Mapping) and not item.candidates:
                     view = record.get("view")
-                    if (isinstance(view, list) and len(view) == 2 and all(isinstance(v, str) and v.strip() for v in view)
-                            and view[0] in supplied_ids
-                            and any(row.segment_id == view[0] and (view[1] in row.src or view[1] in row.dst)
-                                    for row in local_views[item.segment_id])):
-                        views.add((item.segment_id, proposal.dst))
+                    if (isinstance(view, list) and len(view) in (2, 3)
+                            and all(isinstance(v, str) and v.strip() for v in view) and view[0] in supplied_ids):
+                        witness, quote = view[:2]
+                        mode = view[2] if len(view) == 3 else "narration"
+                        if mode in ("dialogue", "thought") and witness == item.segment_id:
+                            if quote in item.src or quote in item.dst:
+                                views.add((item.segment_id, proposal.dst))
+                        elif mode == "narration" and witness != item.segment_id and any(
+                            row.segment_id == witness and quote in row.dst for row in local_views[item.segment_id]
+                        ):
+                            views.add((item.segment_id, proposal.dst))
                     if record.get("trace") == []:
                         local_only.add((item.segment_id, proposal.dst))
                     traces[(item.segment_id, proposal.dst)] = review_actions.trace(
@@ -759,10 +772,11 @@ async def review_positions(
         )
         if isinstance(outcome, ReviewSuggestion):
             sid = item.segment_id
-            if (adaptive and not can_widen and probes and probes.get(sid, {}).get("view_check")
-                    and person_shift(item.dst, proposal.dst) and (sid, proposal.dst) not in views):
+            if (adaptive and not can_widen and not ref_id and person_shift(item.dst, proposal.dst)
+                    and (sid, proposal.dst) not in views
+                    and any(row.segment_id != sid and row.segment_id not in hidden for row in local_views[sid])):
                 actions[sid] = {"action": "defer", "question": "此处应切换到第一人称吗？",
-                                "reason": "复核仍缺少支持切换叙事人称的本段或邻段引文。",
+                                "reason": "复核仍缺少对应话语或同一视角的邻段旁白依据。",
                                 "term": "", "evidence": item.dst}
                 continue
             suggestions.append(replace(outcome, reference_id=ref_id, local_only=(item.segment_id, outcome.suggested_dst) in local_only,
@@ -835,6 +849,7 @@ async def review_positions(
         more_context=pending, context_names=names if pending else {},
         actions={sid: action for sid, action in actions.items() if sid not in gaps},
         notes=tuple(row for row in notes if row[0] not in gaps and row[0] not in widen),
+        narration=tuple(row for row in narration if row[0] not in gaps and row[0] not in pending and not select),
         unresolved=tuple(sorted(gaps)),
         cast=tuple(row for row in cast if row[0] not in gaps),
         suggestions=tuple(suggestions),

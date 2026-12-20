@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from transoria.llm.client import ChatRequest
-from transoria.workflows.assistant.inquiry import EXTRACT_PROMPT, PLAN_PROMPT, digest, excerpt
+from transoria.workflows.assistant.inquiry import CLARIFY_PROMPT, EXTRACT_PROMPT, PLAN_PROMPT, digest, excerpt
 from transoria.bridge.call_lock import released
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers._utils import expect_string
@@ -1062,7 +1062,7 @@ def build_assistant_handlers(
         async def consult(payload: dict, on_usage, request: str) -> str:
             started = time.monotonic()
             extracting = payload.get("phase") == "extract"
-            prompt = EXTRACT_PROMPT if extracting else PLAN_PROMPT
+            prompt = {"extract": EXTRACT_PROMPT, "clarify": CLARIFY_PROMPT}.get(payload.get("phase"), PLAN_PROMPT)
             evidence = ([c["id"] for c in payload["cases"]] if extracting else
                         list(dict.fromkeys(row[0] for case in payload["cases"]
                                            for examples in case["examples"].values() for row in examples)))
@@ -1100,6 +1100,20 @@ def build_assistant_handlers(
             with session.lock:
                 # Replacing the book or its pairing removes this mark, and with it the claim to the result.
                 source["cast_surveyed"] = "running"
+            survey_scope = note_scope(book)
+
+            def observe(row, fact: str, quote: str) -> None:
+                with session.lock:
+                    if (session.source(book).get("cast_surveyed") != "running" or session.stop.is_set()
+                            or survey_scope != note_scope(book) or workspace.get(row.segment_id) != row):
+                        return
+                    prior = current_notes(book, survey_scope, ())
+                    if any(n.get("narration") == "book" for n in prior):
+                        return
+                    prior.append(frame_note(row, "book", fact, quote, survey_scope))
+                    session.review_notes[book] = prior
+                store.persist(session)
+
             baseline = cast[book]
             emit(session, "doing", {"what": "cast", "book": book})
 
@@ -1136,7 +1150,7 @@ def build_assistant_handlers(
             try:
                 with SessionLog(session, "review", request, stage="cast").scope():
                     await survey_cast(client, model, rows, counted, concurrency=effective_concurrency_limit(model),
-                                      stopped=session.stop.is_set, on_progress=publish_progress)
+                                      stopped=session.stop.is_set, on_progress=publish_progress, on_narration=observe)
             except BaseException as exc:
                 finished("failed", code=getattr(exc, "code", "") or type(exc).__name__)
                 with session.lock:
@@ -1186,7 +1200,13 @@ def build_assistant_handlers(
         def current_notes(book: str, scope: str, hidden) -> list[dict]:
             return [n for n in session.review_notes.get(book, ()) if n.get("scope") == scope
                     and n["id"] not in hidden and (row := workspace.get(n["id"])) and row.book == book
-                    and paired(row) and n["quote"] in row.src and digest([row.src, row.dst]) == n["stamp"]]
+                    and (n["quote"] in row.dst if n.get("narration") else paired(row) and n["quote"] in row.src)
+                    and digest([row.src, row.dst]) == n["stamp"]]
+
+        def frame_note(row, level: str, fact: str, quote: str, scope: str) -> dict:
+            return {"id": row.segment_id, "key": "", "fact": fact, "quote": quote, "scope": scope,
+                    "narration": "book" if level == "book" else f"chapter:{row.chapter}",
+                    "stamp": digest([row.src, row.dst])}
 
         feedback_by_book = {}
 
@@ -1228,6 +1248,7 @@ def build_assistant_handlers(
                 brief += "\n本书用户确认的核心关系（优先于人物记录）： " + "；".join(info.core_relations)
             collect = not select and "name" in issues and not session.steering
             relevant, facts = [], []
+            frames = {}
             scope = note_scope(first.book)
             identities = list(workspace.review_names(first.book))
             if not bare and not select:
@@ -1254,8 +1275,14 @@ def build_assistant_handlers(
                               "先检查人物、宠物或绰号是否被当作普通词。别名、视角或指代有冲突时取证，不凭共现改写。\n"
                               + "\n".join(f"[{row['evidence_id']}] {line}" for row, line in zip(relevant, record_lines(relevant))))
                 with session.lock:
-                    facts = [[n["id"], n["fact"], n["quote"]] for n in current_notes(first.book, scope, hidden)
-                             if n["key"] in text or any(n["key"] in recorded_names(r) for r in direct)]
+                    observations = current_notes(first.book, scope, hidden)
+                    facts = [[n["id"], n["fact"], n["quote"]] for n in observations if not n.get("narration")
+                             and (n["key"] in text or any(n["key"] in recorded_names(r) for r in direct))]
+                    chapters = {f"chapter:{workspace.segments[pos].chapter}" for pos in positions}
+                    frames = {n["narration"]: n for n in observations if n.get("narration") in chapters | {"book"}}
+                if frames:
+                    brief += "\n叙事观察（未确认，可修正；用户要求和当前场景证据优先，勿套用于对白或其他视角）：" + json.dumps(
+                        [[key, n["id"], n["fact"], n["quote"]] for key, n in frames.items()], ensure_ascii=False)
                 if facts:
                     brief += "\n同书取证笔记（未确认，逐条比对原文，用户要求优先）：" + json.dumps(
                         facts, ensure_ascii=False)
@@ -1292,6 +1319,7 @@ def build_assistant_handlers(
                     "context": list(context_ids), "issues": list(issues), "prompt": digest,
                     "cast_evidence": list(dict.fromkeys(r["evidence_id"] for r in relevant)),
                     "note_evidence": list(dict.fromkeys(r[0] for r in facts)),
+                    **({"narration_evidence": [n["id"] for n in frames.values()]} if frames else {}),
                     **({"context_radius": context, "name_lookup_ids": list(context_names or {})} if context else {}),
                 })
 
@@ -1347,7 +1375,8 @@ def build_assistant_handlers(
                             and origin.segment_id not in hidden and paired(origin) and word and word in origin.src):
                         notes.append((origin.segment_id, word, "其他场景的原文用例，需核对是否同一所指",
                                       excerpt(origin.src, [word])))
-            if notes or outcome.actions:
+            narration = () if bare else outcome.narration
+            if notes or narration or outcome.actions:
                 refresh(session, workspace)
                 # A changed premise invalidates unconfirmed observations, not paid receipts.
                 live = {r.segment_id: r for r in passages if workspace.get(r.segment_id) == r}
@@ -1355,9 +1384,22 @@ def build_assistant_handlers(
                     live.clear()
                 outcome = replace(outcome, actions={sid: item for sid, item in outcome.actions.items()
                                                     if sid in live or sid in outcome.more_context})
-                if live and notes:
+                if live and (notes or narration):
                     with session.lock:
                         prior = current_notes(first.book, scope, ())
+                        for sid, level, fact, quote in narration:
+                            if sid not in live or sid not in outcome.reviewed or quote not in live[sid].dst:
+                                continue
+                            note = frame_note(live[sid], level, fact, quote, scope)
+                            key = note["narration"]
+                            previous = next((n for n in prior if n.get("narration") == key), None)
+                            # Only revise the observation this batch actually saw. A late
+                            # parallel response cannot overwrite a more recent correction.
+                            if previous != frames.get(key):
+                                continue
+                            if previous:
+                                prior.remove(previous)
+                            prior.append(note)
                         for sid, key, fact, quote in notes:
                             witness = workspace.get(sid)
                             if (witness and witness.book == first.book and paired(witness)

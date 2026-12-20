@@ -416,3 +416,80 @@ def test_parallel_planner_stops_dispatch_while_waiting_for_a_term(tmp_path, monk
     state = json.loads(next(tmp_path.rglob("job.json")).read_text())
     assert {x["action"] for x in state["investigation_log"].values()} == {"ask_user", "resolve"}
     assert not any(row["targets"] for row in _requests(tmp_path))
+
+
+@pytest.mark.parametrize("pause", [False, True])
+def test_clarify_only_ambiguous_evidence_once_and_keep_the_actual_outlier(tmp_path, monkeypatch, pause):
+    fixed(monkeypatch)
+    rows = [(f"0:{i}", f"Rin's coat {i}", f"林安的外套{i}") for i in range(30)]
+    rows[0] = ("0:0", "Rin's memory", "林安的思绪")
+    rows[12] = ("0:12", "Rin's arm", "林安那只眼睛")
+    edit = {"id": "1/0:0", "old": "林安的", "new": "关于林安的", "issue": "mistranslation",
+            "trace": ["Rin's", "林安的", "关于林安的", "属格指向"], "reason": "对象"}
+    fix = {"id": "1/0:12", "old": "眼睛", "new": "手臂", "issue": "mistranslation", "reason": "arm"}
+    phases = []
+
+    class Planner(QueuedTransport):
+        async def execute(self, url, headers, payload, timeout):
+            text = payload["messages"][-1]["content"]
+            if text.startswith('{"instructions":'):
+                plan = json.loads(text)
+                case, = plan["cases"]
+                phases.append(plan["phase"])
+                group, = case["paired"]
+                if plan["phase"] == "plan":
+                    decision = {"action": "investigate", "reason": "所属关系正常，12可能译错部位，需回看",
+                                "groups": [group], "contains": "思绪", "evidence_ids": ["1/0:12", "1/0:2"]}
+                else:
+                    assert case["mentioned"] == ["1/0:12"]
+                    decision = {"reason": "只需核实身体部位",
+                                "exclusions": [{"group": group, "id": "1/0:2", "reason": "物主关系"}],
+                                "findings": [{"id": "1/0:12", "old": "眼睛", "question": "核实身体部位"}]}
+                self.responses.insert(0, _text_reply(json.dumps({"key": case["key"], **decision})))
+            return await super().execute(url, headers, payload, timeout)
+
+    transport = Planner([_reply(edit), _reply(fix)])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=100 if pause else 0)
+    if pause:
+        assert env.wait(sid)["job"]["pause_reason"] == "budget_exceeded"
+        assert phases == ["plan"]
+        records = env.call("request_log", {"session_id": sid, "filter": "all"})["rows"]
+        assert not any(row.get("investigations") for row in records)
+        env.reopen()
+        env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
+    job = env.wait(sid)["job"]
+    assert phases == ["plan", "clarify"]
+    assert job["status"] == "completed" and job["sampling"]["checked"] == 1
+    assert {p["suggested_dst"] for p in env.proposals(sid)} == {"关于林安的思绪", "林安那只手臂"}
+    assert [r["targets"] for r in _requests(tmp_path) if r["reason"] == "sample_check"] == [["1/0:12"]]
+    state = json.loads(next(tmp_path.rglob("job.json")).read_text())
+    audit, = state["investigation_log"].values()
+    assert audit["recovered"] == 0 and audit["plan_request"] != audit["request"]
+    records = env.call("request_log", {"session_id": sid, "filter": "all"})["rows"]
+    decision, = [item for row in records for item in row.get("investigations", [])]
+    assert decision["selected_ids"] == ["1/0:12"] and "pending_plan" not in decision
+
+
+def test_clarification_cannot_override_selections_or_introduce_unseen_ids():
+    from transoria.workflows.assistant.inquiry import probe
+    from transoria.workflows.assistant.workspace import Segment
+
+    rows = [Segment(f"1/0:{i}", f"Ren's parcel {i}", f"任的包裹{i}") for i in range(100)]
+    rows.append(Segment("1/1:100", "Ren's coat", "外套"))
+    case = probe(rows, "Ren's", "任的", ["属于任的"], set())
+    group, = case.payload["paired"]
+    plan = {"action": "investigate", "reason": "核实100的归属", "ids": ["1/1:100", "fake"],
+            "contains": "走廊", "groups": [group]}
+    query = case.clarification(plan)
+    assert query["paired"] == [group]
+    invalid = {"exclusions": [{"group": group, "id": "1/0:2", "reason": "未提供的段落"}]}
+    assert len(case.settle(case.reconcile(plan, query, invalid))[0]) == 101
+    reply = {"exclusions": [{"group": group, "id": "1/0:0", "reason": "普通所属"}],
+             "findings": [{"id": "1/0:2", "old": "包裹", "question": "未提供的段落"}]}
+    assert case.settle(case.reconcile(plan, query, reply))[0] == {"1/1:100"}
+    assert case.clarification({**plan, "exclusions": reply["exclusions"]}) is None
+
+    reference = {"action": "investigate", "reason": "参照1/1:100", "reference_ids": ["1/1:100"],
+                 "exclusions": reply["exclusions"]}
+    assert not case.settle(reference)[0] and case.clarification(reference) is None

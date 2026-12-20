@@ -607,3 +607,38 @@ def test_person_switch_checks_the_narrative_frame_without_forcing_an_original(so
     assert second.actions["1/0:0"]["action"] == "defer"
     assert assess(view=["1/0:1", "我抬起头"]).suggestions
     assert assess(new="她").suggestions
+
+
+@pytest.mark.parametrize("source", ["민준은 제게 한 말을 떠올렸다.", ""])
+def test_narration_requires_distinct_evidence_but_direct_speech_can_cite_itself(source):
+    items = [ReviewItem("1/0:0", source, "敏俊想起了母亲对敏俊说的话。"), ReviewItem("1/0:1", "", "敏俊低下了头。")]
+
+    def assess(quote, mode):
+        edit = {"id": "1/0:0", "old": "对敏俊", "new": "对我", "issue": "mistranslation", "reason": "人称",
+                "view": ["1/0:0", quote, mode]}
+        return _raw_reply(items, json.dumps(edit) + "\n" + _CLOSED, adaptive=True, defer_widen=True)
+
+    result = assess("제게" if source else "对敏俊", "narration")
+    assert result.actions["1/0:0"]["view_check"] and not result.suggestions
+    items[0] = ReviewItem("1/0:0", "“내게 한 말이야.”" if source else "", "“这是对敏俊说的话。”")
+    assert assess("내게" if source else "这是对敏俊说的话", "dialogue").suggestions
+
+
+def test_narration_in_translation_only_batches_is_not_a_receipt():
+    from transoria.llm.client import LlmRequestError
+
+    items = [ReviewItem("1/0:0", "", "我走出房间。")]
+    fields = ["1/0:0", "book", "自述", "我走出房间"]
+    note = json.dumps({"narration": fields})
+    with pytest.raises(LlmRequestError, match="Invalid review reply"):
+        _raw_reply(items, note, adaptive=True)
+    outcome = _raw_reply(items, note + "\n" + _CLOSED, adaptive=True)
+    assert outcome.narration == (tuple(fields),) and outcome.reviewed == ("1/0:0",)
+
+
+def test_narration_check_also_applies_after_a_plain_context_or_format_retry():
+    items = [ReviewItem("1/0:0", "", "她想起了自己。"), ReviewItem("1/0:1", "", "她叹了口气。")]
+    edit = {"id": "1/0:0", "old": "自己", "new": "我", "issue": "mistranslation", "reason": "视角"}
+    outcome = _raw_reply(items, json.dumps(edit) + "\n" + _CLOSED, adaptive=True, defer_widen=True, can_widen=False)
+    assert not outcome.suggestions and not outcome.more_context
+    assert outcome.actions["1/0:0"]["action"] == "defer"

@@ -12,6 +12,7 @@ CAST_GUIDANCE = (
     "记录前判断：离开当前场景，这条事实还能帮助后文辨别身份、称谓、指代或人物关系吗？"
     "只记录有直接证据且值得跨场景复用的新事实，标注 scope=book。一次明确揭示也可成立。"
     "动作、请求和当下感受只用于本次判断；若揭示了稳定关系，提炼关系本身，注明必要的时间范围。"
+    "判断称呼是否随说话人、场景而变；可指不同对象时不录为别名或独立人物。长期的称呼习惯可在有双方姓名和原句时记为谁称谁什么，不能据此推断血缘。"
     "核对谁称呼谁、关系方向及原句依据，不能只凭同段出现。已有关系换说法或换语言不重复记，保留独立关系和真实矛盾。"
 )
 
@@ -32,9 +33,8 @@ _PERSON = re.compile("自己|[我你您他她它祂咱]们?")
 
 def person_shift(before: str, after: str) -> bool:
     """Signals for an evidence check, never a decision about who narrates."""
-    return after.count("我") > before.count("我") and any(
-        before.count(word) > after.count(word) for word in set(_PERSON.findall(before))
-    )
+    # A name or an implicit subject can change to first person too.
+    return after.count("我") > before.count("我")
 
 
 def added_beside_pronoun(before: str, after: str, name: str) -> bool:

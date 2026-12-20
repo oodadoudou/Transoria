@@ -565,3 +565,23 @@ def test_survey_respects_model_scope_and_requires_evidence_for_both_people(tmp_p
     assert (record["name"], record["related"], record["relation"]) == ("민지", "윤하", "妹妹")
     assert "跨场景" in _messages(transport.captured[1])
     assert "跨场景" in _messages(transport.captured[2])
+
+
+def test_survey_separates_contextual_addresses_and_seeds_narration(tmp_path):
+    people = {"people": [{"names": ["강윤하", "윤하", "여동생"], "translations": ["姜允河", "允河", "姐姐"],
+                          "addresses": ["여동생", "姐姐"]}],
+              "narration": ["从旁观察主角", "姜允河来了，她笑了。"]}
+    fact = {**MALE, "scope": "book", "aliases": ["윤하", "允河", "여동생", "姐姐"]}
+    _, _, transport, state = _review(tmp_path, [fact], people=people)
+    [record] = state["sources"][0]["relation_drafts"]
+    assert record["aliases"] == ["윤하", "允河"]
+    assert "从旁观察主角" in _messages(transport.captured[2])
+    assert "从旁观察主角" in _messages(transport.captured[-1])
+
+
+def test_survey_verifies_secondary_spellings_and_frame_independently(tmp_path):
+    people = {**PEOPLE, "narration": ["不应被采用", "虚构的引文"]}
+    _, _, transport, state = _review(tmp_path, [{**MALE, "scope": "book", "aliases": ["윤하"]}], people=people)
+    [record] = state["sources"][0]["relation_drafts"]
+    assert record["aliases"] == ["윤하"]
+    assert "不应被采用" not in _messages(transport.captured[2])

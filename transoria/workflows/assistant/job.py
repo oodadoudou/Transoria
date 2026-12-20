@@ -1756,6 +1756,7 @@ async def run_job(
             else:
                 cases = [case for term, old, forms in clues
                          if (case := inquiry.probe(rows, term, old, forms, scheduled))]
+            plans, clarifications = [], []
             for case in cases:
                 stamp = inquiry.digest([book, info.content_hash, info.pair_with, base, case.fingerprint])
                 if stamp in job.investigations:
@@ -1763,12 +1764,29 @@ async def run_job(
                     select(case, eligible.intersection(job.investigations[stamp]), job.investigation_log.get(stamp, {}))
                 else:
                     pending[case.key] = case, stamp
+                    saved = job.investigation_log.get(stamp, {}).get("pending_plan")
+                    if saved and (query := case.clarification(saved)):
+                        clarifications.append(query)
+                    else:
+                        plans.append(case.payload)
 
             def plan(chunk, answers, request_id):
                 for item in chunk:
                     case, stamp = pending[item["key"]]
                     answer = answers.get(case.key, {})
+                    previous = job.investigation_log.get(stamp, {})
+                    if "pending_plan" in previous:
+                        answer = case.reconcile(previous["pending_plan"], item, answer)
+                    elif sample and (query := case.clarification(answer)):
+                        # Preserve the paid plan across pauses. No coverage or
+                        # selected targets are granted until it has settled.
+                        # Only settled decisions carry "request" for the history inspector.
+                        job.investigation_log[stamp] = {"plan_request": request_id, "pending_plan": answer}
+                        clarifications.append(query)
+                        continue
                     ids, audit = case.settle(answer)
+                    if "pending_plan" in previous:
+                        audit["plan_request"] = previous["plan_request"]
                     if audit["action"] == "defer":
                         question = case.question(answer, index, confirmed=workspace.confirmed_name(book, case.term))
                         context.save_uncertainties([question])
@@ -1778,7 +1796,9 @@ async def run_job(
                     job.investigations[stamp] = sorted(ids)
                     select(case, ids, audit)
 
-            if not await dispatch([case.payload for case, _ in pending.values()], "plan", plan):
+            if not await dispatch(plans, "plan", plan):
+                return False
+            if clarifications and not await dispatch(clarifications, "clarify", plan):
                 return False
             if sample:
                 sample.leads.update({sid: sorted(questions) for sid, questions in leads.items()})

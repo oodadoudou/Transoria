@@ -1,5 +1,7 @@
 """Exercise the actual review, checkpoint, and model boundary with synthetic, deterministic replies."""
 
+import json
+
 import pytest
 
 from tests.helpers.transport import QueuedTransport
@@ -215,3 +217,44 @@ def test_filtered_investigation_only_admits_matching_unseen_targets():
     assert case.choose({"groups": ["invented"]}) is None
     assert case.fingerprint != probe(rows, "하나", "一个", ["哈娜"], {"c"}).fingerprint
     assert case.fingerprint != probe(rows, "하나", "一个", ["哈娜"], {"a"}, confirmed="哈娜").fingerprint
+
+
+def test_narration_can_be_revised_after_restart_without_crossing_chapters(tmp_path):
+    initial = {"narration": ["1/0:0", "book", "早期观察", "哈娜第0次来了"]}
+    forged = {"narration": ["1/0:1", "chapter", "虚假视角", "虚构"]}
+    local = {"narration": ["1/0:20", "chapter", "本章例外", "哈娜第20次来了"]}
+    revised = {"narration": ["1/0:21", "book", "修正观察", "哈娜第21次来了"]}
+    rows = book() + [(f"1:{i}", "하나가 왔다.", f"哈娜又来了{i}。") for i in range(10)]
+    transport = QueuedTransport([_reply(initial, forged), _reply(local, revised), _text_reply("OK")])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE], budget_tokens=1)
+    assert env.wait(sid)["job"]["pause_reason"] == "budget_exceeded"
+    env.reopen()
+    env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
+    assert env.wait(sid)["job"]["status"] == "completed"
+    _, second, third = [str(c["payload"]) for c in transport.captured]
+    assert "早期观察" in second and "虚假视角" not in second
+    assert "修正观察" in third and "早期观察" not in third and "本章例外" not in third
+
+
+def test_narration_parallel_observation_cannot_replace_unseen_correction(tmp_path, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 2)
+
+    class Concurrent(QueuedTransport):
+        async def execute(self, *args, **kwargs):
+            result = await super().execute(*args, **kwargs)
+            if len(self.captured) == 1:
+                await asyncio.sleep(0.08)
+            return result
+
+    rows = book() + [(f"0:{i}", "하나가 왔다.", f"哈娜第{i}次来了。") for i in range(40, 60)]
+    late = {"narration": ["1/0:0", "book", "迟到的推断", "哈娜第0次来了"]}
+    first = {"narration": ["1/0:20", "book", "先到的观察", "哈娜第20次来了"]}
+    transport = Concurrent([_reply(late), _reply(first), _text_reply("OK")])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    assert env.wait(sid)["job"]["status"] == "completed"
+    state = json.loads(next(tmp_path.rglob("session.json")).read_text())
+    assert [n["fact"] for n in state["review_notes"]["1"]] == ["先到的观察"]
