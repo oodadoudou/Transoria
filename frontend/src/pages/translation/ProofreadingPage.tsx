@@ -104,6 +104,7 @@ interface ProofreadingItemMeta {
   fileIndex: number;
   segmentIndex: number;
   sourceResidue: boolean;
+  foreignWords: boolean;
   glossaryNotApplied: boolean;
   termInconsistency: boolean;
   possibleDuplicate: boolean;
@@ -116,6 +117,7 @@ interface ProofreadingItemMeta {
 interface RiskCounts {
   lowConf: number;
   residue: number;
+  foreignWords: number;
   glossaryNotApplied: number;
   termInconsistency: number;
   possibleDuplicate: number;
@@ -129,6 +131,7 @@ interface RiskCounts {
 const EMPTY_RISK_COUNTS: RiskCounts = {
   lowConf: 0,
   residue: 0,
+  foreignWords: 0,
   glossaryNotApplied: 0,
   termInconsistency: 0,
   possibleDuplicate: 0,
@@ -832,6 +835,7 @@ export function ProofreadingPage() {
       itemsBySegmentId.set(item.segment_id, item);
       const [fileIndex, segmentIndex] = segmentSortKey(item.segment_id);
       const sourceResidue = item.tags?.includes("source_residue") ?? false;
+      const foreignWords = Boolean(item.foreign_words?.length);
       const glossaryNotApplied =
         item.tags?.includes("glossary_not_applied") ?? false;
       const termInconsistency =
@@ -851,7 +855,7 @@ export function ProofreadingPage() {
       else if (glossaryNotApplied) rank = 1;
       else if (termInconsistency) rank = 2;
       else if (possibleDuplicate) rank = 3;
-      else if (modelAnomaly) rank = 4;
+      else if (modelAnomaly || foreignWords) rank = 4;
       else if (untranslated) rank = 5;
       else if (item.low_confidence) rank = 6;
       metaBySegmentId.set(item.segment_id, {
@@ -859,6 +863,7 @@ export function ProofreadingPage() {
         fileIndex,
         segmentIndex,
         sourceResidue,
+        foreignWords,
         glossaryNotApplied,
         termInconsistency,
         possibleDuplicate,
@@ -869,6 +874,7 @@ export function ProofreadingPage() {
       });
       if (item.low_confidence) riskCounts.lowConf += 1;
       if (sourceResidue) riskCounts.residue += 1;
+      if (foreignWords) riskCounts.foreignWords += 1;
       if (glossaryNotApplied) riskCounts.glossaryNotApplied += 1;
       if (termInconsistency) riskCounts.termInconsistency += 1;
       if (possibleDuplicate) riskCounts.possibleDuplicate += 1;
@@ -980,6 +986,7 @@ export function ProofreadingPage() {
         !(
           (filters.has("low_conf") && item.low_confidence) ||
           (filters.has("source_residue") && meta?.sourceResidue) ||
+          (filters.has("foreign_words") && meta?.foreignWords) ||
           (filters.has("glossary_not_applied") && meta?.glossaryNotApplied) ||
           (filters.has("term_inconsistency") && meta?.termInconsistency) ||
           (filters.has("possible_duplicate") && meta?.possibleDuplicate) ||
@@ -1073,6 +1080,7 @@ export function ProofreadingPage() {
                   dst: updated.dst,
                   inline_candidate: undefined,
                   low_confidence: updated.low_confidence,
+                  foreign_words: updated.foreign_words,
                   tags: updated.tags,
                   reasons: updated.reasons,
                 }
@@ -1158,6 +1166,7 @@ export function ProofreadingPage() {
                 dst: updated.dst,
                 inline_candidate: undefined,
                 low_confidence: updated.low_confidence,
+                foreign_words: updated.foreign_words,
                 tags: updated.tags,
                 reasons: updated.reasons,
               }
@@ -1403,7 +1412,7 @@ export function ProofreadingPage() {
         ? {
             ...prev,
             items: prev.items.map((it) =>
-              it.segment_id === segmentId ? { ...it, dst: resultDst, inline_candidate: undefined } : it,
+              it.segment_id === segmentId ? { ...it, dst: resultDst, inline_candidate: undefined, foreign_words: undefined } : it,
             ),
           }
         : prev,
@@ -2236,7 +2245,7 @@ export function ProofreadingPage() {
   }> = [
     {
       label: m.filterPresetDefault,
-      keys: ["low_conf", "source_residue", "possible_duplicate"],
+      keys: DEFAULT_PROOFREADING_FILTERS,
     },
     {
       label: m.filterPresetHighRisk,
@@ -2258,6 +2267,7 @@ export function ProofreadingPage() {
       keys: [
         "low_conf",
         "source_residue",
+        "foreign_words",
         "glossary_not_applied",
         "term_inconsistency",
         "possible_duplicate",
@@ -2271,6 +2281,7 @@ export function ProofreadingPage() {
   const filterTags: Array<{ key: ProofreadingFilterKey; label: string }> = [
     { key: "low_conf", label: m.filterOnlyLowConfidence },
     { key: "source_residue", label: m.filterOnlySourceResidue },
+    { key: "foreign_words", label: m.foreignWords },
     { key: "glossary_not_applied", label: m.filterOnlyGlossaryNotApplied },
     { key: "term_inconsistency", label: m.filterOnlyTermInconsistency },
     { key: "possible_duplicate", label: m.filterOnlyPossibleDuplicate },
@@ -2312,6 +2323,9 @@ export function ProofreadingPage() {
       : [];
     const tags = Array.isArray(record.tags) ? record.tags.filter(Boolean) : [];
     const parts: string[] = [];
+    if (item.foreign_words?.length) {
+      parts.push(m.foreignWords + " · " + item.foreign_words.join(", "));
+    }
     if (reasons.length > 0) {
       parts.push(`${m.riskReasonPrefix}${reasons.join("；")}`);
     }
@@ -2564,6 +2578,9 @@ export function ProofreadingPage() {
               onClick={() => toggleFilter(key)}
             >
               {label}
+              {key === "foreign_words" && proofreadingIndex.riskCounts.foreignWords > 0
+                ? " " + proofreadingIndex.riskCounts.foreignWords
+                : null}
             </button>
           ))}
         </div>
@@ -2851,21 +2868,26 @@ export function ProofreadingPage() {
                       <span className={`${styles.cell} ${styles.cellSource}`}>{item.src}</span>
                       <span className={styles.cell}>{item.dst || "—"}</span>
                       <span className={styles.statusStack}>
-                        <span
-                          className={`${styles.status} ${
-                            status === "low"
-                              ? styles.statusLow
-                              : status === "empty"
+                        {item.foreign_words?.length ? (
+                          <span className={`${styles.status} ${styles.statusWarn}`}>{m.foreignWords}</span>
+                        ) : null}
+                        {status !== "ok" || !item.foreign_words?.length ? (
+                          <span
+                            className={`${styles.status} ${
+                              status === "low"
                                 ? styles.statusLow
-                                : styles.statusOk
-                          }`}
-                        >
-                          {status === "low"
-                            ? m.statusLowConfidence
-                            : status === "empty"
-                              ? m.statusEmpty
-                              : m.statusOk}
-                        </span>
+                                : status === "empty"
+                                  ? styles.statusLow
+                                  : styles.statusOk
+                            }`}
+                          >
+                            {status === "low"
+                              ? m.statusLowConfidence
+                              : status === "empty"
+                                ? m.statusEmpty
+                                : m.statusOk}
+                          </span>
+                        ) : null}
                         {aiPendingIds.has(item.segment_id) ? (
                           <button
                             type="button"
@@ -2959,6 +2981,11 @@ export function ProofreadingPage() {
                   onFocus={(e) => e.currentTarget.select()}
                 />
               </Field>
+              {!dirty && selectedItem.foreign_words?.length ? (
+                <div className={styles.foreignWords}>
+                  {m.foreignWords} · {selectedItem.foreign_words.join(", ")}
+                </div>
+              ) : null}
               <Field label={m.editorDstLabel} className={styles.editorDst}>
                 <textarea
                   ref={dstTextRef}

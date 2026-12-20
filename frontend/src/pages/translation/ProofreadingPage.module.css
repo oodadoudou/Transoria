@@ -384,6 +384,12 @@
   min-height: 100%;
 }
 
+.foreignWords {
+  color: var(--warning);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .editorSrc,
 .editorDst {
   flex: 1 0 96px;

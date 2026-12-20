@@ -36,7 +36,7 @@ from transoria.domain import Language, SubtaskStatus, TaskKind, TaskStatus, tran
 from transoria.runtime.cache import TaskNotFoundError
 from transoria.workflows.assistant.books import backup_copy
 from transoria.workflows.translation import evaluate_segment_confidence
-from transoria.workflows.translation.confidence import ConfidenceVerdict
+from transoria.workflows.translation.confidence import ConfidenceVerdict, proofreading_foreign_words
 from transoria.workflows.translation.glossary_report import target_term_present, term_variant
 from transoria.workflows.translation.rules import Glossary, GlossaryEntry
 from transoria.workflows.translation.segment_state import (
@@ -360,6 +360,13 @@ def _append_unique_values(item: dict[str, object], key: str, values: object) -> 
     for value in values:
         if isinstance(value, str) and value not in target:
             target.append(value)
+
+
+def _task_language(value: object) -> Language | None:
+    try:
+        return Language(str(value))
+    except ValueError:
+        return None
 
 
 def _glossary_from_metadata(value: object) -> Glossary:
@@ -839,14 +846,8 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
 
         metadata = snapshot.record.metadata
         glossary = _glossary_from_metadata(metadata.get("glossary"))
-        try:
-            source_language = Language(str(metadata.get("source_language", "")))
-        except ValueError:
-            source_language = None
-        try:
-            target_language = Language(str(metadata.get("target_language", "")))
-        except ValueError:
-            target_language = None
+        source_language = _task_language(metadata.get("source_language"))
+        target_language = _task_language(metadata.get("target_language"))
 
         # Build (segment_id, src) map. Each segment appears exactly once
         # in the parent subtask's request_payload, but split children
@@ -870,7 +871,7 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
                     owners.append(subtask.id)
                 if seg_id in seen:
                     continue
-                src = str(segment.get("original_text", ""))
+                src = str(segment.get("original_text") or segment.get("prompt_text") or "")
                 dst = translations.get(seg_id)
                 has_cached_translation = dst is not None
                 if dst is None:
@@ -915,6 +916,8 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
                 reasons_for_seg = seg_reasons.get(seg_id)
                 if reasons_for_seg:
                     item["reasons"] = reasons_for_seg
+                if words := proofreading_foreign_words(src, dst, target_language, glossary):
+                    item["foreign_words"] = words
                 seen[seg_id] = item
 
         items = sorted(
@@ -995,6 +998,7 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
         # all of them so the next load_snapshot reads back the new dst
         # regardless of which subtask the union picks first.
         owners = []
+        source_text = ""
         for subtask in snapshot.subtasks:
             req = subtask.request_payload or {}
             segments = req.get("segments", [])
@@ -1005,6 +1009,8 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
                     isinstance(segment, dict)
                     and segment.get("segment_id") == segment_id
                 ):
+                    if not owners:
+                        source_text = str(segment.get("original_text") or segment.get("prompt_text") or "")
                     owners.append(subtask)
                     break
         if not owners:
@@ -1013,6 +1019,11 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
                 details={"task_id": task_id, "segment_id": segment_id},
             )
 
+        metadata = snapshot.record.metadata
+        target_language = _task_language(metadata.get("target_language"))
+        foreign_words = proofreading_foreign_words(
+            source_text, new_dst_raw, target_language, _glossary_from_metadata(metadata.get("glossary"))
+        )
         confidence_entry = _confidence_entry_for_segment(
             snapshot, segment_id, new_dst_raw
         )
@@ -1046,6 +1057,7 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
             "segment_id": segment_id,
             "dst": new_dst_raw,
             "low_confidence": confidence_entry is not None,
+            "foreign_words": foreign_words,
             "tags": tags,
             "reasons": reasons,
         }

@@ -764,6 +764,7 @@ export interface Messages {
       riskReasonPrefix: string;
       riskTagsPrefix: string;
       filterOnlyLowConfidence: string;
+      foreignWords: string;
       filterOnlySourceResidue: string;
       filterOnlyGlossaryNotApplied: string;
       filterOnlyTermInconsistency: string;

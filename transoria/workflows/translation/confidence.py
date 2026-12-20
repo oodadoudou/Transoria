@@ -26,6 +26,7 @@ from typing import Callable
 
 from transoria.domain import LATIN_SOURCE_LANGUAGES, Language
 from transoria.workflows.prefilter import is_decorative_line, is_fixed_identifier_line
+from transoria.workflows.translation.rules import Glossary
 
 
 _PUNCTUATION_CHARS = (
@@ -357,10 +358,11 @@ _LATIN_WORD_PATTERN = re.compile(
     r"[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff]+"
     r"(?:['\u2019-][A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff]+)*"
 )
+_FULLWIDTH_LATIN = re.compile("[Ａ-Ｚａ-ｚ]")
 _PROTECTED_LATIN_LITERAL_PATTERN = re.compile(
-    r"(?:https?|ftp)://[^\s<>()]+|www\.[^\s<>()]+|"
-    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b|"
-    r"\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:/[^\s<>()]*)?",
+    r"(?:https?|ftp)://[^\s<>()，。！？；、]+|www\.[^\s<>()，。！？；、]+|"
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+    r"(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:/[^\s<>()，。！？；、]*)?",
     re.I,
 )
 _CYRILLIC_SCRIPT_PATTERN = re.compile(
@@ -380,7 +382,6 @@ _ARABIC_WORD_PATTERN = re.compile(
     r"\u06e5-\u06e6\u06ee-\u06ef\u06fa-\u06fc\u06ff\u0750-\u077f"
     r"\u0870-\u0887\u08a0-\u08c9\ufb50-\ufdff\ufe70-\ufefc]+"
 )
-_ASCII_WORD_PATTERN = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
 _ENGLISH_FUNCTION_WORDS = frozenset(
     """
     a about after all am an and are as at be been but by can could did do does
@@ -883,6 +884,60 @@ def _allows_mixed_jamo_retention(soft_jamo: list[str]) -> bool:
     )
 
 
+_TITLE_TEXT = re.compile(r"《([A-Za-z][A-Za-z '\u2019-]*)》")
+
+
+def _latin_words(text: str) -> list[str]:
+    # ASCII boundaries also work when a URL or identifier touches CJK text.
+    if "." in text or "://" in text:
+        text = _PROTECTED_LATIN_LITERAL_PATTERN.sub(" ", text)
+    text = unicodedata.normalize("NFKC", text)
+    if "《" in text:
+        text = _TITLE_TEXT.sub(lambda m: " " if m[1][0].isupper() else m[0], text)
+    return [
+        match[0] for match in _LATIN_WORD_PATTERN.finditer(text)
+        if not (match.start() and text[match.start() - 1] in "_0123456789@#")
+        and not (match.end() < len(text) and text[match.end()] in "_0123456789")
+    ]
+
+
+def _introduced_latin_words(source: str, translated: str) -> list[str]:
+    if not (_LATIN_SCRIPT_PATTERN.search(translated) or _FULLWIDTH_LATIN.search(translated)):
+        return []
+    words = _latin_words(translated)
+    if not words:
+        return []
+    available = Counter(word.casefold() for word in _latin_words(source))
+    introduced = []
+    for word in words:
+        key = word.casefold()
+        if available[key]:
+            available[key] -= 1
+        else:
+            introduced.append(word)
+    return introduced
+
+
+def proofreading_foreign_words(
+    source: str, translated: str, target_language: Language | None, glossary: Glossary,
+) -> list[str]:
+    """Advisory only. Never spend a translation retry on a possible name or loanword."""
+    if target_language is None or target_language in LATIN_SOURCE_LANGUAGES:
+        return []
+    words = [
+        word for word in _introduced_latin_words(source, translated)
+        if len(word) > 1 and word.islower()
+    ]
+    if not words:
+        return []
+    # Only a term matched in this source passage can justify its spelling.
+    allowed = {
+        word for entry in glossary.match(source) if entry.dst in translated
+        for word in _latin_words(entry.dst)
+    }
+    return list(dict.fromkeys(word for word in words if word not in allowed))
+
+
 def _english_function_word_leak(
     source_text: str,
     translated_text: str,
@@ -894,31 +949,14 @@ def _english_function_word_leak(
         return None
     if target_language not in _CHINESE_TARGET_LANGUAGES:
         return None
-    words = [
-        match.group(0).casefold()
-        for match in _ASCII_WORD_PATTERN.finditer(translated_text)
-    ]
-    # Translation prompts explicitly preserve Latin names, abbreviations, and
-    # role markers such as A/B/C. Remove only the occurrences already present
-    # in the source before looking for newly introduced English prose.
-    source_counts = Counter(
-        match.group(0).casefold()
-        for match in _ASCII_WORD_PATTERN.finditer(source_text)
-    )
-    introduced_words: list[str] = []
-    for word in words:
-        if source_counts[word] > 0:
-            source_counts[word] -= 1
-        else:
-            introduced_words.append(word)
-    words = introduced_words
+    words = _introduced_latin_words(source_text, translated_text)
     if _CJK_IDEOGRAPH_PATTERN.search(translated_text) and any(
         word in _ENGLISH_SINGLE_LEAK_WORDS for word in words
     ):
         return "English function-word residue remains in Chinese translation"
     if len(words) < _ENGLISH_LEAK_MIN_LATIN_TOKENS:
         return None
-    function_count = sum(1 for word in words if word in _ENGLISH_FUNCTION_WORDS)
+    function_count = sum(1 for word in words if word.casefold() in _ENGLISH_FUNCTION_WORDS and not word.isupper())
     if function_count < _ENGLISH_LEAK_MIN_FUNCTION_WORDS:
         return None
     function_ratio = function_count / len(words)
@@ -998,4 +1036,4 @@ def _same_fixed_identifier(source_text: str, translated_text: str) -> bool:
     return compact_source == compact_translated
 
 
-__all__ = ["ConfidenceVerdict", "adds_line_breaks", "evaluate_segment_confidence"]
+__all__ = ["ConfidenceVerdict", "adds_line_breaks", "evaluate_segment_confidence", "proofreading_foreign_words"]

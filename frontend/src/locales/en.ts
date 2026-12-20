@@ -1207,6 +1207,7 @@ export const en: Messages = {
       riskReasonPrefix: "Reasons: ",
       riskTagsPrefix: "Tags: ",
       filterOnlyLowConfidence: "Low confidence",
+      foreignWords: "Possible foreign text",
       filterOnlySourceResidue: "Source residue",
       filterOnlyGlossaryNotApplied: "Term variant",
       filterOnlyTermInconsistency: "Term inconsistency",

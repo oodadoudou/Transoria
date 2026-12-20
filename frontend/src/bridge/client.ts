@@ -463,6 +463,7 @@ export const translationBridge = {
 
 export interface ProofreadingItem {
   segment_id: string;
+  foreign_words?: string[];
   inline_slot_count?: number;
   inline_candidate?: string;
   src: string;
@@ -1193,6 +1194,7 @@ export const proofreadingBridge = {
     segment_id: string;
     dst: string;
     low_confidence: boolean;
+    foreign_words?: string[];
     tags: string[];
     reasons: string[];
   }> {

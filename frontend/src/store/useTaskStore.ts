@@ -174,6 +174,7 @@ export interface ModuleGlossaryRules {
 export type ProofreadingFilterKey =
   | "low_conf"
   | "source_residue"
+  | "foreign_words"
   | "glossary_not_applied"
   | "term_inconsistency"
   | "possible_duplicate"
@@ -186,6 +187,7 @@ export type ProofreadingFilterKey =
 export const DEFAULT_PROOFREADING_FILTERS: ProofreadingFilterKey[] = [
   "low_conf",
   "source_residue",
+  "foreign_words",
   "possible_duplicate",
 ];
 

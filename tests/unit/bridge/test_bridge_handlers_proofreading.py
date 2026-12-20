@@ -1673,3 +1673,67 @@ def test_add_glossary_term_updates_task_glossary_and_finds_segments(router_and_s
         "proofreading.load_snapshot", {"task_id": "translation-pf-add-term"}
     )["items"]}
     assert any(term["dst"] == "芒治" for term in items["0:0"]["glossary_terms"])
+
+
+def test_foreign_words_in_cached_prose_follow_edits_and_reopen(router_and_service):
+    router, service, tmp_path = router_and_service
+    task = {"task_id": "translation-pf-foreign-words"}
+    _seed_translation_task(
+        service, **task, input_dir=tmp_path / "in", output_dir=tmp_path / "out",
+        file_segments=[
+            ("0:0", "다행히 기차는 떠나지 않았다.", "火车 thankfully 还没开。"),
+            ("0:1", "그는 조용히 앉아 있었다.", "他quietly坐了下来，又ｓｉｌｅｎｔｌｙ等着。"),
+            ("0:2", "오늘도 online 수업이 있다.", "今天也有 online 课。"),
+            ("0:3", "가게 이름은 초록이다.", "店名是 evergreen。"),
+            ("0:4", "여행을 마쳤다.", "他离开了 Paris，带着 iPhone 和 USB。"),
+            ("0:5", "주소 확인.", "请发到hello@example.com或访问https://example.com/the/file。"),
+            ("0:6", "다시 들어갔다.", "他又走进 evergreen。"),
+            ("0:7", "오늘은 쉽니다.", "今天的 IT 和 US 办公室休息。"),
+        ],
+        metadata_overrides={"glossary": [{"src": "초록", "dst": "evergreen"}]},
+    )
+
+    def rows():
+        return router.call("proofreading.load_snapshot", task)["items"]
+
+    for _ in range(2):
+        items = rows()
+        assert [row.get("foreign_words", []) for row in items] == [
+            ["thankfully"], ["quietly", "silently"], [], [], [], [], ["evergreen"], [],
+        ]
+        assert items[0]["low_confidence"] is False
+        assert TAG_FUNCTION_WORD_RESIDUE not in items[7].get("tags", [])
+
+    def save(text):
+        return router.call("proofreading.update_segment", {**task, "segment_id": "0:0", "dst": text})
+
+    assert save("幸好火车还没开。")["foreign_words"] == []
+    assert not rows()[0].get("foreign_words")
+    assert save("火车still没有开。")["foreign_words"] == ["still"]
+    assert rows()[0]["foreign_words"] == ["still"]
+
+
+@pytest.mark.parametrize(("source", "target", "src", "dst", "expected"), [
+    ("ja", "zh-Hant", "風が止んだ。", "風suddenly停了。", ["suddenly"]),
+    ("ru", "zh", "Он вернулся.", "他finally回来了。", ["finally"]),
+    ("en", "zh", "Alex saw New York.", "Alex 见到了 New York。", []),
+    ("en", "zh", "She left the room.", "她quietly离开房间。", ["quietly"]),
+    ("fr", "zh", "Le café est prêt.", "café 已经好了。", []),
+    ("kr", "en", "다행히 비가 그쳤다.", "It thankfully stopped raining.", []),
+    ("en", "de", "She went home.", "Sie ging nach Hause.", []),
+    ("kr", "ja", "버스가 왔다.", "バスがfinally来た。", ["finally"]),
+    ("kr", "zh", "check 표시", "check 标志，稍后再 check。", ["check"]),
+    ("kr", "zh", "코드", "代号 A、B、X86、abc123、user_id。", []),
+    ("kr", "zh", "책 제목", "他买了《The House on the Hill》。", []),
+    ("kr", "zh", "링크", "请访问https://example.org/help，随后quietly离开。", ["quietly"]),
+])
+def test_foreign_words_respect_source_and_target(router_and_service, source, target, src, dst, expected):
+    router, service, tmp_path = router_and_service
+    task = {"task_id": "translation-pf-foreign-language"}
+    _seed_translation_task(
+        service, **task, input_dir=tmp_path / "in", output_dir=tmp_path / "out",
+        file_segments=[("0:0", src, dst)],
+        metadata_overrides={"source_language": source, "target_language": target},
+    )
+    [row] = router.call("proofreading.load_snapshot", task)["items"]
+    assert row.get("foreign_words", []) == expected

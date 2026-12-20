@@ -1179,6 +1179,7 @@ export const zh: Messages = {
       riskReasonPrefix: "原因：",
       riskTagsPrefix: "标签：",
       filterOnlyLowConfidence: "低置信",
+      foreignWords: "疑似外文",
       filterOnlySourceResidue: "原文残留",
       filterOnlyGlossaryNotApplied: "术语异写",
       filterOnlyTermInconsistency: "术语不一致",
