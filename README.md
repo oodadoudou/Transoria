@@ -27,6 +27,8 @@
 - **Bring your own model** — major providers and OpenAI-compatible endpoints, with presets, multi-route concurrency, rate limits and automatic fallback.
 - **Complete EPUB toolkit** — edit content, batch-replace, compress, merge, convert, repair and update metadata.
 
+![Transoria Agent Assistant reviewing a missing detail](assets/readme/screenshots/en-agent-v2.webp)
+
 ![Transoria EPUB tools](assets/readme/screenshots/en-epub-tools-v2.webp)
 
 ### Why Transoria

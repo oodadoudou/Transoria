@@ -27,6 +27,8 @@
 - **自选模型**：兼容主流服务商与 OpenAI 兼容接口，支持预设、多线路并发、速率控制与自动兜底。
 - **完整的 EPUB 工具链**：内容编辑、批量替换、压缩、合并、格式转换、修复与元数据编辑。
 
+![Transoria Agent 助手核对漏译并给出修改建议](assets/readme/screenshots/zh-agent-v2.webp)
+
 ![Transoria EPUB 工具](assets/readme/screenshots/zh-epub-tools-v2.webp)
 
 ### 为什么选择 Transoria
