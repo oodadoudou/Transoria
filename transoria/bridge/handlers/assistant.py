@@ -140,6 +140,22 @@ def _chat_event(event: dict) -> dict:
     return result
 
 
+def _replay_events(events: Sequence[dict], after: int) -> list[dict]:
+    """Omit obsolete trace notices without changing the saved sequence or cursor."""
+    visible = []
+    for event in events:
+        if int(event.get("seq", 0)) <= after:
+            continue
+        row = _chat_event(event)
+        if row.get("kind") == "warning" and row["messages"]:
+            row["messages"] = [line for line in row["messages"]
+                               if line.strip().partition(" ")[2] != "未取得可验证的检索词，保留原建议。"]
+            if not row["messages"]:
+                continue
+        visible.append(row)
+    return visible
+
+
 def _short(value: object) -> str:
     text = str(value or "").replace("\n", " / ")
     return text if len(text) <= SHORT_CHARS else text[: SHORT_CHARS - 1] + "…"
@@ -2204,7 +2220,7 @@ def build_assistant_handlers(
                 sources = [dict(item) for item in session.sources]
                 snapshot_base = {
                     **session.summary(),
-                    "events": [_chat_event(event) for event in session.events if int(event.get("seq", 0)) > after],
+                    "events": _replay_events(session.events, after),
                     "cursor": len(session.events),
                     "doing": {**session.doing, **(session.live_requests.snapshot() if session.running else {}),
                               **({"silent_seconds": quiet} if (quiet := session.slots.silence()) else {}),

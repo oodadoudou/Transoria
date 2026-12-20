@@ -191,24 +191,41 @@ def test_untrusted_anchor_cannot_schedule_a_different_change(bad):
     assert not trace(bad, "어르신", "见到了那位婆婆。", "见到了那位长者。")
 
 
-def test_trace_warning_keeps_the_proposal_and_survives_reopen(tmp_path, monkeypatch):
+def test_missing_trace_keeps_the_proposal_without_a_warning(tmp_path, monkeypatch):
     env, sid, job = evidence_job(tmp_path, monkeypatch, supplied=False, issue="address",
                                 action="investigate", missing_trace=True)
     assert job["coverage"]["reviewed_total"] == 2
     assert len(env.proposals(sid)) == 1
     file = next(tmp_path.rglob("session.json"))
     saved = json.loads(file.read_text())
-    warning, = [e for e in saved["events"] if e["kind"] == "warning"]
-    assert warning["messages"] == ["1/0:0 未取得可验证的检索词，保留原建议。"]
-    assert "message" not in warning
-    # Reopen an older session without migrating or discarding its history.
-    warning["message"] = warning.pop("messages")[0]
-    file.write_text(json.dumps(saved))
+    assert not any(e["kind"] == "warning" for e in saved["events"])
+    assert not any(r["reason"] == "sample_check" for r in _requests(tmp_path))
     env.reopen()
-    result = env.call("poll", {"session_id": sid, "cursor": warning["seq"] - 1})
-    event = result["events"][0]
-    assert event["seq"] == warning["seq"] and event["messages"] == [warning["message"]]
+    result = env.call("poll", {"session_id": sid})
+    assert not any(e["kind"] == "warning" for e in result["events"])
     assert result["job"]["status"] == "completed" and result["pending_proposals"] == 1
+
+
+def test_old_trace_notices_disappear_without_hiding_other_warnings_or_moving_the_cursor(tmp_path):
+    env = _env(tmp_path, QueuedTransport([]))
+    sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
+    path = next(tmp_path.rglob("session.json"))
+    data = json.loads(path.read_text())
+    notice = "1/12:34 未取得可验证的检索词，保留原建议。"
+    data["events"] = [
+        {"seq": 1, "kind": "warning", "message": notice},
+        {"seq": 2, "kind": "warning", "messages": [notice, "校对已暂停，请确认术语。"]},
+        {"seq": 3, "kind": "warning", "messages": [notice]},
+    ]
+    path.write_text(json.dumps(data))
+    before = path.read_bytes()
+    env.reopen()
+    result = env.call("poll", {"session_id": sid})
+    assert result["cursor"] == 3
+    assert result["events"] == [{"seq": 2, "kind": "warning", "messages": ["校对已暂停，请确认术语。"]}]
+    tail = env.call("poll", {"session_id": sid, "cursor": 2})
+    assert tail["events"] == [] and tail["cursor"] == 3
+    assert path.read_bytes() == before
 
 
 def test_replaying_mixed_warnings_preserves_messages_and_cursor_without_writing(tmp_path):

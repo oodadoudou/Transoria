@@ -1730,8 +1730,6 @@ async def run_job(
                         hint = trace(answer.get("trace"), item["src"], item["before"], item["after"])
                         if hint:
                             sample.add_trace(hint)
-                        elif answer.get("action") != "resolve":
-                            context.emit("warning", {"message": f"{item['id']} 未取得可验证的检索词，保留原建议。"})
                         del sample.extraction[key]
 
                 if not await dispatch(queue, "extract", extract):
