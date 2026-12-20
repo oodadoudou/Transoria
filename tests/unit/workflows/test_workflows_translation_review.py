@@ -270,7 +270,7 @@ def test_grouped_name_fix_accepts_a_paused_source_name() -> None:
     assert [s.segment_id for s in result.suggestions] == ["1/0:0", "1/0:1"] and not result.unresolved
 
 
-def _raw_reply(book, text, **options):
+def _raw_reply(book, text, *, positions=None, capture=None, **options):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -282,10 +282,14 @@ def _raw_reply(book, text, **options):
     client = AsyncMock()
     client.chat.return_value = ChatResponse(text, TokenUsage())
     model = ModelConfig(id="m", display_name="m", provider_format=ProviderFormat.OPENAI, base_url="", model_id="m")
-    return asyncio.run(review_positions(
-        client=client, model=model, system_prompt="", book=book, positions=list(range(len(book))), glossary=None,
+    result = asyncio.run(review_positions(
+        client=client, model=model, system_prompt="", book=book, glossary=None,
+        positions=list(range(len(book))) if positions is None else positions,
         source_language=_KO, target_language=_ZH, strict_reply=True, **options,
     ))
+    if capture is not None:
+        capture.append(client.chat.call_args.args[0])
+    return result
 
 
 _RECEIPT_BOOK = [ReviewItem("1/0:0", "그가 왔다.", "她来了。"), ReviewItem("1/0:1", "그가 갔다.", "他走了。"),
@@ -662,3 +666,57 @@ def test_replacing_a_misplaced_identity_gets_one_contextual_check_without_expand
     assert not unclear.suggestions and not unclear.more_context
     assert unclear.actions["1/0:1"]["action"] == "defer"
     assert assess("他", "林安").rejections[0].failed == ("pronoun_expansion",)
+
+
+@pytest.mark.parametrize("source", ["민준은 제 사진을 보리라 생각했다.", ""])
+def test_isolated_review_keeps_person_evidence_and_respects_local_dialogue(source):
+    sid = "1/0:0"
+    row = ReviewItem(sid, source, "敏俊想他会看到自己的照片。")
+    edit = {"id": sid, "old": "自己", "new": "我", "issue": "mistranslation", "reason": "人称"}
+
+    def assess(item, **extra):
+        return _raw_reply([item], json.dumps({**edit, **extra}) + "\n" + _CLOSED,
+                          adaptive=True, bare=True, defer_widen=True)
+
+    for result in (assess(row), assess(row, view=[sid, "自己的照片", "narration"]),
+                   assess(row, view=["1/0:1", "我听到了", "narration"])):
+        assert result.reviewed == (sid,) and not result.suggestions and not result.more_context
+        assert result.actions[sid]["action"] == "defer"
+    dialogue = ReviewItem(sid, "“내 사진이야.”" if source else "", "“这是自己的照片。”")
+    result = assess(dialogue, view=[sid, "내 사진" if source else "自己的照片", "dialogue"])
+    assert result.suggestions[0].suggested_dst == "“这是我的照片。”"
+
+
+def test_isolated_review_never_widens_or_promotes_unseen_observations():
+    sid = "1/0:0"
+    row = ReviewItem(sid, "", "他来了。", (("other", "隔离的原文"),))
+    note = json.dumps({"narration": [sid, "book", "旁白", "他来了"]})
+    request = json.dumps({"id": sid, "more_context": 6})
+    result = _raw_reply([row], note + "\n" + request + "\n" + _CLOSED, adaptive=True, bare=True, defer_widen=True)
+    assert not result.more_context and not result.narration
+    assert result.unresolved == (sid,) and not result.reviewed
+
+
+def test_isolated_review_ignores_external_witnesses_but_checks_the_remaining_targets():
+    first = ReviewItem("a", "", "她看见他。", (("other", "窗口原文"),))
+    second = ReviewItem("b", "", "我望向远处。")
+    other = ReviewItem("c", "", "远处的邻段。")
+    record = {"id": "a", "old": "她", "new": "我", "issue": "pronoun", "reason": "人称",
+              "view": ["b", "我望向远处", "narration"]}
+    sent = []
+    outcome = _raw_reply([first, second, other], json.dumps(record) + "\n" + _CLOSED,
+                         positions=[0, 1], adaptive=True, bare=True, defer_widen=True, capture=sent,
+                         probes={"a": {"query": "远处", "question": "未确认假设"}})
+    [request] = sent
+    assert all(text not in request.user_prompt for text in ("窗口原文", "远处的邻段", "未确认假设"))
+    assert outcome.suggestions[0].suggested_dst == "我看见他。"
+    assert outcome.reviewed == ("a", "b") and not outcome.more_context
+
+
+def test_isolated_placement_cannot_introduce_an_ungrounded_viewpoint():
+    from transoria.workflows.translation.review_placement import locate
+
+    row = ReviewItem("1/0:0", "", "她看见了她。")
+    proposal = ReviewProposal(row.segment_id, row.dst, "pronoun", "人称", unplaced="她")
+    result = _raw_reply([row], '{"1":2}', adaptive=True, bare=True, select=[locate(proposal, "我", "")])
+    assert not result.suggestions and result.placements

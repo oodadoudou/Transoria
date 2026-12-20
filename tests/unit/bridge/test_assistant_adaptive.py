@@ -258,3 +258,23 @@ def test_narration_parallel_observation_cannot_replace_unseen_correction(tmp_pat
     assert env.wait(sid)["job"]["status"] == "completed"
     state = json.loads(next(tmp_path.rglob("session.json")).read_text())
     assert [n["fact"] for n in state["review_notes"]["1"]] == ["先到的观察"]
+
+
+def test_filter_split_keeps_editorial_checks_without_resending_context(tmp_path):
+    from tests.helpers.transport import TransportResult
+
+    blocked = TransportResult(200, {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]})
+    edit = {"id": "1/0:0", "old": "自己", "new": "我", "issue": "mistranslation", "reason": "视角"}
+    rows = [("0:0", "제 얼굴을 떠올렸다.", "他想起了自己的脸。"), ("0:1", "비밀", "隔离段落。")]
+    transport = QueuedTransport([blocked, _reply(edit), blocked])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    job = env.wait(sid)["job"]
+    assert job["coverage"]["reviewed_total"] == 1 and job["status"] == "partial"
+    assert not env.proposals(sid)
+    [question] = _questions(env, sid)
+    assert question["segment_id"] == edit["id"] and "第一人称" in question["question"]
+    assert len(transport.captured) == 3
+    split = str(transport.captured[1]["payload"]["messages"])
+    assert "view" in split and "defer" in split and "校对全书" in split
+    assert "隔离段落" not in split and "investigate" not in split

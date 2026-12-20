@@ -1267,7 +1267,7 @@ def build_assistant_handlers(
             frames = {}
             scope = note_scope(first.book)
             identities = list(workspace.review_names(first.book))
-            if not bare and not select:
+            if not select:
                 text = "\n".join(f"{workspace.segments[pos].src}\n{workspace.segments[pos].dst}" for pos in positions)
                 gendered = {name for row in cast[first.book] if is_gender(row) for name in recorded_names(row)}
                 direct, related = [], []
@@ -1279,6 +1279,9 @@ def build_assistant_handlers(
                         continue
                     if row["basis"] == "src" and row["translation"]:
                         identities.append((row["name"], row["translation"]))
+                    if bare:
+                        # The local identity check can still use the mapping without sending its witness.
+                        continue
                     if mentions(text, recorded_names(row), gendered):
                         direct.append(row)
                     elif row["related"] and mentions(text, [row["related"]], gendered):
@@ -1291,7 +1294,7 @@ def build_assistant_handlers(
                               "先检查人物、宠物或绰号是否被当作普通词。别名、视角或指代有冲突时取证，不凭共现改写。\n"
                               + "\n".join(f"[{row['evidence_id']}] {line}" for row, line in zip(relevant, record_lines(relevant))))
                 with session.lock:
-                    observations = current_notes(first.book, scope, hidden)
+                    observations = () if bare else current_notes(first.book, scope, hidden)
                     facts = [[n["id"], n["fact"], n["quote"]] for n in observations if not n.get("narration")
                              and (n["key"] in text or any(n["key"] in recorded_names(r) for r in direct))]
                     chapters = {f"chapter:{workspace.segments[pos].chapter}" for pos in positions}
@@ -1328,7 +1331,8 @@ def build_assistant_handlers(
 
             def sent(context_ids: Sequence[str], digest: str) -> None:
                 nonlocal sent_alone
-                sent_alone = len(positions) == 1 and not context_ids
+                sent_alone = (len(positions) == 1 and not context_ids
+                              and (bare or not (relevant or facts or frames or passages[0].source_candidates)))
                 store.log_review(session, {
                     "id": request, "parent": parent, "event": "sent", "job": session.activity.get("job_id", ""),
                     "reason": reason, "targets": [workspace.segments[pos].segment_id for pos in positions],

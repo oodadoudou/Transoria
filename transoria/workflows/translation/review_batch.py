@@ -340,7 +340,13 @@ async def review_positions(
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
     context = [] if bare else context_items(book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT), hidden, names=context_names)
-    adaptive = adaptive and strict_reply and not bare and not select
+    # Isolate the text, not the editorial checks. Approximate source windows
+    # and search witnesses can contain the very passage we just split off.
+    if bare:
+        items = [replace(item, candidates=()) if item.candidates else item for item in items]
+        probes = context_names = None
+        can_widen = False
+    adaptive = adaptive and strict_reply and not select
     if adaptive and probes:
         ids = {item.segment_id for item in context}
         context.extend(row for row in review_actions.evidence(book, hidden, probes, reviewed) if row.segment_id not in ids)
@@ -424,7 +430,7 @@ async def review_positions(
     if review_brief:
         user_prompt = f"[Review instructions]\n{review_brief}\n\n{user_prompt}"
     if adaptive:
-        system_prompt += review_actions.instruction(can_widen)
+        system_prompt += review_actions.instruction(can_widen, isolated=bare)
         if probes:
             user_prompt += review_actions.adjudication(probes)
     if strict_reply and not select:
@@ -472,6 +478,8 @@ async def review_positions(
             except ValueError:
                 record = None
             if adaptive and isinstance(record, dict) and set(record) in ({"memory"}, {"narration"}):
+                if bare:
+                    continue
                 fields = next(iter(record.values()))
                 if (isinstance(fields, list) and len(fields) == 4
                         and all(isinstance(v, str) and v.strip() and len(v) <= 200 for v in fields)
@@ -520,7 +528,12 @@ async def review_positions(
             choice = answers.get(str(index))
             if (type(choice) is int and 1 <= choice <= len(problem.spans)
                     and translations.get(problem.sid) == problem.proposal.dst):
-                fragments.append((problem.choose(choice), problem.reference))
+                chosen = problem.choose(choice)
+                if bare and person_shift(translations[problem.sid], chosen.dst):
+                    # The location-only response cannot establish a narrative viewpoint.
+                    placements.append(problem)
+                else:
+                    fragments.append((chosen, problem.reference))
             else:
                 placements.append(problem)
     elif strict_reply:
@@ -774,7 +787,7 @@ async def review_positions(
             sid = item.segment_id
             if (adaptive and not can_widen and not ref_id and person_shift(item.dst, proposal.dst)
                     and (sid, proposal.dst) not in views
-                    and any(row.segment_id != sid and row.segment_id not in hidden for row in local_views[sid])):
+                    and (bare or any(row.segment_id != sid and row.segment_id not in hidden for row in local_views[sid]))):
                 actions[sid] = {"action": "defer", "question": "此处应切换到第一人称吗？",
                                 "reason": "复核仍缺少对应话语或同一视角的邻段旁白依据。",
                                 "term": "", "evidence": item.dst}
