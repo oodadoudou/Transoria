@@ -585,3 +585,14 @@ def test_survey_verifies_secondary_spellings_and_frame_independently(tmp_path):
     [record] = state["sources"][0]["relation_drafts"]
     assert record["aliases"] == ["윤하"]
     assert "不应被采用" not in _messages(transport.captured[2])
+
+
+def test_cast_in_previous_scene_reaches_pronoun_only_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
+    rows = [*SEGMENTS]
+    rows[19] = ("0:19", "윤하가 웃었다.", "允河笑了。")
+    rows[20] = ("0:20", "그는 나갔다.", "他出去了。")
+    _, _, transport, _ = _review(tmp_path, [MALE], segments=rows)
+    messages = [_messages(req) for req in transport.captured[2:]]
+    prompt = next(msg for msg in messages if "1/0:20" in msg.split("[Review]")[-1])
+    assert "강윤하 → 姜允河 · 男性" in prompt

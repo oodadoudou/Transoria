@@ -923,6 +923,10 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     truncations = truncated_tokens = single_limits = 0
     # One final isolated retry must preserve its evidence window and the follow-up already spent.
     truncated: tuple[int, str, int, bool, bool] | None = None
+    # Keep only the search intent for the lifetime of this batch. Rebuild the
+    # witnesses from the current book and exclusions even on a truncated retry.
+    lookups: dict[str, str] = {}
+    inquiries: dict[str, dict] = {}
     reviewed = doubts = dropped = 0
     failures: list[str] = []
     suggestions: list[ReviewSuggestion] = []
@@ -981,7 +985,7 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
     async def attempt(
         group: Sequence[int], brief: str, depth: int = 0, wider: int = 0, reason: str = "",
         parent: str = "", bare: bool = False, recheck: RecheckRequest | None = None,
-        *, followup: bool = False, context_names: Mapping[str, str] | None = None, probes: Mapping[str, dict] | None = None,
+        *, followup: bool = False,
     ) -> None:
         nonlocal reviewed, doubts, dropped, limit_hit
         nonlocal single_limits, truncations, truncated_tokens, truncated
@@ -995,10 +999,12 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
         request = uuid.uuid4().hex[:12]
         options = {"context": wider or width, "issues": issues, "reason": reason, "request": request,
                    "parent": parent, "bare": bare, "hidden": frozenset(context.refused | context.isolated)}
-        if probes and not bare:
-            options["probes"] = probes
-        if context_names and not width:
-            options["context_names"] = context_names
+        if wider and not bare:
+            ids = [workspace.segments[pos].segment_id for pos in group]
+            if probes := {sid: inquiries[sid] for sid in ids if sid in inquiries}:
+                options["probes"] = probes
+            if not width and (names := {sid: lookups[sid] for sid in ids if sid in lookups}):
+                options["context_names"] = names
         if followup:
             options["can_widen"] = False
         spent: list[TokenUsage] = []
@@ -1215,9 +1221,10 @@ async def _batch_review(context: TurnContext, call: ToolCall, errors: list[LlmRe
                     stats["context_requests"] += 1
                     stats["context_segments"] += len(extra)
                     prompt = _followup_brief(brief, "请根据补充的前后文独立核实未决问题。", extra, workspace, suggestions)
+                    lookups.update(result.context_names)
+                    inquiries.update({sid: a for sid, a in result.actions.items() if sid in result.more_context})
                     await attempt(extra, prompt, depth, max(width, *result.more_context.values()), "context", request,
-                                  recheck=recheck, followup=True, context_names=result.context_names,
-                                  probes={sid: a for sid, a in result.actions.items() if sid in result.more_context})
+                                  recheck=recheck, followup=True)
         emit("doing", {"what": "tool", "tool": call.name, "call_id": call.id, "done": reviewed, "total": len(positions)})
 
     async def run(group: Sequence[int], *, parent: str = "", wider: int = 0, bare: bool = False,

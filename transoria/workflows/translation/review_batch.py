@@ -97,9 +97,9 @@ def _file_of(segment_id: str) -> str:
 
 def context_items(
     book: Sequence[ReviewItem], positions: Sequence[int], reviewed: set[str], size: int = 0,
-    hidden: Collection[str] = (), *, names: Mapping[str, str] | None = None,
+    hidden: Collection[str] = (), *, names: Mapping[str, str] | None = None, continuous: bool = False,
 ) -> list[ReviewItem]:
-    """``size`` widens the window to that many paragraphs on each side, across chapter files."""
+    """Agent book snapshots can follow a scene across chapter files even on the first read."""
 
     before, after = (size, size) if size else (CONTEXT_BEFORE, CONTEXT_AFTER)
     picked: dict[int, ReviewItem] = {}
@@ -123,7 +123,7 @@ def context_items(
                 continue
             item = book[neighbour]
             if (item.segment_id in reviewed or item.segment_id in hidden
-                    or (not size and _file_of(item.segment_id) != file_key)):
+                    or (not continuous and not size and _file_of(item.segment_id) != file_key)):
                 continue
             picked[neighbour] = item
     return [picked[index] for index in sorted(picked)]
@@ -339,14 +339,17 @@ async def review_positions(
     """``hidden`` paragraphs never appear as context; ``bare`` sends the targets with no context at all."""
     items = [book[position] for position in positions]
     reviewed = {item.segment_id for item in items}
-    context = [] if bare else context_items(book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT), hidden, names=context_names)
+    adaptive = adaptive and strict_reply and not select
+    context = [] if bare else context_items(
+        book, positions, reviewed, min(max(0, context_size), MAX_CONTEXT), hidden,
+        names=context_names, continuous=adaptive,
+    )
     # Isolate the text, not the editorial checks. Approximate source windows
     # and search witnesses can contain the very passage we just split off.
     if bare:
         items = [replace(item, candidates=()) if item.candidates else item for item in items]
         probes = context_names = None
         can_widen = False
-    adaptive = adaptive and strict_reply and not select
     if adaptive and probes:
         ids = {item.segment_id for item in context}
         context.extend(row for row in review_actions.evidence(book, hidden, probes, reviewed) if row.segment_id not in ids)
@@ -833,19 +836,29 @@ async def review_positions(
                 check["candidate"] = [s.suggested_dst for s in suggestions if s.segment_id == sid]
                 actions[sid] = check
                 widen[sid] = max(CONTEXT_BEFORE, CONTEXT_AFTER, context_size)
-    if adaptive and widen and set(widen) == reviewed and not actions and not names:
-        # A smaller window around exactly the same targets is not additional evidence.
-        # Move past the supplied boundary rather than buying the same window twice.
-        previous = {row.segment_id for row in context}
-        radius = min(MAX_CONTEXT, max(widen.values()))
-        while radius < MAX_CONTEXT:
-            extra = context_items(book, positions, reviewed, radius, hidden)
-            if any(row.segment_id not in previous for row in extra):
-                break
-            if len(previous) + len(reviewed) >= len(book):
-                break
-            radius = min(MAX_CONTEXT, max(radius * 2, CONTEXT_BEFORE + 1))
-        widen = dict.fromkeys(widen, radius)
+    if adaptive and widen:
+        # A query may narrow a batch to just one target. Keep the scene that
+        # prompted it, including previously reviewed siblings as context only.
+        batch = set(positions)
+        for sid, requested in widen.items():
+            # Scattered samples can be hundreds of paragraphs apart.
+            start = end = local[sid]
+            while start - 1 in batch:
+                start -= 1
+            while end + 1 in batch:
+                end += 1
+            left = max(0, start - (context_size or CONTEXT_BEFORE))
+            right = min(len(book) - 1, end + (context_size or CONTEXT_AFTER))
+            radius = min(MAX_CONTEXT, max(requested, local[sid] - left, right - local[sid]))
+            # A request for more scene context can be smaller than the original
+            # batch. Expand past what the reviewer already saw, not just its ID.
+            if sid not in actions and sid not in names and len(supplied_ids) < len(book):
+                while radius < MAX_CONTEXT:
+                    extra = context_items(book, [local[sid]], {sid}, radius, hidden)
+                    if any(row.segment_id not in supplied_ids for row in extra):
+                        break
+                    radius = min(MAX_CONTEXT, radius * 2)
+            widen[sid] = radius
     for sid in widen:
         # Wider context re-reads the whole item, so it is that item's only follow-up.
         gaps.pop(sid, None)
@@ -863,8 +876,12 @@ async def review_positions(
             review_brief=review_brief, allowed_issues=allowed_issues, strict_reply=strict_reply,
             on_usage=on_usage, context_size=max(context_size, *widen.values()), can_widen=False,
             collect_cast=collect_cast, picks=picks, confirmed_names=confirmed_names, hidden=hidden, identities=identities,
-            context_names=None if context_size else names,
+            context_names=None if context_size else names, adaptive=adaptive,
+            probes={sid: actions[sid] for sid in widen if sid in actions},
         )
+        for sid in widen:
+            actions.pop(sid, None)
+        actions.update(wider.actions)
         cast.extend(wider.cast)
         suggestions.extend(wider.suggestions)
         rejections.extend(wider.rejections)

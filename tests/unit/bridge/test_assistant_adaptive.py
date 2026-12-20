@@ -278,3 +278,83 @@ def test_filter_split_keeps_editorial_checks_without_resending_context(tmp_path)
     split = str(transport.captured[1]["payload"]["messages"])
     assert "view" in split and "defer" in split and "校对全书" in split
     assert "隔离段落" not in split and "investigate" not in split
+
+
+def test_scene_continues_across_files_in_the_same_book_without_double_credit(tmp_path):
+    rows = book()
+    rows[19] = ("0:19", "손님이 말했다.", "客人说。")
+    rows[20:] = [(f"1:{i}", "비.", f"下雨了{i}。") for i in range(20, 40)]
+    transport = QueuedTransport([_text_reply("OK") for _ in range(4)])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    assert env.wait(sid)["job"]["coverage"]["reviewed_total"] == len(rows)
+    reqs = _requests(tmp_path)
+    assert "1/1:20" in next(v for v in reqs if "1/0:19" in v["targets"])["context"]
+    assert "1/0:19" in next(v for v in reqs if "1/1:20" in v["targets"])["context"]
+    assert len({k for v in reqs for k in v["targets"]}) == sum(len(v["targets"]) for v in reqs) == 40
+
+
+def test_model_chosen_clues_keep_scene_and_retrieve_distinct_counterexamples(tmp_path):
+    rows = [(f"0:{i}", f"나리가 걷는다 {i}.", f"小梨在走路{i}。") for i in range(48)]
+    rows[31] = ("0:31", "배우 나리가 말했다.", "演员小梨说。")
+    rows[38] = ("0:38", "나리가 왔다.", "小梨来了。")
+    rows[39] = ("0:39", "가수가 아니었다.", "并非歌手。")
+    ask_again = {"id": "1/0:0", "action": "investigate", "issue": "mistranslation",
+                 "query": "나리", "clues": ["배우", "歌手"], "question": "她从事什么职业？"}
+    transport = QueuedTransport([_reply(ask_again), *[_text_reply("OK")] * 8])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    assert env.wait(sid)["job"]["coverage"]["reviewed_total"] == len(rows)
+    requests = _requests(tmp_path)
+    [follow] = [row for row in requests if row["reason"] == "context"]
+    first = next(row for row in requests if row["id"] == follow["parent"])
+    assert follow["targets"] == ["1/0:0"]
+    assert set(first["context"] + first["targets"]) <= set(follow["context"] + follow["targets"])
+    assert {"1/0:31", "1/0:38", "1/0:39"} <= set(follow["context"])
+    assert len(follow["context"]) == len(set(follow["context"]))
+    assert all("배우" not in json.dumps(row, ensure_ascii=False) for row in requests)
+    assert not env.proposals(sid)
+
+
+@pytest.mark.parametrize("source", [True, False])
+def test_intro_and_clue_search_preserve_boundaries_even_for_partial_pairing(source):
+    from transoria.workflows.translation.review import ReviewItem
+    from transoria.workflows.translation.review_actions import evidence, parse_action
+
+    def row(i, text):
+        return ReviewItem(str(i), text if source else "", text)
+
+    rows = [row(i, f"line {i}") for i in range(100)]
+    for i in range(5, 95, 4):
+        rows[i] = row(i, f"River {i}")
+    rows[2] = row(2, "Intro before first mention")
+    rows[41] = row(41, "River with a compass")
+    rows[42] = row(42, "Do not send")
+    rows[43] = ReviewItem("43", "", "River with a compass", (("alt", "unreliable"),))
+    record = {"action": "investigate", "query": "River", "question": "Where?",
+              "clues": [None, " ", "compass", "compass", {}, 5]}
+    case = parse_action(record, rows[0], (), True)
+    assert case.get("clues") == ["compass"]
+    found = evidence(rows, {"42"}, {"0": case}, {"0", "40"})
+    ids = {x.segment_id for x in found}
+    assert {"2", "5", "41", "93"} <= ids and not ids.intersection({"0", "40", "42", "43"})
+    assert len(found) == len(ids) < len(rows)
+
+
+def test_truncated_inquiry_keeps_the_question_and_witness_on_its_only_retry(tmp_path):
+    rows = book()
+    rows[36] = ("0:36", "목수가 돌아왔다.", "木匠回来了。")
+    record = {"action": "investigate", "issue": "mistranslation", "query": "목수",
+              "question": "是谁回来了？", "id": "1/0:0", "clues": ["回来"]}
+    truncated = _text_reply("...")
+    truncated.body["choices"][0]["finish_reason"] = "length"
+    transport = QueuedTransport([_reply(record), truncated, *[_text_reply("OK")] * 5])
+    env = _env(tmp_path, transport, rows)
+    sid = env.send_with("校对全书", mode="proofread", sources=[TASK_SOURCE])
+    assert env.wait(sid)["job"]["coverage"]["reviewed_total"] == len(rows)
+    reqs = _requests(tmp_path)
+    [follow, retry] = [row for row in reqs if row["reason"] in ("context", "single_retry")]
+    assert "1/0:36" in follow["context"] and retry["context"] == follow["context"]
+    assert follow["targets"] == retry["targets"] == ["1/0:0"]
+    payload = transport.captured[reqs.index(retry)]["payload"]["messages"][-1]["content"]
+    assert "是谁回来了" in payload and "목수가 돌아왔다" in payload

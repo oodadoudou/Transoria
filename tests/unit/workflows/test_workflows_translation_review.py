@@ -720,3 +720,30 @@ def test_isolated_placement_cannot_introduce_an_ungrounded_viewpoint():
     proposal = ReviewProposal(row.segment_id, row.dst, "pronoun", "人称", unplaced="她")
     result = _raw_reply([row], '{"1":2}', adaptive=True, bare=True, select=[locate(proposal, "我", "")])
     assert not result.suggestions and result.placements
+
+
+def test_scattered_inquiry_preserves_only_the_contiguous_scene_of_its_target():
+    rows = [ReviewItem(f"1/0:{i}", "비.", f"下雨了{i}。") for i in range(160)]
+    rows[125] = ReviewItem("1/0:125", "우산이 있다.", "这里有伞。")
+    record = {"id": "1/0:0", "action": "investigate", "issue": "mistranslation",
+              "query": "우산", "question": "伞在哪里？"}
+    result = _raw_reply(rows, json.dumps(record) + "\n" + _CLOSED, positions=[0, 1, 140],
+                        adaptive=True, defer_widen=True)
+    capture = []
+    _raw_reply(rows, "OK", positions=[0], adaptive=True, can_widen=False, probes=result.actions,
+               context_size=result.more_context["1/0:0"], capture=capture)
+    prompt = capture[0].user_prompt
+    assert "1/0:125" in prompt and "1/0:4" in prompt and "1/0:60" not in prompt
+
+
+def test_small_context_request_inside_a_batch_adds_evidence_instead_of_losing_the_scene():
+    rows = [ReviewItem(f"1/0:{i}", "", f"第{i}句") for i in range(60)]
+    record = {"id": "1/0:21", "more_context": 2}
+    result = _raw_reply(rows, json.dumps(record) + "\n" + _CLOSED, positions=list(range(20, 28)),
+                        adaptive=True, defer_widen=True)
+    capture = []
+    _raw_reply(rows, "OK", positions=[21], adaptive=True, can_widen=False,
+               context_size=result.more_context["1/0:21"], capture=capture)
+    prompt = capture[0].user_prompt
+    assert "1/0:12" in prompt and "1/0:30" in prompt
+    assert "1/0:11" in prompt or "1/0:31" in prompt

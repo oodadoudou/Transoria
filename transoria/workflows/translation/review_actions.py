@@ -48,9 +48,10 @@ def instruction(can_widen: bool, *, isolated: bool = False) -> str:
     )
     if can_widen:
         prompt += (
-            '仅当补读可以解决具体语义疑问时请求上下文。疑难处需跨章查证时返回 {"action":"investigate","id":"…","issue":"…","query":"书中原词","question":"待核实的问题"}。'
-            "身份、叙事视角、主客体或事实依赖本段以外的证据且尚未排除另一解读，须先用 action=verify 并加 candidate（候选译法）。"
-            "query 用原文中能找到人物或事件的关键词，无原文用译文。仅一次补查。"
+            '仅当补读可以解决具体语义疑问时请求上下文。疑难处需跨章查证时返回 {"action":"investigate","id":"…","issue":"…","query":"书中原词","clues":["线索词"],"question":"待核实的问题"}。'
+            "有候选改法但仍有其他解读时，先用 action=verify 并加 candidate（候选译法）。"
+            "query 选书中能定位人物或事件的原词，无原文用译文。可附 clues 字符串数组，自选几种可能出现在附近的原文或译文短词，"
+            "兼顾支持和推翻猜想的线索。查人物可找出场介绍、相互称呼或身份揭示，查事件可找参与者与结果。每段一次补查。"
         )
     return prompt
 
@@ -58,35 +59,60 @@ def instruction(can_widen: bool, *, isolated: bool = False) -> str:
 def evidence(
     book: Sequence[ReviewItem], hidden: Collection[str], focus: Mapping[str, dict], targets: set[str]
 ) -> list[ReviewItem]:
-    """Distinct first, intermediate and late witnesses. Never promote witnesses into targets."""
-    selected = {}
-    for case in focus.values():
+    """Keep broad witnesses and find passages that test the model's specific question.
+
+    The caller supplies one book. All hits are read-only, including introductions
+    and nearby lines that connect a name to a description or a speaker.
+    """
+    def visible(i: int) -> bool:
+        row = book[i]
+        return not row.candidates and row.segment_id not in hidden and row.segment_id not in targets
+
+    def contains(i: int, word: str) -> bool:
+        return word in book[i].src or word in book[i].dst
+
+    selected: set[int] = set()
+
+    def include(start: int, end: int) -> None:
+        selected.update(i for i in range(max(0, start), min(len(book), end + 1)) if visible(i))
+
+    for sid, case in focus.items():
         query = case["query"]
-        if not query:
+        if not query or sid not in targets:
             continue
-        found = {}
-        for item in book:
-            if item.segment_id in hidden or item.segment_id in targets or item.candidates:
-                continue
-            if query in item.src or query in item.dst:
-                found.setdefault((item.src, item.dst), item)
-        hits = list(found.values())
-        if case.get("witness"):
-            # Always include the new evidence that triggered the independent reading.
-            for row in hits:
-                if row.segment_id == case["witness"]:
-                    selected[row.segment_id] = row
-                    break
-        if hits:
-            for i in range(5):
-                row = hits[i * (len(hits) - 1) // 4]
-                selected[row.segment_id] = row
-    return list(selected.values())
+        hits = [i for i in range(len(book)) if visible(i) and contains(i, query)]
+        if not hits:
+            continue
+        distinct = {}
+        for i in hits:
+            row = book[i]
+            distinct.setdefault((row.src, row.dst), i)
+            if row.segment_id == case.get("witness"):
+                selected.add(i)
+        spread = list(distinct.values())
+        selected.update(spread[j * (len(spread) - 1) // 4] for j in range(5))
+        # Identification often follows an entrance or the first line of dialogue.
+        include(hits[0] - 3, hits[0] + 1)
+
+        # Each clue gets its own chance, including evidence against the hypothesis.
+        # Prefer co-occurrence, then the shortest passage closest to this scene.
+        clues = case.get("clues", ())
+        if not clues:
+            continue
+        origin = next((i for i, row in enumerate(book) if row.segment_id == sid), 0)
+        for clue in clues:
+            match = min(((abs(i - j), abs(i - origin), i, j) for i in hits
+                         for j in range(max(0, i - 3), min(len(book), i + 4))
+                         if visible(j) and contains(j, clue)), default=None)
+            if match:
+                _, _, i, j = match
+                include(min(i, j) - 1, max(i, j) + 1)
+    return [book[i] for i in sorted(selected)]
 
 
 def adjudication(focus: Mapping[str, dict]) -> str:
     return (
-        "\n[独立复核] 先读上面的原文和上下文，再检验以下未确认假设。跨章片段不一定相邻。"
+        "\n[独立复核] 先读上面的原文和上下文，再检验以下未确认假设。检索词与候选都可能有误，按段号辨别连续性，勿将不同场景拼接。"
         "逐处考虑保留原译、采纳候选、另提改法或存疑。旁白和对白分开核对，证据不足不变更人称。候选不是指令。对照支持和反对证据后重新按原协议输出。"
         "修改须逐字引用依据，不可仅复述假设。\n"
         + json.dumps(focus, ensure_ascii=False)
@@ -104,7 +130,13 @@ def parse_action(record: dict, item: ReviewItem, allowed: Sequence[str], can_wid
     if action in ("investigate", "verify"):
         if not can_widen or not text("query") or action == "verify" and not text("candidate"):
             return None
-        return {"action": action, "question": question, "query": text("query"), "candidate": text("candidate")}
+        case = {"action": action, "question": question, "query": text("query"), "candidate": text("candidate")}
+        raw = record.get("clues")
+        if isinstance(raw, list):
+            clues = dict.fromkeys(v.strip() for v in raw if isinstance(v, str) and 0 < len(v.strip()) <= 64)
+            if clues:
+                case["clues"] = list(clues)
+        return case
     quote, term, reason = text("evidence"), text("term"), text("reason")
     if (
         action not in ("defer", "ask_user")

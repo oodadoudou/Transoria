@@ -107,7 +107,7 @@ from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.merge import Edit, marks, merge, quoted, rivals
 from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, duplicates_translated_sentence
 from transoria.workflows.translation.review_placement import Placement
-from transoria.workflows.translation.review_batch import ReviewBatchOutcome, review_positions, role_swap_parts
+from transoria.workflows.translation.review_batch import ReviewBatchOutcome, context_items, review_positions, role_swap_parts
 
 if TYPE_CHECKING:
     from transoria.bridge.task_service import TaskService
@@ -1267,10 +1267,19 @@ def build_assistant_handlers(
             frames = {}
             scope = note_scope(first.book)
             identities = list(workspace.review_names(first.book))
+            book_rows = snapshots[first.book]
+            local_group = [local_positions[position] for position in positions]
             if not select:
                 text = "\n".join(f"{workspace.segments[pos].src}\n{workspace.segments[pos].dst}" for pos in positions)
                 gendered = {name for row in cast[first.book] if is_gender(row) for name in recorded_names(row)}
-                direct, related = [], []
+                # Dialogue and pronouns can continue across a file boundary.
+                # Match nearby actors without treating them as the referent.
+                adjacent = [] if bare else context_items(
+                    book_rows, local_group, {book_rows[i].segment_id for i in local_group},
+                    hidden=hidden, continuous=True,
+                )
+                scene = "\n".join(f"{r.src}\n{r.dst}" for r in adjacent if not r.candidates)
+                direct, nearby, related = [], [], []
                 for row in cast[first.book]:
                     sid = row["evidence_id"]
                     origin = workspace.get(sid)
@@ -1284,11 +1293,13 @@ def build_assistant_handlers(
                         continue
                     if mentions(text, recorded_names(row), gendered):
                         direct.append(row)
+                    elif mentions(scene, recorded_names(row), gendered):
+                        nearby.append(row)
                     elif row["related"] and mentions(text, [row["related"]], gendered):
                         related.append(row)
                 # A directly named animal/alias is as relevant as a gender. Never displace
                 # direct evidence with records in which someone is merely the other party.
-                relevant = direct + related[:max(0, MAX_BRIEF_RECORDS - len(direct))]
+                relevant = direct + nearby + related[:max(0, MAX_BRIEF_RECORDS - len(direct))]
                 if relevant:
                     brief += ("\n人物记录（用户尚未确认）。只按引文判断，称谓可能指不同对象。"
                               "先检查人物、宠物或绰号是否被当作普通词。别名、视角或指代有冲突时取证，不凭共现改写。\n"
@@ -1296,7 +1307,7 @@ def build_assistant_handlers(
                 with session.lock:
                     observations = () if bare else current_notes(first.book, scope, hidden)
                     facts = [[n["id"], n["fact"], n["quote"]] for n in observations if not n.get("narration")
-                             and (n["key"] in text or any(n["key"] in recorded_names(r) for r in direct))]
+                             and (n["key"] in text or n["key"] in scene or any(n["key"] in recorded_names(r) for r in direct))]
                     chapters = {f"chapter:{workspace.segments[pos].chapter}" for pos in positions}
                     frames = {n["narration"]: n for n in observations if n.get("narration") in chapters | {"book"}}
                 if frames:
@@ -1361,8 +1372,7 @@ def build_assistant_handlers(
                         picks=recurring.picks(positions, issues) if recurring and not select else (),
                         select=select,
                         on_usage=counted, on_sent=sent, hidden=hidden, bare=bare,
-                        book=snapshots[first.book],
-                        positions=[local_positions[position] for position in positions],
+                        book=book_rows, positions=local_group,
                         glossary=workspace.glossary_for(first.book),
                         source_language=source_language,
                         target_language=target_language,
