@@ -76,7 +76,7 @@ from transoria.workflows.assistant.holds import (
 from transoria.workflows.assistant.recheck import Rechecks, certain_rename
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
 from transoria.workflows.assistant.relations import (
-    MAX_ROWS, draft_relations, gender_conflicts, grounded_cast, is_gender, merge_cast, pending_cast, record_lines, relation_rows,
+    draft_relations, gender_conflicts, grounded_cast, is_gender, merge_cast, merge_records, pending_cast, record_lines, relation_rows,
     same_person,
 )
 from transoria.workflows.assistant.survey import survey_cast
@@ -1092,9 +1092,7 @@ def build_assistant_handlers(
                         current = session.source(book)
                         if current.get("cast_surveyed") != "running" or session.stop.is_set():
                             return
-                        merged = baseline
-                        for record in records:
-                            merged = merge_cast(merged, record)
+                        merged = merge_records([*baseline, *records])
                         # Reapply any decisions made while other groups were still reading.
                         merged = pending_cast({**current, "relation_drafts": merged})
                         changed = merged != pending_cast(current)
@@ -2276,6 +2274,10 @@ def build_assistant_handlers(
         if (not isinstance(raw, list) or len(raw) != len(rows) or not isinstance(expected, list)
                 or len(expected) != len(relation_rows(expected))):
             raise BridgeError.invalid_argument("请检查关系表的名称、长度和类型。", field="rows")
+        conflicts = gender_conflicts(rows)
+        if conflicts:
+            name = conflicts[0][0]["name"]
+            raise BridgeError.invalid_argument(f"「{name}」有相互矛盾的性别记录，请在关系表中选择一条。", field="rows")
         with session.store_lock:
             items, decisions = store.read_uncertainties(session)
             with session.lock:
@@ -2655,8 +2657,6 @@ def build_assistant_handlers(
                     source = session.source(str(target_item["source"]))
                     rows = [row for row in relation_rows(source.get("core_relations"))
                             if not (is_gender(row) and same_person(row, chosen))]
-                    if len(rows) >= MAX_ROWS:
-                        raise BridgeError.invalid_argument(f"核心关系最多 {MAX_ROWS} 条，请先移除不需要的条目。", field="relation")
                     session.edit_revision += 1
                     source["core_relations"] = [*rows, chosen]
                     source["relation_drafts"] = pending_cast(source)

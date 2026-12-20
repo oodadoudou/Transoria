@@ -234,7 +234,7 @@ def _evidence(workspace, anchor, card, rows, index, refused):
         "neighbors": [_excerpt(r) for r in rows[max(0, index - 2) : index + 3] if r != anchor],
         "possible_sources": [_excerpt(r) for key in anchor.source_candidates if key not in refused and (r := workspace.get(key))],
         "terms": [(t.src, t.dst) for t in workspace.matched_terms(anchor.src, anchor.book)][:30],
-        "relations": workspace.books[anchor.book].core_relations[:40],
+        "relations": workspace.books[anchor.book].core_relations,
         "decisions": [
             (d.get("src"), d.get("dst"))
             for d in workspace.decisions

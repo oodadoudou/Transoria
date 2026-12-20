@@ -1117,6 +1117,15 @@ export interface Messages {
       kind: string;
       add: string;
       remove: string;
+      confirmAll: string;
+      confirmSelected: string;
+      addAll: string;
+      addRelated: string;
+      connections: string;
+      noMatch: string;
+      zoomOut: string;
+      zoomIn: string;
+      center: string;
       confirm: string;
       none: string;
       reference: string;

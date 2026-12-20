@@ -39,7 +39,8 @@ import { Discussion } from "./Discussion";
 import { AskButton, DiscussionContext } from "./DiscussionContext";
 import { discussionTopic } from "./discussionTopic";
 import { Chat } from "./Chat";
-import { LiveActivity } from "./LiveActivity";
+import { castStatus, LiveActivity } from "./LiveActivity";
+import { RelationsDialog } from "./RelationsDialog";
 import { RequestHistory } from "./RequestHistory";
 import { ProgressPlan } from "./ProgressPlan";
 import { Composer } from "./Composer";
@@ -498,6 +499,10 @@ export function AssistantPage() {
   const message = session.error ?? notice;
   const success = !session.error && feedback?.success;
   const job = session.job;
+  const [relationKey, setRelationKey] = useState<string>();
+  useEffect(() => setRelationKey(undefined), [session.sessionId]);
+  const relationTarget = session.sources.find(source => relationKey && source.role === "target" &&
+    (source.path ?? source.task_id ?? source.id) === relationKey);
   const survey = session.running && session.doing.what === "cast" ? session.doing : undefined;
   const draftCount = survey && session.sources.find(source => source.id === survey.book)?.relation_drafts?.length;
   const deepReview = savedPrompts.find(t => t.proofread === true);
@@ -689,6 +694,21 @@ export function AssistantPage() {
         />
       ) : null}
       </div>
+      {relationTarget && (
+        <RelationsDialog key={relationKey} running={session.running}
+          progress={survey && survey.book === relationTarget.id ? castStatus(survey, m) : undefined}
+          target={relationTarget} sources={session.sources} onClose={() => setRelationKey(undefined)}
+          onConfirm={async (original, next) => {
+            if (session.sessionId && original.id && (original.reference_path ?? null) === next.reference_path) {
+              await session.changeRelations(original, next);
+            } else {
+              await session.changeSources(session.sources.map(item => item === relationTarget ? next : item), true);
+            }
+            setRelationKey(undefined);
+            void loadProposals();
+            void loadUncertainties();
+          }} />
+      )}
       {optionsOpen ? (
         <aside className={styles.panel}>
           <OptionRow icon={<UserRound size={16} />} label={m.identity} disabled={identity === null} opens
@@ -699,14 +719,9 @@ export function AssistantPage() {
           <OptionGroup title={m.options.books}>
             <Sources
               sources={session.sources}
-              survey={survey}
               ambiguousWorks={session.ambiguousWorks}
               disabled={session.running}
-              onRelations={session.sessionId ? async (original, next) => {
-                await session.changeRelations(original, next);
-                void loadProposals();
-                void loadUncertainties();
-              } : undefined}
+              onRelations={setRelationKey}
               onChange={(next, ambiguous) => {
                 void session.changeSources(next).then(loadProposals);
                 if (!session.sessionId && ambiguous) session.setAmbiguousWorks(ambiguous);

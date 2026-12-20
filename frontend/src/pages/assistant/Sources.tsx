@@ -1,5 +1,3 @@
-import type { AssistantPoll } from "@/bridge";
-import { castStatus } from "./LiveActivity";
 import { Book, FolderOpen, Plus, Users, X } from "lucide-react";
 import { askConfirm } from "@/components/confirm";
 import { useMemo, useState } from "react";
@@ -18,18 +16,17 @@ import { Select } from "@/components/Select";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { useMessages } from "@/locales";
 import { OptionRow } from "@/components/Options";
-import { ReferenceSelect, RelationsDialog } from "./RelationsDialog";
+import { ReferenceSelect } from "./RelationsDialog";
 import { TextModal } from "./TextModal";
 import { errorText } from "./useAssistantSession";
 import styles from "./AssistantPage.module.css";
 
 interface SourcesProps {
-  survey?: AssistantPoll["doing"];
   sources: AssistantSource[];
   ambiguousWorks: AmbiguousWork[];
   disabled: boolean;
   onChange: (sources: AssistantSource[], ambiguous?: AmbiguousWork[]) => void;
-  onRelations?: (original: AssistantSource, next: AssistantSource) => Promise<void>;
+  onRelations: (key: string | undefined) => void;
   onRelocate?: (sourceId: string, path: string, confirmVersionChange?: boolean) => Promise<{ needs_confirm?: boolean; relocated?: boolean } | null>;
   onError: (message: string) => void;
 }
@@ -83,9 +80,8 @@ function groupByWork(sources: AssistantSource[], ambiguousWorks: AmbiguousWork[]
   return [...map.values()];
 }
 
-export function Sources({ sources, survey, ambiguousWorks, disabled, onChange, onRelations, onRelocate, onError }: SourcesProps) {
+export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelations, onRelocate, onError }: SourcesProps) {
   const m = useMessages().assistant;
-  const [relationKey, setRelationKey] = useState<string>();
   const [menu, setMenu] = useState(false);
   const [openWork, setOpenWork] = useState<string | null>(null);
   const [tasks, setTasks] = useState<TaskHeader[] | null>(null);
@@ -156,8 +152,6 @@ export function Sources({ sources, survey, ambiguousWorks, disabled, onChange, o
   };
 
   const targets = sources.filter(item => item.role === "target");
-  const sourceKey = (item: AssistantSource) => item.path ?? item.task_id ?? item.id;
-  const relationTarget = targets.find(item => relationKey && sourceKey(item) === relationKey);
   const hasGlossary = sources.some((item) => item.kind === "glossary");
   const taskIds = sources.filter((item) => item.kind === "task").map((item) => item.task_id ?? "");
 
@@ -248,25 +242,13 @@ export function Sources({ sources, survey, ambiguousWorks, disabled, onChange, o
           label={m.core.relations + (targets.length > 1 ? " · " + target.label : "")}
           title={target.label}
           value={[
-            target.core_relations?.length || "",
+            target.core_relations?.length ? m.confirmed + " " + target.core_relations.length : "",
             target.relation_drafts?.length ? m.core.draft + " " + target.relation_drafts.length : "",
           ].filter(Boolean).join(" · ")}
           opens
-          onClick={() => setRelationKey(sourceKey(target))}
+          onClick={() => onRelations(target.path ?? target.task_id ?? target.id)}
         />
       ))}
-      {relationTarget && (
-        <RelationsDialog key={relationKey} running={disabled}
-          progress={survey && survey.book === relationTarget.id ? castStatus(survey, m) : undefined} target={relationTarget} sources={sources} onClose={() => setRelationKey(undefined)}
-          onConfirm={async (original, next) => {
-            if (onRelations && original.id && (original.reference_path ?? null) === next.reference_path) {
-              await onRelations(original, next);
-            } else {
-              onChange(sources.map(item => item === relationTarget ? next : item));
-            }
-            setRelationKey(undefined);
-          }} />
-      )}
       <OptionRow icon={<Plus size={16} />} label={m.addSource} disabled={disabled} expanded={menu} onClick={() => setMenu(!menu)} />
       {menu ? (
         <>

@@ -60,7 +60,7 @@ def test_live_settings_do_not_overwrite_newer_edits_or_other_sources(tmp_path):
     assert result["source"]["core_relations"] == [CAST]
     with pytest.raises(BridgeError):
         _publish(env, sid, [TERM])
-    for rows in ([{**CAST, "name": " "}], [CAST] * 25, [{**TERM, "name": "X" * 161}]):
+    for rows in ([{**CAST, "name": " "}], [CAST, {**CAST, "relation": "女性"}], [{**TERM, "name": "X" * 161}]):
         with pytest.raises(BridgeError):
             _publish(env, sid, rows, [CAST])
     path = next(tmp_path.rglob("session.json"))
@@ -173,3 +173,19 @@ def test_relation_update_rejects_reference_and_cannot_switch_books(tmp_path):
     result = env.wait(ws["session_id"])["sources"]
     assert {s["id"]: s for s in result} == {
         target_row["id"]: {**target_row, "core_relations": [CAST], "relation_drafts": []}, reference["id"]: reference}
+
+
+def test_large_cast_is_saved_and_reopened_in_full(tmp_path):
+    env = _env(tmp_path, QueuedTransport([]))
+    sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
+    rows = [{**CAST, "name": f"배우{i}", "translation": f"演员{i}", "relation": "成员", "related": "극단"}
+            for i in range(150)]
+    rows[-1]["aliases"] = [f"艺名{i}" for i in range(20)]
+    assert _publish(env, sid, rows)["source"]["core_relations"] == rows
+    env.reopen()
+    assert env.wait(sid)["sources"][0]["core_relations"] == rows
+    edited = [*rows[:-1], {**rows[-1], "relation": "团长"}]
+    assert _publish(env, sid, edited, rows)["source"]["core_relations"] == edited
+    with pytest.raises(BridgeError):
+        _publish(env, sid, [], rows)
+    assert json.loads(next(tmp_path.rglob("session.json")).read_text())["sources"][0]["core_relations"] == edited

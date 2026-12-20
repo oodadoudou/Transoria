@@ -527,3 +527,24 @@ def test_bulk_cannot_reclassify_an_unsupported_rename_as_an_ordinary_edit(tmp_pa
     rows[0]["bulk_dst"] = "陌生人笑了。"
     result = env.call("resolve_uncertainty", {"action": "accept_many", "session_id": sid, "items": rows[:1]})
     assert result["applied"] == 0 and target.read_text().startswith("他笑了。")
+
+
+def test_discussion_sees_confirmed_relations_even_late_in_the_table(tmp_path):
+    transport = QueuedTransport([_text_reply("查到了。")])
+    env, card = setup_card(tmp_path, transport)
+    rows = [{"kind": "person", "name": f"단원{i}", "translation": f"团员{i}"} for i in range(60)]
+    rows.append({"kind": "person", "name": "민지", "translation": "敏智", "relation": "团长", "related": "剧团"})
+    env.call("set_relations", {"session_id": card["session_id"], "source_id": "1", "rows": rows, "expected": []})
+    ask(env, card)
+    assert "敏智 · 团长 → 剧团" in str(transport.captured[0]["payload"])
+
+
+def test_discussion_without_live_refresh_also_keeps_all_relationships():
+    from transoria.workflows.assistant.discussion import _evidence
+    from transoria.workflows.assistant.workspace import BookInfo, Workspace
+
+    facts = tuple(f"演员{i} · 成员 → 剧团" for i in range(120))
+    book = BookInfo("1", "剧团", "txt", None, None, core_relations=facts)
+    workspace = Workspace.build([(book, [{"segment_id": "0:0", "dst": "演员119来了。"}])])
+    data = _evidence(workspace, workspace.segments[0], {}, workspace.segments, 0, set())
+    assert data["relations"] == facts

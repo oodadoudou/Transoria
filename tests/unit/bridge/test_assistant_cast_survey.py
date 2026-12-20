@@ -7,7 +7,7 @@ import pytest
 from tests.helpers.transport import QueuedTransport
 from tests.unit.bridge.test_bridge_handlers_assistant import TASK_SOURCE, _env, _text_reply
 from transoria.bridge.errors import BridgeError
-from transoria.workflows.assistant.relations import MAX_DRAFTS, gender_conflicts, grounded_cast, merge_cast, pending_cast
+from transoria.workflows.assistant.relations import gender_conflicts, grounded_cast, merge_cast, pending_cast
 from transoria.workflows.assistant.survey import Person, attested_people, passages_about
 from transoria.workflows.assistant.workspace import Segment
 
@@ -239,7 +239,7 @@ def test_reworded_relations_share_one_row_and_never_push_out_a_gender():
     for i in range(80):
         rows = merge_cast(rows, _row(f"사람{i}", "同学", "민지", aliases=[f"별명{i}"]))
     rows = merge_cast(rows, _row("나중", "女性"))
-    assert len(rows) == MAX_DRAFTS and [row["name"] for row in rows[:2]] == ["강윤하", "나중"]
+    assert len(rows) == 84 and [row["name"] for row in rows[:2]] == ["강윤하", "나중"]
 
 
 def test_a_confirmed_gender_outranks_every_record_of_the_same_person():
@@ -541,3 +541,16 @@ def test_cast_drafts_visible_before_last_reply_and_survive_interruption(tmp_path
     if finish == "stop":
         assert final["job"]["coverage"]["reviewed_total"] == 0
         assert source.get("cast_surveyed") is not True
+
+
+def test_pending_large_ensemble_keeps_incoming_links_and_separate_evidence():
+    rows = [Segment(f"1/0:{i}", f"단원{i:03}입니다.", f"成员{i}。") for i in range(90)]
+    people = attested_people([{"names": [f"단원{i:03}"]} for i in range(90)], rows)
+    assert len(people) == 90
+    drafts = [_row(person.names[0], "成员", "극단") for person in people]
+    extra = {**_row("단원089", "导演", "극단"), "evidence_id": "1/0:98"}
+    drafts = merge_cast(drafts, extra)
+    drafts = merge_cast(drafts, _row("단원089", "姐姐", "단원001"))
+    assert len(pending_cast({"relation_drafts": drafts})) == 92
+    assert pending_cast({"core_relations": drafts[:90], "relation_drafts": drafts}) == drafts[90:]
+    assert not pending_cast({"core_relations": drafts, "relation_drafts": drafts})

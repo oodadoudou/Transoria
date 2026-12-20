@@ -63,6 +63,7 @@ export function useAssistantSession(onProposed: () => Promise<void>, onUncertain
   const cursorRef = useRef(0);
   const activeSession = useRef<string | null>(null);
   const generation = useRef(0);
+  const sourceRevision = useRef(0);
   const nextPoll = useRef(0);
   const lastPoll = useRef(0);
   const doneRef = useRef(0);
@@ -105,7 +106,7 @@ export function useAssistantSession(onProposed: () => Promise<void>, onUncertain
     };
   }, [refreshSessions, setSessionId]);
 
-  const applyPoll = useCallback((poll: AssistantPoll) => {
+  const applyPoll = useCallback((poll: AssistantPoll, revision: number) => {
     const fresh = poll.events.filter((event) => event.seq > cursorRef.current);
     cursorRef.current = poll.cursor;
     if (fresh.length > 0) {
@@ -126,7 +127,8 @@ export function useAssistantSession(onProposed: () => Promise<void>, onUncertain
     setDoing(poll.doing);
     setUsage(poll.usage);
     setContext({ tokens: poll.context_tokens, window: poll.context_window });
-    setSources(poll.sources);
+    // A poll sent before a successful edit may still carry the old draft list.
+    if (revision === sourceRevision.current) setSources(poll.sources);
     setBackup(poll.backup);
     setJob(poll.job ?? null);
     setAmbiguousWorks(poll.ambiguous_works ?? []);
@@ -135,12 +137,13 @@ export function useAssistantSession(onProposed: () => Promise<void>, onUncertain
 
   const pollSession = useCallback(async (id: string, cursor: number) => {
     const version = generation.current;
+    const revision = sourceRevision.current;
     const ticket = ++nextPoll.current;
     const result = await assistantBridge.poll(id, cursor);
     if (activeSession.current !== id || generation.current !== version || result.cursor < cursorRef.current ||
         (result.cursor === cursorRef.current && ticket < lastPoll.current)) return;
     lastPoll.current = ticket;
-    applyPoll(result);
+    applyPoll(result, revision);
     return result;
   }, [applyPoll]);
 
@@ -276,18 +279,22 @@ export function useAssistantSession(onProposed: () => Promise<void>, onUncertain
       sessionId, original.id, next.core_relations ?? [], original.core_relations ?? [],
     );
     if (version !== generation.current) return;
+    sourceRevision.current++;
     setSources(current => current.map(item => item.id === source.id ? source : item));
     void catchUp();
   }, [sessionId, catchUp]);
 
   const changeSources = useCallback(
-    async (next: AssistantSource[]) => {
+    async (next: AssistantSource[], reportInDialog = false) => {
       if (!sessionId) {
         setSources(next);
         return;
       }
-      const result = await run(() => assistantBridge.setSources(sessionId, next));
-      if (result) {
+      const version = generation.current;
+      const save = () => assistantBridge.setSources(sessionId, next);
+      const result = reportInDialog ? await save() : await run(save);
+      if (result && version === generation.current) {
+        sourceRevision.current++;
         setSources(result.sources);
         setAmbiguousWorks(result.ambiguous_works ?? []);
       }
