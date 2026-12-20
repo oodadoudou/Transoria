@@ -58,6 +58,7 @@ Output format:
 - Before proposing an omission, locate the meaning in the full translation and neighbouring context, including paraphrases, merged sentences and shortened names. Add only a specific missing detail supported by the source. If already expressed, skip it.
 - <issue> is one of: {issues}.
 - For a name issue (a person, place or title), also give "term": the name as written in the source (without a source, as currently translated) and "term_to": its corrected form.
+- For a gender or pronoun issue, also give "who": the name, as written in the source or the records, of the person the changed words refer to, even when the paragraph leaves it out. Give a role only for someone never named.
 - Write <reason> in {target_language}.
 - Output nothing for items whose translation is correct. Output nothing else."""
 
@@ -96,6 +97,7 @@ class ReviewProposal:
     term: str = ""
     term_to: str = ""
     quotes: tuple[str, ...] = ()
+    who: str = ""
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,8 @@ class ReviewSuggestion:
     reference_id: str = ""
     # The fragments the edit says it rewrites, as quoted when it was made.
     quotes: tuple[str, ...] = ()
+    # For a gender or pronoun fix: whom the changed words refer to.
+    who: str = ""
 
     def to_dict(self) -> dict[str, object]:
         data = {
@@ -125,6 +129,8 @@ class ReviewSuggestion:
         }
         if self.term and self.term_to:
             data = {**data, "term": self.term, "term_to": self.term_to}
+        if self.who:
+            data = {**data, "who": self.who}
         if self.quotes:
             data = {**data, "quotes": list(self.quotes)}
         return {**data, "group": self.group} if self.group else data
@@ -237,6 +243,7 @@ def parse_review_reply(raw: str, *, items: Mapping[str, str]) -> list[ReviewProp
         else:
             continue
         term, term_to = (str(parsed.get(key) or "").strip() for key in ("term", "term_to"))
+        who = str(parsed.get("who") or "").strip()
         proposals[segment_id] = ReviewProposal(
             segment_id=segment_id,
             dst=text,
@@ -246,6 +253,8 @@ def parse_review_reply(raw: str, *, items: Mapping[str, str]) -> list[ReviewProp
             term=earlier.term if earlier is not None and earlier.term else term,
             term_to=earlier.term_to if earlier is not None and earlier.term else term_to,
             quotes=quotes,
+            # Two people changed in one paragraph leave no single person to state.
+            who=who if earlier is None or earlier.who == who else "",
         )
     return list(proposals.values())
 
@@ -371,6 +380,7 @@ def gate_proposal(
         term=proposal.term,
         term_to=proposal.term_to,
         quotes=proposal.quotes,
+        who=proposal.who,
     )
     if proposal.unplaced:
         return ReviewRejection(suggestion, ("fragment_not_found",))

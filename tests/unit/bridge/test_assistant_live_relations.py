@@ -90,7 +90,7 @@ def test_new_confirmations_and_concurrent_drafts_survive_next_batch(tmp_path):
     transport.responses.append(_text_reply("OK"))
     env.send_with("继续检查姓名", session_id=sid, mode="proofread")
     request = str(transport.captured[-1])
-    assert "윤하 → 允河 · 亲哥哥 → 민지" in request and "未确认关系线索" not in request
+    assert "윤하 → 允河 · 亲哥哥 → 민지" in request and "人物记录（" not in request
     assert len(transport.captured) == 2
 
 

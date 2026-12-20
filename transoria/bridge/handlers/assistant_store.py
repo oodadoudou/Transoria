@@ -18,14 +18,14 @@ from pathlib import Path
 from transoria.bridge.errors import BridgeError
 from transoria.llm.tools import ChatMessage
 from transoria.workflows.translation.review import duplicates_translated_sentence
-from transoria.workflows.translation.review_evidence import confirmed_facts, contradicts
+from transoria.workflows.translation.review_evidence import CharacterFact, character_facts, contradicted
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
 from transoria.workflows.assistant.books import matches_previous_edition
 from transoria.workflows.assistant.discussion import RequestSlots
 from transoria.workflows.assistant.holds import card_olds, group_legacy_questions
 from transoria.workflows.assistant.job import CoverageLedger, JobState
 from transoria.workflows.assistant.sampling import same_sample_request
-from transoria.workflows.assistant.relations import pending_cast, relation_rows
+from transoria.workflows.assistant.relations import is_other_identity, pending_cast, relation_rows
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.storage import StorageError, read_json as _read_json, write_json as _write_json
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
@@ -87,6 +87,21 @@ def _bulk_choice(item: Mapping[str, object]) -> str:
                 or str(item.get("dst") or "").replace(parts[0], parts[1], 1) != choice):
             return ""
     return choice
+
+
+def recorded_genders(source: Mapping[str, object]) -> dict[CharacterFact, str]:
+    """Each gender on record for a book, with the quote it rests on when the user has not confirmed it."""
+    facts = {fact: "" for fact in character_facts(relation_rows(source.get("core_relations")))}
+    for row in pending_cast(source):
+        facts.update({fact: row["quote"] for fact in character_facts([row])})
+    return facts
+
+
+def gender_conflict(facts: Mapping[CharacterFact, str], entry: Mapping[str, object]) -> list[str]:
+    before, after, src, reason, who = (str(entry.get(key) or "") for key in
+                                       ("original_dst", "suggested_dst", "src", "reason", "who"))
+    return [" · ".join(filter(None, (fact.names[0], fact.evidence, facts[fact])))
+            for fact in contradicted(tuple(facts), before, after, src, reason, who)]
 
 
 def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, object]]:
@@ -304,6 +319,7 @@ class Session:
                 known_hashes.add(digest)
             source = {**record, "id": str(self.next_source)}
             source.pop("relation_drafts", None)
+            source.pop("cast_surveyed", None)
             self.sources.append(source)
             self.next_source += 1
         self.sources, _ambiguous = suggest_workspace_roles(self.sources)
@@ -340,6 +356,7 @@ class Session:
         for item in self.sources:
             if before.get(item["id"]) != (item.get("pair_with"), item.get("path"), item.get("role")):
                 item.pop("relation_drafts", None)
+                item.pop("cast_surveyed", None)
             elif item.get("relation_drafts"):
                 item["relation_drafts"] = pending_cast(item)
         return skipped
@@ -509,13 +526,13 @@ class SessionStore:
         # A newly confirmed name must also protect against older pending edits in "accept all".
         confirmed: dict[tuple[str, str], set[str]] = {}
         protected: dict[str, set[str]] = {}
-        genders = {}
+        genders = {str(source["id"]): recorded_genders(source) for source in session.sources}
         for source in session.sources:
-            genders[str(source["id"])] = confirmed_facts(relation_rows(source.get("core_relations")))
-            for row in [*relation_rows(source.get("core_relations")), *relation_rows(source.get("relation_drafts"))]:
-                if row["related"] and re.search(r"别名|昵称|化名|误称|错称|外号|假名|临时身份|alias|nickname|pseudonym", row["relation"], re.I):
+            settings, drafts = relation_rows(source.get("core_relations")), pending_cast(source)
+            for row in [*settings, *drafts]:
+                if is_other_identity(row):
                     protected.setdefault(str(source["id"]), set()).update(filter(None, (row["name"], row["translation"])))
-            for row in relation_rows(source.get("core_relations")):
+            for row in settings:
                 if row["translation"]:
                     confirmed.setdefault((str(source["id"]), row["name"]), set()).add(row["translation"])
         by_book: dict[str, list[tuple[str, str]]] = {}
@@ -532,9 +549,7 @@ class SessionStore:
             removed.update(word for name, word in by_book.get(str(item.get("source")), ())
                            if (name in (item.get("src") or "") or not item.get("src"))
                            and len(word) >= 2 and before.count(word) > after.count(word))
-            src, cited = str(item.get("src") or ""), str(item.get("reason") or "")
-            removed.update(f"{fact.names[0]} · {fact.evidence}" for fact in genders.get(str(item.get("source")), ())
-                           if contradicts(fact, before, after, src, cited))
+            removed.update(gender_conflict(genders.get(str(item.get("source")), {}), item))
             if removed:
                 item["core_conflict"] = " / ".join(sorted(removed))
             if not item.get("term_to"):

@@ -227,6 +227,8 @@ export function Chat({
                   ? m.loading
                   : doing.what === "compacting"
                     ? m.compacting
+                  : doing.what === "cast"
+                    ? m.readingCast
                     : m.awaitingModel}
           </span>
           {doing.total ? (

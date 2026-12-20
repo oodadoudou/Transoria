@@ -1644,6 +1644,7 @@ export const en: Messages = {
     thinking: "Thinking",
     loading: "Loading sources",
     compacting: "Compacting context",
+    readingCast: "Reading up on the characters",
     compacted: "Context compacted",
     tools: {
       overview: "Overview",

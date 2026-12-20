@@ -358,8 +358,9 @@ export function AssistantPage() {
 
   const resolveUncertainty = async (
     uid: string,
-    action: "keep" | "edit" | "decide_term",
+    action: "keep" | "edit" | "decide_term" | "confirm_relation",
     extra?: {
+    relation?: string;
     dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global";
     same_person?: boolean;
   },

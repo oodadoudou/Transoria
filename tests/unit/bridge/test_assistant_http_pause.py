@@ -46,6 +46,7 @@ def test_http_errors_pause_on_21_and_resume_only_gaps(tmp_path, monkeypatch, mod
 
 def test_provider_pause_drains_concurrent_success(tmp_path, monkeypatch):
     monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 2)
+    monkeypatch.setattr("transoria.workflows.assistant.job.SURVEY_MIN_SEGMENTS", 10_000)
 
     class LateSuccess(QueuedTransport):
         async def execute(self, *args, **kwargs):

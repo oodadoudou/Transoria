@@ -1120,6 +1120,7 @@ export interface Messages {
     thinking: string;
     loading: string;
     compacting: string;
+    readingCast: string;
     compacted: string;
     tools: Record<"overview" | "search" | "read" | "list_flags" | "glossary" | "term_usage" | "scan_translation" | "glossary_check" | "batch_review" | "chapters" | "review_job" | "propose_edits" | "replace_text" | "table_read" | "table_edit" | "epub_check" | "epub_fix" | "update_plan" | "ask_user" | "propose_note" | "record_uncertainty", string>;
     core: {

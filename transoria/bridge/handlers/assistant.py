@@ -40,7 +40,9 @@ from transoria.bridge.handlers.assistant_log import (
     SessionLog, record_checks, record_passages, record_storage_error, request_log,
 )
 from transoria.bridge.handlers.assistant_refusals import handle_refusal, reopen_refusals
-from transoria.bridge.handlers.assistant_store import RECHECKS_FILE, Session, SessionStore, now, visible_uncertainties
+from transoria.bridge.handlers.assistant_store import (
+    RECHECKS_FILE, Session, SessionStore, gender_conflict, now, recorded_genders, visible_uncertainties,
+)
 from transoria.llm.client import LlmRequestError
 from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
@@ -70,9 +72,14 @@ from transoria.workflows.assistant.holds import (
 )
 from transoria.workflows.assistant.recheck import Rechecks, certain_rename
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
-from transoria.workflows.assistant.relations import draft_relations, grounded_cast, merge_cast, pending_cast, relation_lines, relation_rows
+from transoria.workflows.assistant.relations import (
+    MAX_ROWS, draft_relations, gender_conflicts, grounded_cast, is_gender, merge_cast, pending_cast, record_lines, relation_rows,
+    same_person,
+)
+from transoria.workflows.assistant.survey import survey_cast
+from transoria.workflows.translation.review_evidence import mentions, recorded_names
 from transoria.workflows.assistant.recurring import RecurringEdits
-from transoria.workflows.assistant.sample_index import protected_term
+from transoria.workflows.assistant.sample_index import paired, protected_term
 from transoria.workflows.assistant.renames import is_rename, name_conflict, name_renames, title_change
 from transoria.workflows.assistant.sampling import same_sample_request, sample_request, sample_update
 from transoria.workflows.assistant.session import (
@@ -107,6 +114,7 @@ MAX_MESSAGE_CHARS = 20_000
 TITLE_CHARS = 40
 MAX_IDENTITY_CHARS = 4_000
 MAX_REPORTED = 30
+MAX_BRIEF_RECORDS = 8
 SHORT_CHARS = 80
 TABLE_SUFFIXES = (".xlsx",)
 
@@ -406,6 +414,26 @@ def _standards(questions, decisions, book: str) -> dict[str, str]:
 
 def _place(segment: Segment) -> dict[str, object]:
     return {"segment_id": segment.segment_id, "ref_segment_id": segment.ref_segment_id, "src": segment.src, "dst": segment.dst}
+
+
+def _gender_question(first: Mapping[str, object], other: Mapping[str, object]) -> UncertaintyProposal:
+    name = first["name"] + (f"（{first['translation']}）" if first["translation"] else "")
+    return UncertaintyProposal(
+        segment_id=str(first["evidence_id"]), question=f"「{name}」的性别以哪条原文为准？",
+        reason="；".join(f"{row['relation']}：「{row['quote']}」" for row in (first, other)), relations=(first, other),
+    )
+
+
+def _close_settled(questions: Sequence[dict[str, object]], source: Mapping[str, object]) -> bool:
+    """Close gender questions about a person whose gender the user has just confirmed."""
+    confirmed = [row for row in relation_rows(source.get("core_relations")) if is_gender(row)]
+    closed = False
+    for item in questions:
+        if item.get("status") != "open" or not item.get("relations") or item.get("source") != source["id"]:
+            continue
+        if row := next((row for row in confirmed if any(same_person(row, known) for known in item["relations"])), None):
+            item["status"], item["resolution"], closed = "relation_confirmed", f"{row['name']} · {row['relation']}", True
+    return closed
 
 
 def _awaiting_terms(questions, decisions) -> bool:
@@ -841,6 +869,16 @@ def build_assistant_handlers(
                 key = (item.segment_id, item.question)
                 if key in existing_keys:
                     continue
+                if item.relations:
+                    # One question per person, whichever of their records comes first this time.
+                    book = item.segment_id.split("/", 1)[0]
+                    with session.lock:
+                        known = [row for row in relation_rows(session.source(book).get("core_relations")) if is_gender(row)]
+                    for q in items:
+                        if q.get("source") == book and q.get("status") in {"open", "kept"}:
+                            known.extend(q.get("relations") or ())
+                    if any(same_person(row, other) for row in item.relations for other in known):
+                        continue
                 segment = workspace.get(item.segment_id)
                 if item.context_quote:
                     neighbor = workspace.get(item.context_segment_id)
@@ -890,6 +928,7 @@ def build_assistant_handlers(
                         "candidates": list(item.candidates),
                         **({"consistency": True} if item.consistency else {}),
                         **({"claim": item.claim} if item.claim else {}),
+                        **({"relations": [dict(row) for row in item.relations]} if item.relations else {}),
                         **({"usages": [dict(row) for row in item.usages]} if item.usages else {}),
                         **({"places": [_place(workspace.get(sid)) for sid in item.others]} if item.others else {}),
                         **({"term": item.term} if item.term else {}),
@@ -930,9 +969,13 @@ def build_assistant_handlers(
                 rows = []
                 for row in pending_cast(source):
                     segment = workspace.get(row["evidence_id"])
-                    if (segment and segment.book == book_id and row["quote"] in (segment.src if row["basis"] == "src" else segment.dst)
-                            and row["translation"] in segment.dst):
+                    if (not segment or segment.book != book_id
+                            or row["quote"] not in (segment.src if row["basis"] == "src" else segment.dst)):
+                        continue
+                    if row["translation"] in segment.dst or workspace.spelling_count(book_id, row["name"], row["translation"]):
                         rows.append(row)
+                    elif is_gender(row):
+                        rows.append({**row, "translation": ""})
                 cast[book_id] = rows
                 if source.get("relation_drafts"):
                     source["relation_drafts"] = rows
@@ -945,6 +988,9 @@ def build_assistant_handlers(
                         source["relation_drafts"] = pending_cast({**source, "relation_drafts": cast[key]})
                         cast[key] = source["relation_drafts"]
             store.persist(session)
+            questions = [_gender_question(*pair) for key in sorted(changed) for pair in gender_conflicts(cast[key])]
+            if questions:
+                save_uncertainties(session, workspace, questions)
 
         def save_cast(records: Sequence[tuple[str, ...]]) -> None:
             changed = set()
@@ -961,6 +1007,55 @@ def build_assistant_handlers(
                         changed.add(segment.book)
             if changed:
                 publish_cast(changed)
+
+        async def survey(book: str, on_usage) -> None:
+            with session.lock:
+                source = session.source(book)
+                if source.get("cast_surveyed") is True:
+                    return
+                cast[book] = pending_cast(source)
+            rows = [row for row in workspace.book_segments(book) if paired(row)]
+            if not rows:
+                return
+            with session.lock:
+                # Replacing the book or its pairing removes this mark, and with it the claim to the result.
+                source["cast_surveyed"] = "running"
+            emit(session, "doing", {"what": "cast"})
+            request, started, spent = uuid.uuid4().hex[:12], time.monotonic(), []
+
+            def counted(usage: TokenUsage) -> None:
+                spent.append(usage)
+                on_usage(usage)
+
+            def finished(event: str, **extra) -> None:
+                store.log_review(session, {"id": request, "event": event, "seconds": round(time.monotonic() - started, 1),
+                                           **sum(spent, TokenUsage()).to_dict(), **extra})
+
+            store.log_review(session, {"id": request, "event": "sent", "job": session.activity.get("job_id", ""),
+                                       "reason": "cast", "targets": []})
+            try:
+                with SessionLog(session, "review", request).scope():
+                    records = await survey_cast(client, model, rows, counted)
+            except BaseException as exc:
+                if isinstance(usage := getattr(exc, "usage", None), TokenUsage):
+                    counted(usage)
+                finished("failed", code=getattr(exc, "code", "") or type(exc).__name__)
+                with session.lock:
+                    source = session.source(book)
+                    if source.pop("cast_surveyed", None) and isinstance(exc, ValueError):
+                        # The model cannot answer in this form; asking on every resume would only spend tokens.
+                        source["cast_surveyed"] = True
+                raise
+            finished("done")
+            with session.lock:
+                source = session.source(book)
+                if source.get("cast_surveyed") != "running":
+                    return
+                source["cast_surveyed"] = True
+                cast[book] = pending_cast(source)
+            for record in records:
+                cast[book] = merge_cast(cast[book], record)
+            publish_cast({book})
 
         def suggest_attested_names(book: str, outcome: ReviewBatchOutcome) -> None:
             # The proposed edit itself is never evidence. Require independent, already translated occurrences.
@@ -1017,15 +1112,18 @@ def build_assistant_handlers(
                 cast[first.book] = pending_cast(session.source(first.book))
             info = workspace.books[first.book]
             if info.core_relations:
-                brief += "\n本书用户确认的核心关系（优先于未确认线索）： " + "；".join(info.core_relations)
+                brief += "\n本书用户确认的核心关系（优先于人物记录）： " + "；".join(info.core_relations)
             collect = not select and "name" in issues and not session.steering
-            if collect:
-                confirmed = {name for name, _ in workspace.books[first.book].core_names}
-                text = "\n".join(workspace.segments[pos].src or workspace.segments[pos].dst for pos in positions)
-                relevant = [row for row in cast[first.book] if row["name"] not in confirmed and row["relation"]
-                            and (row["name"] in text or (row["related"] and row["related"] in text))]
+            if not select:
+                text = "\n".join(f"{workspace.segments[pos].src}\n{workspace.segments[pos].dst}" for pos in positions)
+                gendered = {name for row in cast[first.book] if is_gender(row) for name in recorded_names(row)}
+                relevant = [row for row in cast[first.book] if row["relation"]
+                            and mentions(text, filter(None, (*recorded_names(row), row["related"])), gendered)]
                 if relevant:
-                    brief += "\n未确认关系线索，仅供核对，勿据此改名或判断性别：" + "；".join(relation_lines(relevant[:4]))
+                    relevant.sort(key=lambda row: not is_gender(row))
+                    brief += ("\n人物记录（依据所附引文整理，用户尚未确认）。人物的性别、亲属和长幼以引文为依据，不因译文的代词另作判断；"
+                              "本段原文与记录冲突时提出存疑，不直接改写；互相矛盾的记录不作依据：\n"
+                              + "\n".join(record_lines(relevant[:MAX_BRIEF_RECORDS])))
             request, started, spent = request or uuid.uuid4().hex[:12], time.monotonic(), []
             if recurring:
                 with session.store_lock:
@@ -1108,7 +1206,7 @@ def build_assistant_handlers(
             })
             return outcome
 
-        return Reviewer(review=review_group, concurrency=effective_concurrency_limit(model), save_cast=save_cast)
+        return Reviewer(review=review_group, concurrency=effective_concurrency_limit(model), save_cast=save_cast, survey=survey)
 
     def feedback(session: Session) -> str:
         """What the user rejected or undid since the model's last turn, told once."""
@@ -2009,6 +2107,7 @@ def build_assistant_handlers(
                 or len(expected) != len(relation_rows(expected))):
             raise BridgeError.invalid_argument("请检查关系表的名称、长度和类型。", field="rows")
         with session.store_lock:
+            items, decisions = store.read_uncertainties(session)
             with session.lock:
                 source = session.source(bid)
                 if source.get("role") != "target" or source.get("kind") not in {"task", "epub", "txt"}:
@@ -2021,6 +2120,8 @@ def build_assistant_handlers(
                 source["relation_drafts"] = pending_cast(source)
                 session.updated_at = now()
                 result = dict(source)
+            if _close_settled(items, result):
+                store.write_uncertainties(session, items, decisions)
             store.persist(session)
         return {"source": result}
 
@@ -2035,6 +2136,10 @@ def build_assistant_handlers(
             skipped = session.update_sources([dict(item) for item in raw if isinstance(item, Mapping)])
             sources = [dict(item) for item in session.sources]
         _, ambiguous = suggest_workspace_roles(sources)
+        with session.store_lock:
+            items, decisions = store.read_uncertainties(session)
+            if any([_close_settled(items, source) for source in sources]):
+                store.write_uncertainties(session, items, decisions)
         store.persist(session)
         return {"sources": sources, "skipped_duplicates": skipped, "ambiguous_works": ambiguous}
 
@@ -2110,6 +2215,10 @@ def build_assistant_handlers(
             src["path"] = str(new_path)
             src["label"] = new_path.name
             src["content_hash"] = new_hash
+            if old_hash != new_hash:
+                for book in session.sources:
+                    if source_id in (book["id"], book.get("pair_with")):
+                        book.pop("cast_surveyed", None)
             updated = dict(src)
         store.persist(session)
         stale_proposals = _reverify_book_after_change(session, source_id, new_hash) if hash_changed else 0
@@ -2243,6 +2352,8 @@ def build_assistant_handlers(
             proposals, rejected = store.read_proposals(session)
             waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
             variants = name_variants([*proposals, *waiting])
+            with session.lock:
+                genders = {str(source["id"]): recorded_genders(source) for source in session.sources}
             entries = []
             for item in visible_uncertainties(questions):
                 row = snapshots.get(item["id"])
@@ -2270,6 +2381,7 @@ def build_assistant_handlers(
                                for src, dst in workspace.books[seg.book].core_names)
                         or any((word, name) != (term, choice) and not _vouched(workspace, seg.book, word, name)
                                for word, name in introduced(entry, variants))
+                        or gender_conflict(genders[seg.book], entry)
                         or any(_same_change(entry, old) for old in [*waiting, *rejected])):
                     continue
                 entry.update(id="unc-" + item["id"], quotes=[])
@@ -2350,8 +2462,8 @@ def build_assistant_handlers(
     def resolve_one(session: Session, payload: Mapping[str, object]) -> dict[str, object]:
         uid = expect_string(payload, "id")
         action = str(payload.get("action") or "")
-        if action not in {"keep", "edit", "decide_term"}:
-            raise BridgeError.invalid_argument("action must be keep, edit or decide_term.", field="action")
+        if action not in {"keep", "edit", "decide_term", "confirm_relation"}:
+            raise BridgeError.invalid_argument("action must be keep, edit, decide_term or confirm_relation.", field="action")
         result = ApplyResult()
         released = 0
         with session.store_lock:
@@ -2364,6 +2476,21 @@ def build_assistant_handlers(
             if action == "keep":
                 target_item["status"] = "kept"
                 target_item["resolution"] = "kept"
+            elif action == "confirm_relation":
+                chosen = next((row for row in relation_rows(target_item.get("relations"))
+                               if row["relation"] == payload.get("relation")), None)
+                if chosen is None:
+                    raise BridgeError.invalid_argument("请选择卡片中的一条记录。", field="relation")
+                with session.lock:
+                    source = session.source(str(target_item["source"]))
+                    rows = [row for row in relation_rows(source.get("core_relations"))
+                            if not (is_gender(row) and same_person(row, chosen))]
+                    if len(rows) >= MAX_ROWS:
+                        raise BridgeError.invalid_argument(f"核心关系最多 {MAX_ROWS} 条，请先移除不需要的条目。", field="relation")
+                    session.edit_revision += 1
+                    source["core_relations"] = [*rows, chosen]
+                    source["relation_drafts"] = pending_cast(source)
+                    _close_settled(items, source)
             elif action == "edit":
                 source_id = str(target_item.get("source") or "")
                 with session.lock:

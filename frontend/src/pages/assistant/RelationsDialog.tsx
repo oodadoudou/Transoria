@@ -194,7 +194,7 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
                     {(["person", "organization", "term"] as const).map(kind => <option key={kind} value={kind}>{c[kind]}</option>)}
                   </select>
                   {fields.map(field => <input disabled={busy} key={field} aria-label={c[field]} className={styles.termInput} value={row[field]}
-                    maxLength={160} onChange={event => update(index, { [field]: event.target.value })} />)}
+                    maxLength={160} onChange={event => update(index, { [field]: event.target.value, ...(field === "name" && { aliases: undefined }) })} />)}
                   <button type="button" disabled={busy} className={styles.dialogClose} aria-label={c.remove}
                     onClick={() => setRows(current => current.filter((_, i) => i !== index))}><X size={14} /></button>
                 </div>

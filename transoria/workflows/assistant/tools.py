@@ -88,6 +88,8 @@ class UncertaintyProposal:
     others: tuple[str, ...] = ()
     # The same rewording doubted in several places shares one card.
     claim: str = ""
+    # For a question about a character: the records that disagree, one of which the user confirms.
+    relations: tuple[Mapping[str, object], ...] = ()
 
 
 Proposal = ReviewSuggestion | RowProposal | OpProposal
@@ -256,6 +258,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                     "items": _object(
                         {"segment_id": _STR, "old": _STR, "new": _STR, "issue": _ISSUE, "reason": _STR,
                          "term": {**_STR, "description": "For a name issue: the name as in the source, or as currently translated without one."},
+                         "who": {**_STR, "description": "For a gender or pronoun issue: the name, as in the source, of the person the changed words refer to."},
                          "ref_id": {**_STR, "description": "For a source-based fix using a possible original, cite its ID."},
                          "ref_quote": {**_STR, "description": "Exact quote from that candidate, required with ref_id."},
                          "term_to": {**_STR, "description": "For a name issue: the corrected name."}},
@@ -802,7 +805,7 @@ def _term_usage(workspace: Workspace, arguments: Mapping[str, object]) -> ToolOu
 
 def _gated(
     workspace: Workspace, segment: Segment, dst: str, issue: str, reason: str, term: tuple[str, str] = ("", ""),
-    quotes: tuple[str, ...] = (),
+    quotes: tuple[str, ...] = (), who: str = "",
 ) -> ReviewSuggestion | ReviewRejection | None:
     source_language, target_language = workspace.languages(segment)
     return gate_proposal(
@@ -814,6 +817,7 @@ def _gated(
             term=term[0].strip(),
             term_to=term[1].strip(),
             quotes=quotes,
+            who=who.strip(),
         ),
         ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst),
         glossary=workspace.matched_terms(segment.src, segment.book),
@@ -862,7 +866,7 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
         raise ValueError("edits must be a non-empty list")
     if len(raw_edits) > MAX_EDITS_PER_CALL:
         raise ValueError(f"at most {MAX_EDITS_PER_CALL} edits per call")
-    drafts: list[tuple[Segment, str, str, str, tuple[str, str], tuple[str, ...]]] = []
+    drafts: list[tuple[Segment, str, str, str, tuple[str, str], tuple[str, ...], str]] = []
     lines: list[str] = []
     for raw in raw_edits:
         if not isinstance(raw, Mapping):
@@ -901,12 +905,13 @@ def _propose_edits(workspace: Workspace, arguments: Mapping[str, object]) -> Too
             )
             lines.append(f"{segment_id}: {problem}. Current translation: {text}")
             continue
-        drafts.append((segment, text, issue, str(raw.get("reason", "")), term, (str(raw.get("old", "")),)))
+        drafts.append((segment, text, issue, str(raw.get("reason", "")), term, (str(raw.get("old", "")),),
+                       str(raw.get("who") or "")))
     suggestions: list[ReviewSuggestion] = []
     rejections: list[ReviewRejection] = []
-    for segment, text, issue, reason, term, quotes in drafts:
+    for segment, text, issue, reason, term, quotes, who in drafts:
         segment_id = segment.segment_id
-        outcome = _gated(workspace, segment, text, issue, reason, term, quotes)
+        outcome = _gated(workspace, segment, text, issue, reason, term, quotes, who)
         if outcome is None:
             lines.append(f"{segment_id}: unchanged, dropped")
         elif isinstance(outcome, ReviewRejection):

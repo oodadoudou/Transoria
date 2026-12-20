@@ -20,6 +20,7 @@ from transoria.workflows.assistant import sampling
 from transoria.workflows.assistant.holds import decision_lines
 from transoria.workflows.assistant.sample_index import paired
 from transoria.workflows.assistant.session import (
+    TurnUsage,
     MAX_STEPS_PER_TURN,
     RecheckHooks,
     ReviewPool,
@@ -40,6 +41,8 @@ from transoria.workflows.assistant.workspace import Workspace
 MAX_PARALLEL_UNITS = 8
 MAX_UNIT_SEGMENTS = 400
 MAX_UNIT_RETRIES = 3
+# A shorter review does not repay reading up on the characters first.
+SURVEY_MIN_SEGMENTS = 200
 MAX_PROVIDER_ERRORS = 20
 MAX_RELAYS_PER_UNIT = 4
 MAX_NO_PROGRESS_ROUNDS = 2
@@ -1010,6 +1013,28 @@ async def run_job(
             if questions:
                 context.save_uncertainties(questions)
 
+    async def survey_cast() -> None:
+        """A batch sees only its own paragraphs, so a long review first learns who the characters are."""
+        survey = context.reviewer.survey if context.reviewer else None
+        if survey is None or job.issues and not {"name", "gender", "address"} & set(job.issues):
+            return
+
+        def count(usage: TokenUsage) -> None:
+            context.emit("usage", {**TurnUsage(usage.input_tokens, usage.output_tokens, usage.cached_input_tokens).to_dict(),
+                                   "phase": "cast"})
+
+        for book in sorted(target_ids):
+            waiting = sum(len(_uncovered_ids(job, unit, _unit_segment_ids(unit, context.workspace)))
+                          for unit in job.units if unit.book_id == book)
+            if waiting < SURVEY_MIN_SEGMENTS or context.should_stop() or _check_budget(job, get_tokens_used):
+                continue
+            try:
+                await survey(book, count)
+            except (LlmRequestError, ValueError) as exc:
+                # The review still works from nearby paragraphs; the next run tries again.
+                context.emit("warning", {"message": f"人物关系整理未完成：{str(exc)[:200]}"})
+
+    await survey_cast()
     ask_about_spellings()
     if waiting_for_terms():
         return job

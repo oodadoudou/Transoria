@@ -361,11 +361,14 @@ async def review_positions(
             "\nPreserve intentional misnamings, dialect, nicknames and temporary identities. Check the speaker and scene. "
             "Never normalize these to the legal name. While reviewing, record explicit core characters and "
             "their relationships even when the translation is correct. When supported, add up to two JSON lines "
-            '{"cast":["id","name","translation","relation","related"]} before the final receipt or after OK. '
+            '{"cast":["id","name","translation","relation","related","quote"]} before the final receipt or after OK. '
             "Copy names verbatim from the same target paragraph's src (dst if no src), translation from dst. "
             "Relation describes name relative to related in a few words (alias first for a nickname or pseudonym). "
+            "When src itself states a character's gender, set relation to 男性 or 女性, leave related empty, "
+            "and copy the stating words from src into quote; otherwise leave quote empty. "
+            "A translated pronoun, nickname, looks, clothing, job or romance never states a gender. "
             "Leave unknown fields empty. "
-            "No inference from co-occurrence. Skip routine mentions."
+            "No inference from co-occurrence. Skip routine mentions and facts the instructions already record."
         )
     candidates = {key: text for item in items for key, text in item.candidates}
     if candidates:
@@ -432,8 +435,8 @@ async def review_positions(
                 findings.append(line)
                 continue
             fields = record["cast"]
-            if (len(cast) < 2 and isinstance(fields, list) and len(fields) == 5
-                    and all(isinstance(v, str) and len(v) <= 64 for v in fields) and fields[0] in by_id):
+            if (len(cast) < 2 and isinstance(fields, list) and len(fields) in (5, 6)
+                    and all(isinstance(v, str) for v in fields) and max(map(len, fields[:5])) <= 64 and fields[0] in by_id):
                 cast.append(tuple(v.strip() for v in fields))
         edit_reply = "\n".join(findings).strip()
     questions: list[ContextQuestion] = []

@@ -111,6 +111,8 @@ class Reviewer:
     review: Callable[..., Awaitable[ReviewBatchOutcome]]
     concurrency: int = 4
     save_cast: Callable[[Sequence[tuple[str, ...]]], None] | None = None
+    # survey(book, on_usage): record the main characters from the whole source, once per book
+    survey: Callable[[str, Callable[[TokenUsage], None]], Awaitable[None]] | None = None
 
 
 Steering = tuple[tuple[int, str], ...]

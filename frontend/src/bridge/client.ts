@@ -653,7 +653,8 @@ export interface AssistantUncertainty {
   evidence?: string;
   replacements?: string[];
   id: string;
-  status: "open" | "kept" | "edited" | "term_decided";
+  status: "open" | "kept" | "edited" | "term_decided" | "relation_confirmed";
+  relations?: CoreRelation[];
   at: string;
   source: string;
   source_label: string;
@@ -757,6 +758,7 @@ export interface CoreRelation {
   related: string;
   quote: string;
   basis?: "src" | "dst";
+  aliases?: string[];
 }
 
 export interface AssistantSource {
@@ -808,7 +810,7 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
     pending_steering?: number;
     silent_seconds?: number;
     text?: string;
-    what?: "reply" | "thinking" | "tool" | "loading" | "compacting" | "job";
+    what?: "reply" | "thinking" | "tool" | "loading" | "compacting" | "job" | "cast";
     tool?: AssistantTool;
     unit?: string;
     label?: string;
@@ -1080,8 +1082,9 @@ export const assistantBridge = {
   resolveUncertainty(
     sessionId: string,
     id: string,
-    action: "keep" | "edit" | "decide_term",
+    action: "keep" | "edit" | "decide_term" | "confirm_relation",
     extra?: {
+      relation?: string;
       dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global";
       same_person?: boolean;
     },

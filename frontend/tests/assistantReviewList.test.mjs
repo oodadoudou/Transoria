@@ -64,3 +64,17 @@ test("the card being read and the card last selected are drawn wherever they are
   assert.match(html, /data-unit="p1700"/);
   assert.ok(cards(html) <= 20);
 });
+
+test("a gender question offers each record with its source sentence and nothing to edit or rename", () => {
+  const row = (relation, quote) => ({ kind: "person", name: "윤하", translation: "允河", relation, related: "", quote, basis: "src" });
+  const item = { ...question(1), relations: [row("男性", "남자인 윤하"), row("女性", "여자인 윤하")] };
+  const props = { initialTab: "uncertainties", onResolveUncertainty() {} };
+  const html = draw({ ...props, uncertainties: [item] });
+  for (const text of ["男性", "남자인 윤하", "女性", "여자인 윤하"]) assert.ok(html.includes(text), text);
+  const actions = (markup) => markup.match(/<article[\s\S]*<\/article>/)[0].match(/aria-label="[^"]*"/g);
+  const plain = draw({ ...props, uncertainties: [question(1)] });
+  assert.ok(!html.includes("译文1"));
+  assert.equal(actions(html).filter((label) => actions(plain).includes(label)).length, actions(plain).length - 2);
+  const closed = draw({ ...props, uncertainties: [{ ...item, status: "relation_confirmed", resolution: "윤하 · 男性" }] });
+  assert.ok(closed.includes("已确认") || closed.includes("Confirmed"));
+});

@@ -17,8 +17,9 @@ import styles from "./Panels.module.css";
 
 export type ResolveUncertainty = (
   id: string,
-  action: "keep" | "edit" | "decide_term",
+  action: "keep" | "edit" | "decide_term" | "confirm_relation",
   extra?: {
+    relation?: string;
     dst?: string; term_src?: string; term_dst?: string; note?: string; work?: string; scope?: "work" | "global";
     same_person?: boolean;
   },
@@ -597,11 +598,14 @@ function UncertaintyCard({
         ? m.resolvedEdited
         : item.status === "term_decided"
           ? m.resolvedTerm
-          : "";
+          : item.status === "relation_confirmed"
+            ? m.confirmed
+            : "";
 
   const replacements = item.replacements ?? [];
   const edited = item.status === "edited" && !!item.resolution;
   const options = (edited ? [item.resolution!] : item.status === "open" ? replacements : []).filter(text => text !== item.dst);
+  const relations = item.relations ?? [];
   const candidates = item.candidates.filter(text => text !== item.dst && !repeatsReplacement(text, item.dst, options));
   const evidence = item.evidence?.trim();
   const quotes = [evidence && !item.dst.includes(evidence) ? evidence : "", item.context_quote?.trim() ?? ""].filter(Boolean);
@@ -620,19 +624,25 @@ function UncertaintyCard({
         <span className={styles.cardActions}>
           {!isRange && <AskButton threadKey={"question:" + item.id + ":" + item.segment_id} />}
           {resolve && <>
-            {!alignment && <Action label={m.decideTerm} disabled={busy} onClick={() => setMode("term")}><BookA size={14} /></Action>}
-            {!isRange && <Action label={m.manualEdit} disabled={busy} onClick={() => setMode("edit")}><EditIcon size={14} /></Action>}
+            {!alignment && !relations.length && <Action label={m.decideTerm} disabled={busy} onClick={() => setMode("term")}><BookA size={14} /></Action>}
+            {!isRange && !relations.length && <Action label={m.manualEdit} disabled={busy} onClick={() => setMode("edit")}><EditIcon size={14} /></Action>}
             <Action label={m.keepAsIs} disabled={busy} onClick={() => resolve(item.id, "keep")}><CloseIcon size={14} /></Action>
           </>}
         </span>
       </div>
 
       <dl className={styles.doubtText}>
-        {!!item.src?.trim() && <div>
+        {relations.map(row => <div key={row.relation} className={styles.doubtFix}>
+          <dt>{row.relation}</dt>
+          <dd>{row.quote}</dd>
+          {resolve && <Action label={m.accept} primary disabled={busy}
+            onClick={() => resolve(item.id, "confirm_relation", { relation: row.relation })}><CheckIcon size={14} /></Action>}
+        </div>)}
+        {!relations.length && !!item.src?.trim() && <div>
           <dt>{m.doubtSource}</dt>
           <dd className={styles.doubtSrc}>{item.src}</dd>
         </div>}
-        {item.dst && <div>
+        {!relations.length && item.dst && <div>
           <dt>{m.doubtTranslation}</dt>
           <dd>{removed ? <>{removed[0]}<del>{removed[1]}</del>{removed[2]}</> : item.dst}</dd>
         </div>}
@@ -651,7 +661,7 @@ function UncertaintyCard({
         </div>}
       </dl>
 
-      {item.reason && <details className={styles.doubtReason}>
+      {item.reason && !relations.length && <details className={styles.doubtReason}>
         <summary><strong>{m.doubtReason}</strong>{item.reason}</summary>
         {item.missing_evidence && <p><strong>{m.missingEvidence}</strong>{item.missing_evidence}</p>}
         {quotes.map(text => <blockquote key={text}>{text}</blockquote>)}

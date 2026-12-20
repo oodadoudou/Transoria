@@ -1600,6 +1600,7 @@ export const zh: Messages = {
     thinking: "思考中",
     loading: "读取资料",
     compacting: "压缩上下文",
+    readingCast: "整理人物关系",
     compacted: "上下文已压缩",
     tools: {
       overview: "概览",

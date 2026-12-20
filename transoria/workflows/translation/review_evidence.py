@@ -1,9 +1,9 @@
-"""Facts the user confirmed, and structural checks on an edit. What the text means is the reviewer's judgement."""
+"""Recorded facts about characters, and structural checks on an edit. What the text means is the reviewer's judgement."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from os.path import commonprefix
@@ -22,24 +22,73 @@ _TITLE = re.compile("|".join(_TITLES))
 _ZH_PRONOUN = re.compile("[他她它祂]")
 
 
-def confirmed_facts(rows: Iterable[dict[str, str]]) -> tuple[CharacterFact, ...]:
-    # Only explicit, user-confirmed attributes. Never derive gender from a relationship's other party.
-    tags = {"男": "他", "男性": "他", "男主": "他", "男主角": "他", "남자": "他", "male": "他",
+_GENDERS = {"男": "他", "男性": "他", "男主": "他", "男主角": "他", "남자": "他", "male": "他",
             "女": "她", "女性": "她", "女主": "她", "女主角": "她", "여자": "她", "female": "她"}
-    return tuple(CharacterFact(tuple(filter(None, (row["name"], row["translation"]))), tags[row["relation"].lower()], row["relation"])
-                 for row in rows if row["kind"] == "person" and row["relation"].lower() in tags)
 
 
-def contradicts(fact: CharacterFact, before: str, after: str, src: str, reason: str) -> bool:
-    """Whether an edit gives a person the gender the user's own record rules out."""
+def recorded_gender(relation: str) -> str:
+    """The pronoun a relation stands for when it states a gender, as the relation table writes it."""
+    return _GENDERS.get(relation.lower(), "")
+
+
+def recorded_names(row: Mapping[str, object]) -> tuple[str, ...]:
+    return tuple(filter(None, (row["name"], row["translation"], *row.get("aliases", ()))))
+
+
+def character_facts(rows: Iterable[Mapping[str, object]]) -> tuple[CharacterFact, ...]:
+    # Only an explicit attribute. Never derive gender from a relationship's other party.
+    return tuple(CharacterFact(recorded_names(row), pronoun, row["relation"])
+                 for row in rows if row["kind"] == "person" and (pronoun := recorded_gender(row["relation"])))
+
+
+def mentions(text: str, names: Iterable[str], others: Iterable[str] = ()) -> bool:
+    """Whether ``text`` names someone, not merely a longer name of somebody else that contains theirs."""
+    own = set(names)
+    for other in sorted({other for other in others if other not in own and any(name in other for name in own)}, key=len, reverse=True):
+        text = text.replace(other, " ")
+    return any(name in text for name in own)
+
+
+def contradicted(
+    facts: Sequence[CharacterFact], before: str, after: str, src: str, reason: str, who: str = "",
+) -> list[CharacterFact]:
+    """The recorded genders an edit overrules. ``who`` is the person the edit says it is about.
+
+    Unless that is exactly a recorded name, the reason is read as well. A gender it claims of nobody
+    by name is taken to be about the one person the source names, when ``who`` is not given."""
+    added = {pronoun for pronoun in "他她" if after.count(pronoun) > before.count(pronoun)}
+    if not (added or _TITLE.search(after) or pronoun_swaps(before, after)):
+        return []
+    # A longer name is someone else only when it has a gender of its own; otherwise it may be the full name.
+    others = {name for fact in facts for name in fact.names}
+    who = "".join(who.split())
+    exact = [fact for fact in facts if who in ("".join(name.split()) for name in fact.names)]
+    about = exact or [fact for fact in facts if mentions(who, fact.names, others)
+                      or len(who) >= 2 and any(who in name for name in fact.names)]
+    held = [fact for fact in about if added and fact.pronoun not in added
+            or contradicts(fact, before, after, fact.names[0], fact.names[0])]
+    if exact:
+        return held
+    present = [fact for fact in facts if mentions(src, fact.names, others)]
+    if (not who and len({fact.names[0] for fact in present}) == 1
+            and any(word in reason.lower() for word in (*_GENDERS, "他", "她"))
+            and not any(mentions(reason, fact.names, others) for fact in facts)):
+        reason = f"{reason} {present[0].names[0]}"
+    return [fact for fact in facts if fact in held or contradicts(fact, before, after, src, reason, others)]
+
+
+def contradicts(
+    fact: CharacterFact, before: str, after: str, src: str, reason: str, others: Iterable[str] = (),
+) -> bool:
+    """Whether an edit gives a person the gender their record rules out."""
     if any(gender != fact.pronoun and after.count(name + title) > before.count(name + title)
            for name in fact.names for title, gender in _TITLES.items()):
         return True
     old, new = ([_TITLES[title] for title in _TITLE.findall(text)] for text in (before, after))
     wanted = {b for a, b in zip(old, new) if a != b} if len(old) == len(new) else set()
     wanted |= pronoun_swaps(before, after) & {"他", "她"}
-    return (bool(wanted) and fact.pronoun not in wanted and any(name in reason for name in fact.names)
-            and any(name in src or name in before for name in fact.names))
+    return (bool(wanted) and fact.pronoun not in wanted and mentions(reason, fact.names, others)
+            and (mentions(src, fact.names, others) or mentions(before, fact.names, others)))
 
 
 def pronoun_swaps(before: str, after: str) -> set[str]:

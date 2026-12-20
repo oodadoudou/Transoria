@@ -395,7 +395,8 @@ def test_old_name_inside_full_spelling_is_not_a_separate_occurrence():
     assert len(hits) == 2 and "mixed" in hits
 
 
-def test_half_sample_resumes_frozen_draw_then_deep_only_fills_remaining_half(tmp_path):
+def test_half_sample_resumes_frozen_draw_then_deep_only_fills_remaining_half(tmp_path, monkeypatch):
+    monkeypatch.setattr("transoria.workflows.assistant.job.SURVEY_MIN_SEGMENTS", 10_000)
     env = _env(tmp_path, transport := QueuedTransport([_text_reply("OK") for _ in range(80)]),
                [(f"{i // 100}:{i}", "봄이 왔다.", "春天来了。") for i in range(400)])
     prompt = "抽检比例：５０％\n按章抽检，保留叙事视角。"

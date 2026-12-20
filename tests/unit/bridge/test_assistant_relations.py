@@ -286,7 +286,7 @@ def test_proofread_shortcut_runs_one_review_and_persists_only_grounded_cast(tmp_
     transport.responses.append(_text_reply("OK\n" + json.dumps(facts[0])))
     env.send_with("检查全书", session_id=sid, mode="proofread", request_id="second")
     assert len(transport.captured) == 2
-    assert "未确认关系线索" in str(transport.captured[-1]["payload"]["messages"])
+    assert "人物记录" in str(transport.captured[-1]["payload"]["messages"])
     assert env.wait(sid)["sources"][0]["relation_drafts"] == [draft]
 
 
