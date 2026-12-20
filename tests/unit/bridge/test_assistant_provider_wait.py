@@ -63,3 +63,35 @@ def test_a_waiting_review_reports_how_long_the_provider_has_been_silent(tmp_path
     finally:
         release.set()
     assert "silent_seconds" not in env.wait(sid)["doing"]
+
+
+def test_live_requests_count_physical_attempts_and_ignore_side_conversations(tmp_path, monkeypatch):
+    from transoria.bridge.handlers.assistant_log import SessionLog
+    from transoria.bridge.handlers.assistant_store import LiveRequests, Session
+
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    session = Session("abc", tmp_path, "test", "", "")
+    log = SessionLog(session, "review", "r", stage="sample")
+    side = SessionLog(session, "discussion")
+
+    def send(key, target=log):
+        target.append_request_event("abc", {"status": "running", "phase": "sent", "request_id": key})
+
+    send("first")
+    send("first")
+    send("other", side)
+    clock[0] += 5
+    send("second")
+    log.append_request_event("abc", {"status": "failed", "request_id": "first"})
+    log.append_request_event("abc", {"status": "running", "phase": "first_token", "request_id": "second"})
+    clock[0] += 9
+    assert session.live_requests.snapshot()["requests"] == {
+        "sent": 2, "completed": 0, "active": 1, "failed": 1, "cancelled": 0, "oldest_seconds": 9, "stages": ["sample"],
+    }
+    log.append_request_event("abc", {"status": "cancelled", "request_id": "second"})
+    assert session.live_requests.snapshot()["requests"]["cancelled"] == 1
+    assert session.live_requests.snapshot()["requests"]["active"] == 0
+    session.live_requests = LiveRequests()
+    send("late")
+    assert session.live_requests.snapshot() == {}

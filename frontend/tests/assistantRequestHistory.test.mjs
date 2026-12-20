@@ -36,3 +36,29 @@ test("review log distinguishes the requested decision from follow-up coverage in
     await server.close();
   }
 });
+
+test("the foreground activity separates group progress, pending requests and elapsed time", async () => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  try {
+    const { LiveActivity } = await server.ssrLoadModule("/src/pages/assistant/LiveActivity.tsx");
+    const render = doing => renderToStaticMarkup(createElement(LiveActivity, { doing, draftCount: 4 }));
+    const requests = { stages: ["cast"], sent: 10, completed: 9, active: 1, failed: 0, cancelled: 0, oldest_seconds: 455 };
+    const html = render({ what: "cast", done: 8, total: 9, requests });
+    assert.match(html, /核对人物关系 8\/9 组 · 待确认 4/);
+    assert.match(html, /已发 10 · 已返回 9 · 等待 1 · 最长 07:35/);
+    assert.match(html, /title="请求记录"/);
+    assert.match(render({ what: "cast" }), /识别主要人物/);
+    const checking = render({ what: "job", requests: { ...requests, stages: ["sample_check", "context"] } });
+    assert.match(checking, /扩查 · 补充上下文/);
+    const settled = render({ what: "tool", tool: "batch_review", requests: {
+      ...requests, active: 0, failed: 1, stages: [],
+    } });
+    assert.match(settled, /批量审校.*失败 1/);
+    assert.doesNotMatch(settled, /最长|待确认/);
+  } finally {
+    await server.close();
+  }
+});

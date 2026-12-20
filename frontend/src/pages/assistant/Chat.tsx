@@ -211,28 +211,8 @@ export function Chat({
           <summary className={styles.thoughtToggle}>{m.thinking}</summary>
           <div className={styles.thinkingText}>{doing.text}</div>
         </details>
-      ) : running ? (
-        <div className={styles.doing}>
-          <span className={styles.pulse} aria-hidden="true" />
-          <span className={styles.shimmer}>
-            {stopping ? m.stoppingTurn : doing.pending_steering ? format(m.steeringPending, { n: doing.pending_steering }) : doing.what === "reply" ? doing.text : doing.what === "job" && doing.label
-              ? doing.label
-              : doing.what === "tool" && doing.tool
-                ? m.tools[doing.tool]
-                : doing.what === "loading"
-                  ? m.loading
-                  : doing.what === "compacting"
-                    ? m.compacting
-                  : doing.what === "cast"
-                    ? m.readingCast
-                    : m.awaitingModel}
-          </span>
-          {doing.total ? (
-            <span className={styles.progress}>
-              {doing.done ?? 0} / {doing.total}
-            </span>
-          ) : null}
-        </div>
+      ) : running && !stopping && !doing.pending_steering && doing.what === "reply" && doing.text ? (
+        <div className={styles.doing}>{doing.text}</div>
       ) : null}
     </div>
   );

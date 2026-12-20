@@ -806,6 +806,16 @@ export interface AssistantPoll extends Omit<AssistantSessionSummary, "sources"> 
   doing: {
     pending_steering?: number;
     silent_seconds?: number;
+    book?: string;
+    requests?: {
+      sent: number;
+      active: number;
+      completed: number;
+      failed: number;
+      cancelled: number;
+      oldest_seconds: number;
+      stages: string[];
+    };
     text?: string;
     what?: "reply" | "thinking" | "tool" | "loading" | "compacting" | "job" | "cast";
     tool?: AssistantTool;

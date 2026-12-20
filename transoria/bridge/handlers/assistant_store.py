@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import zipfile
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
@@ -159,6 +160,41 @@ def now() -> str:
 
 
 @dataclass
+class LiveRequests:
+    """Physical requests for the current foreground run, guarded by the session lock."""
+
+    active: dict[str, tuple[float, str]] = field(default_factory=dict)
+    sent: int = 0
+    completed: int = 0
+    failed: int = 0
+    cancelled: int = 0
+
+    def observe(self, key: str, status: str, stage: str) -> None:
+        if status == "running":
+            if key not in self.active:
+                self.active[key] = (time.monotonic(), stage)
+                self.sent += 1
+        elif self.active.pop(key, None) is not None:
+            if status == "completed":
+                self.completed += 1
+            elif status == "cancelled":
+                self.cancelled += 1
+            else:
+                self.failed += 1
+
+    def snapshot(self) -> dict:
+        if not self.sent:
+            return {}
+        oldest = next(iter(self.active.values()), None)
+        return {"requests": {
+            "sent": self.sent, "completed": self.completed, "failed": self.failed,
+            "cancelled": self.cancelled, "active": len(self.active),
+            "oldest_seconds": int(time.monotonic() - oldest[0]) if oldest else 0,
+            "stages": list(dict.fromkeys(stage for _, stage in self.active.values() if stage)),
+        }}
+
+
+@dataclass
 class Session:
     id: str
     directory: Path
@@ -180,6 +216,7 @@ class Session:
     activity: dict[str, object] = field(default_factory=dict)
     command_lock: threading.RLock = field(default_factory=threading.RLock)
     doing: dict[str, object] = field(default_factory=dict)
+    live_requests: LiveRequests = field(default_factory=LiveRequests)
     stop: threading.Event = field(default_factory=threading.Event)
     loop: asyncio.AbstractEventLoop | None = None
     task: "asyncio.Task[None] | None" = None

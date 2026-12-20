@@ -1,4 +1,5 @@
 import { AlertTriangle, Check, CircleHelp, Clock, Loader, Pause, Play, RotateCw } from "lucide-react";
+import { castStatus } from "./LiveActivity";
 import { useState } from "react";
 import type { AssistantJobSnapshot, AssistantPoll } from "@/bridge";
 import { Button } from "@/components/Button";
@@ -28,6 +29,7 @@ export function JobStatus({ job, owned, running, stopping, doing, waitingForTerm
   const m = messages.assistant;
   const [budget, setBudget] = useState("");
   const { refusals, sampling, counts, coverage } = job;
+  const surveying = owned && running && doing.what === "cast" && !stopping;
   const silence = doing.silent_seconds ?? 0;
   let status = {
     running: messages.status.running,
@@ -39,6 +41,7 @@ export function JobStatus({ job, owned, running, stopping, doing, waitingForTerm
   }[job.status];
   if (running && owned && (stopping || job.pause_reason === "term_confirmation")) status = messages.status.pausing;
   else if (owned && job.status === "paused" && doing.what === "loading") status = m.loading;
+  else if (surveying && !onExpand) status = castStatus(doing, m);
   else if (owned && job.status === "running" && silence >= SLOW_REPLY_SECONDS)
     status = format(m.awaitingMinutes, { n: Math.floor(silence / 60) });
 
@@ -51,6 +54,7 @@ export function JobStatus({ job, owned, running, stopping, doing, waitingForTerm
     );
   }
 
+  const meter = surveying ? doing : counts;
   const idle = !running && !waitingForTerms;
   const paused = idle && job.status === "paused";
   const hint = job.status === "paused" && job.pause_reason !== "user_paused" && job.pause_reason !== "term_confirmation" && job.recovery_hint;
@@ -75,7 +79,7 @@ export function JobStatus({ job, owned, running, stopping, doing, waitingForTerm
         <strong>{sampling ? m.sampleJob : m.wholeBookJob}</strong>
         <span role="status">{status}</span>
         <div className={styles.jobMeter}>
-          <span style={{ width: `${counts.total ? (counts.done / counts.total) * 100 : 0}%` }} />
+          <span style={{ width: `${meter.total ? ((meter.done ?? 0) / meter.total) * 100 : 0}%` }} />
         </div>
         <p>{details.join(" · ")}</p>
         {hint ? <p className={styles.jobHint}>{job.pause_reason === "output_limit" ? m.jobOutputPaused : hint}</p> : null}

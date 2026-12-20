@@ -475,3 +475,69 @@ def test_accepting_every_question_respects_the_recorded_gender(tmp_path):
     result = env.call("resolve_uncertainty", {"session_id": sid, "action": "accept_many", "items": [
         {key: question[key] for key in ("id", "segment_id", "dst", "bulk_dst")}]})
     assert (result["applied"], result["skipped"]) == (0, [question["id"]])
+
+
+@pytest.mark.parametrize("finish", ["success", "malformed", "stop"])
+def test_cast_drafts_visible_before_last_reply_and_survive_interruption(tmp_path, finish):
+    import asyncio
+    import threading
+    import time
+
+    waiting, release = threading.Event(), threading.Event()
+    segments = [(f"0:{i}", "남자인 강윤하가 왔다." if i < 30 else "여자인 민지가 왔다.",
+                 "姜允河来了。" if i < 30 else "敏智来了。") for i in range(60)]
+
+    class Split(QueuedTransport):
+        async def execute(self, url, headers, payload, timeout):
+            if "整理人物" not in payload["messages"][0]["content"] and '"subjects":' not in payload["messages"][-1]["content"]:
+                return _text_reply("OK")
+            data = json.loads(payload["messages"][-1]["content"])
+            if isinstance(data, list):
+                return _text_reply(json.dumps(PEOPLE))
+            name, = data["subjects"]
+            if name == "강윤하":
+                waiting.set()
+                while not release.is_set():
+                    await asyncio.sleep(.01)
+                if finish == "malformed":
+                    return _text_reply("invalid")
+            sid, quote = data["passages"][0]
+            return _reply([{"name": name, "id": sid, "relation": "男性" if name == "강윤하" else "女性",
+                            "related": "", "quote": quote}])
+
+    env = _env(tmp_path, Split(), segments)
+    sid = env.call("send", {"message": "校对全书", "mode": "proofread", "sources": [TASK_SOURCE]})["session_id"]
+    try:
+        assert waiting.wait(4)
+        limit = time.monotonic() + 4
+        while time.monotonic() < limit:
+            state = env.call("poll", {"session_id": sid})
+            if state["doing"].get("done") == 1:
+                break
+            time.sleep(.02)
+        doing = state["doing"]
+        assert (doing["what"], doing["done"], doing["total"]) == ("cast", 1, 2)
+        stats = doing["requests"]
+        assert (stats["sent"], stats["active"], stats["completed"], stats["stages"]) == (3, 1, 2, ["cast"])
+        [draft] = state["sources"][0]["relation_drafts"]
+        assert draft["name"] == "민지" and state["job"]["coverage"]["reviewed_total"] == 0
+        saved = json.loads(next(tmp_path.rglob("session.json")).read_text())
+        assert saved["sources"][0]["relation_drafts"] == [draft]
+        if finish == "success":
+            env.call("set_relations", {"session_id": sid, "source_id": "1", "expected": [],
+                                       "rows": [{**draft, "translation": "敏知"}]})
+        if finish == "stop":
+            env.call("stop", {"session_id": sid})
+    finally:
+        release.set()
+    final = env.wait(sid)
+    assert "requests" not in final["doing"]
+    source = final["sources"][0]
+    if finish == "success":
+        assert source["core_relations"][0]["translation"] == "敏知"
+        assert [x["name"] for x in source["relation_drafts"]] == ["강윤하"]
+    else:
+        assert source["relation_drafts"] == [draft]
+    if finish == "stop":
+        assert final["job"]["coverage"]["reviewed_total"] == 0
+        assert source.get("cast_surveyed") is not True

@@ -56,8 +56,8 @@ export function Composer({
     if (!node) return;
     node.style.height = "auto";
     node.style.height = `${Math.min(MAX_INPUT_HEIGHT, node.scrollHeight)}px`;
-    node.style.overflowY = hasPrompt || node.scrollHeight > MAX_INPUT_HEIGHT ? "auto" : "hidden";
-  }, [draft, hasPrompt]);
+    node.style.overflowY = running || hasPrompt || node.scrollHeight > MAX_INPUT_HEIGHT ? "auto" : "hidden";
+  }, [draft, hasPrompt, running]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {

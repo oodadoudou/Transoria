@@ -49,14 +49,19 @@ def _append(session: Session, filename: str, data: dict) -> None:
 
 
 class SessionLog:
-    def __init__(self, session: Session, kind: str, review: str = "") -> None:
+    def __init__(self, session: Session, kind: str, review: str = "", *, stage: str = "") -> None:
         self.session = session
         self.kind = kind
         self.review = review
+        self.stage = stage
+        self.live = session.live_requests if kind != "discussion" else None
 
     def append_request_event(self, task_id: str, event: Mapping[str, object]) -> None:
         if event.get("status") == "running" and event.get("phase") != "sent":
             return
+        if self.live is not None and event.get("request_id"):
+            with self.session.lock:
+                self.live.observe(str(event["request_id"]), str(event.get("status")), self.stage)
         row = {key: event[key] for key in _FIELDS if key in event}
         if match := re.match(r"^\[(llm\.[a-z_]+)\]", str(event.get("error", ""))):
             row["code"] = match[1]
@@ -150,7 +155,9 @@ def _history(session: Session) -> list[dict]:
         for field in ("job", "reason", "parent", "targets", "context"):
             if field in receipt:
                 row[field] = receipt[field]
-        if last[review] == key:
+        # A survey covers independent parallel requests. Its aggregate error
+        # cannot be attributed to whichever request happened to be sent last.
+        if last[review] == key and receipt.get("reason") != "cast":
             row.update({k: v for k, v in receipt.items() if k in _REVIEW})
             if receipt["status"] == "failed":
                 row["status"] = "failed"

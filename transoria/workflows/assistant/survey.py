@@ -123,6 +123,7 @@ def _excerpt(src: str, names: Sequence[str], clues: Sequence[str]) -> str:
 async def survey_cast(
     client: LlmClient, model: ModelConfig, rows: Sequence[Segment], on_usage: Callable[[TokenUsage], None],
     *, concurrency: int = 1, stopped: Callable[[], bool] = lambda: False,
+    on_progress: Callable[[int, int, list[dict[str, object]]], None] | None = None,
 ) -> list[dict[str, object]]:
     """Discover the cast, then read independent collections of evidence in parallel."""
 
@@ -165,7 +166,12 @@ async def survey_cast(
         groups[group].append(person)
         covered[group].update(ids)
 
-    async def read(group: list[Person]):
+    groups = [group for group in groups if group]
+    ready: dict[int, list[dict[str, object]]] = {}
+    if on_progress:
+        on_progress(0, len(groups), [])
+
+    async def read(index: int, group: list[Person]):
         by_id = {}
         excerpts = {}
         for person in group:
@@ -181,9 +187,14 @@ async def survey_cast(
             "subjects": [person.names[0] for person in group],
             "passages": [[r.segment_id, excerpts[r.segment_id]] for r in rows if r.segment_id in by_id],
         }, list)
-        return _ground(facts, group, by_id)
+        records = _ground(facts, group, by_id)
+        if on_progress and not stopped():
+            # Keep the original merge order even when a later group finishes first.
+            ready[index] = records
+            on_progress(len(ready), len(groups), [row for i in sorted(ready) for row in ready[i]])
+        return records
 
-    results = await asyncio.gather(*(read(group) for group in groups if group), return_exceptions=True)
+    results = await asyncio.gather(*(read(i, group) for i, group in enumerate(groups)), return_exceptions=True)
     records = []
     for result in results:
         if isinstance(result, BaseException):

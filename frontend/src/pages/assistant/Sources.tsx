@@ -1,3 +1,5 @@
+import type { AssistantPoll } from "@/bridge";
+import { castStatus } from "./LiveActivity";
 import { Book, FolderOpen, Plus, Users, X } from "lucide-react";
 import { askConfirm } from "@/components/confirm";
 import { useMemo, useState } from "react";
@@ -22,6 +24,7 @@ import { errorText } from "./useAssistantSession";
 import styles from "./AssistantPage.module.css";
 
 interface SourcesProps {
+  survey?: AssistantPoll["doing"];
   sources: AssistantSource[];
   ambiguousWorks: AmbiguousWork[];
   disabled: boolean;
@@ -80,7 +83,7 @@ function groupByWork(sources: AssistantSource[], ambiguousWorks: AmbiguousWork[]
   return [...map.values()];
 }
 
-export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelations, onRelocate, onError }: SourcesProps) {
+export function Sources({ sources, survey, ambiguousWorks, disabled, onChange, onRelations, onRelocate, onError }: SourcesProps) {
   const m = useMessages().assistant;
   const [relationKey, setRelationKey] = useState<string>();
   const [menu, setMenu] = useState(false);
@@ -253,7 +256,8 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelatio
         />
       ))}
       {relationTarget && (
-        <RelationsDialog key={relationKey} running={disabled} target={relationTarget} sources={sources} onClose={() => setRelationKey(undefined)}
+        <RelationsDialog key={relationKey} running={disabled}
+          progress={survey && survey.book === relationTarget.id ? castStatus(survey, m) : undefined} target={relationTarget} sources={sources} onClose={() => setRelationKey(undefined)}
           onConfirm={async (original, next) => {
             if (onRelations && original.id && (original.reference_path ?? null) === next.reference_path) {
               await onRelations(original, next);

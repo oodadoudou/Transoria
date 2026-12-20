@@ -44,7 +44,7 @@ from transoria.bridge.handlers.assistant_log import (
 )
 from transoria.bridge.handlers.assistant_refusals import handle_refusal, reopen_refusals
 from transoria.bridge.handlers.assistant_store import (
-    RECHECKS_FILE, Session, SessionStore, gender_conflict, now, recorded_genders, visible_uncertainties,
+    RECHECKS_FILE, LiveRequests, Session, SessionStore, gender_conflict, now, recorded_genders, visible_uncertainties,
 )
 from transoria.llm.client import LlmRequestError
 from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
@@ -1055,7 +1055,7 @@ def build_assistant_handlers(
             result = {"id": request, "event": "failed"}
             usage = TokenUsage()
             try:
-                with SessionLog(session, "review", request).scope():
+                with SessionLog(session, "review", request, stage="trace" if extracting else "investigation").scope():
                     response = await client.chat(ChatRequest(
                         model=model, system_prompt=prompt, user_prompt=json.dumps(payload, ensure_ascii=False),
                         log_label="assistant investigation"))
@@ -1083,7 +1083,26 @@ def build_assistant_handlers(
             with session.lock:
                 # Replacing the book or its pairing removes this mark, and with it the claim to the result.
                 source["cast_surveyed"] = "running"
-            emit(session, "doing", {"what": "cast"})
+            baseline = cast[book]
+            emit(session, "doing", {"what": "cast", "book": book})
+
+            def publish_progress(done: int, total: int, records: list[dict[str, object]]) -> None:
+                with session.store_lock:
+                    with session.lock:
+                        current = session.source(book)
+                        if current.get("cast_surveyed") != "running" or session.stop.is_set():
+                            return
+                        merged = baseline
+                        for record in records:
+                            merged = merge_cast(merged, record)
+                        # Reapply any decisions made while other groups were still reading.
+                        merged = pending_cast({**current, "relation_drafts": merged})
+                        changed = merged != pending_cast(current)
+                        cast[book] = merged
+                    if changed:
+                        publish_cast({book})
+                emit(session, "doing", {"what": "cast", "book": book, "done": done, "total": total})
+
             request, started, spent = uuid.uuid4().hex[:12], time.monotonic(), []
 
             def counted(usage: TokenUsage) -> None:
@@ -1093,20 +1112,26 @@ def build_assistant_handlers(
             def finished(event: str, **extra) -> None:
                 store.log_review(session, {"id": request, "event": event, "seconds": round(time.monotonic() - started, 1),
                                            **sum(spent, TokenUsage()).to_dict(), **extra})
+                with session.lock:
+                    if session.doing.get("what") == "cast" and session.doing.get("book") == book:
+                        session.doing = {"what": "loading"}
 
             store.log_review(session, {"id": request, "event": "sent", "job": session.activity.get("job_id", ""),
                                        "reason": "cast", "targets": []})
             try:
-                with SessionLog(session, "review", request).scope():
-                    records = await survey_cast(client, model, rows, counted,
-                                                concurrency=effective_concurrency_limit(model), stopped=session.stop.is_set)
+                with SessionLog(session, "review", request, stage="cast").scope():
+                    await survey_cast(client, model, rows, counted, concurrency=effective_concurrency_limit(model),
+                                      stopped=session.stop.is_set, on_progress=publish_progress)
             except BaseException as exc:
                 finished("failed", code=getattr(exc, "code", "") or type(exc).__name__)
                 with session.lock:
                     source = session.source(book)
-                    if source.pop("cast_surveyed", None) and isinstance(exc, ValueError) and not session.stop.is_set():
-                        # The model cannot answer in this form; asking on every resume would only spend tokens.
-                        source["cast_surveyed"] = True
+                    if source.get("cast_surveyed") == "running":
+                        if isinstance(exc, ValueError) and not session.stop.is_set():
+                            # The model cannot answer in this form; don't ask again on every resume.
+                            source["cast_surveyed"] = True
+                        else:
+                            source.pop("cast_surveyed")
                 raise
             finished("done")
             with session.lock:
@@ -1115,9 +1140,7 @@ def build_assistant_handlers(
                     return
                 source["cast_surveyed"] = True
                 cast[book] = pending_cast(source)
-            for record in records:
-                cast[book] = merge_cast(cast[book], record)
-            publish_cast({book})
+            store.persist(session)
 
         def suggest_attested_names(book: str, outcome: ReviewBatchOutcome) -> None:
             # The proposed edit itself is never evidence. Require independent, already translated occurrences.
@@ -1262,7 +1285,7 @@ def build_assistant_handlers(
                 on_usage(usage)
             try:
                 passages = [workspace.segments[pos] for pos in positions]
-                with SessionLog(session, "review", request).scope():
+                with SessionLog(session, "review", request, stage=reason or "review").scope():
                     outcome = await review_positions(
                         client=client,
                         model=model,
@@ -1536,6 +1559,8 @@ def build_assistant_handlers(
 
     def run_async(session: Session, main) -> None:
         loop = asyncio.new_event_loop()
+        with session.lock:
+            session.live_requests = LiveRequests()
         try:
             with SessionLog(session, str(session.activity.get("kind") or "chat")).scope():
                 task = loop.create_task(main())
@@ -2124,7 +2149,8 @@ def build_assistant_handlers(
                     **session.summary(),
                     "events": [event for event in session.events if int(event.get("seq", 0)) > after],
                     "cursor": len(session.events),
-                    "doing": {**session.doing, **({"silent_seconds": quiet} if (quiet := session.slots.silence()) else {}),
+                    "doing": {**session.doing, **(session.live_requests.snapshot() if session.running else {}),
+                              **({"silent_seconds": quiet} if (quiet := session.slots.silence()) else {}),
                               **({"pending_steering": sum(seq > session.steering_seen for seq, _ in session.steering)}
                                  if session.steering else {})},
                     "activity": dict(session.activity) or None,

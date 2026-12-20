@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Download, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { assistantBridge, dialogsBridge } from "@/bridge";
-import type { AssistantRequest, AssistantRequestPage, LogFilter } from "@/bridge/client";
+import type { AssistantPoll, AssistantRequest, AssistantRequestPage, LogFilter } from "@/bridge/client";
 import { format, useMessages } from "@/locales";
 import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
@@ -76,12 +76,18 @@ export function RequestEntry({ row, messages }: { row: AssistantRequest; message
   </details>;
 }
 
-export function RequestHistory({ sessionId, onClose, onRefusals }: {
+export function RequestHistory({ sessionId, running, live, onClose, onRefusals }: {
+  running?: boolean;
+  live?: AssistantPoll["doing"]["requests"];
   sessionId: string; onClose: () => void; onRefusals?: () => void;
 }) {
   const messages = useMessages();
   const { requestLog: log, assistant: m } = messages;
   const [filter, setFilter] = useState<LogFilter>("all");
+  const revision = running ? [live?.sent, live?.active, live?.failed].join("/") : "";
+  const latest = useRef(revision);
+  latest.current = revision;
+  const list = useRef<HTMLDivElement>(null);
   const [offset, setOffset] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [page, setPage] = useState<AssistantRequestPage>();
@@ -92,12 +98,31 @@ export function RequestHistory({ sessionId, onClose, onRefusals }: {
 
   useEffect(() => {
     let active = true;
+    let timer: number | undefined;
     setError("");
     setPage(undefined);
-    assistantBridge.requests(sessionId, filter, offset)
-      .then(result => { if (active) setPage(result); })
-      .catch(err => { if (active) setError(errorText(err)); });
-    return () => { active = false; };
+    const load = async () => {
+      const requested = latest.current;
+      try {
+        const result = await assistantBridge.requests(sessionId, filter, offset);
+        if (!active) return;
+        setPage(result);
+        setError("");
+      } catch (err) {
+        if (active) setError(errorText(err));
+      }
+      if (!active || offset || !requested) return;
+      const check = () => {
+        if (latest.current !== requested && !list.current?.scrollTop && !list.current?.querySelector("details[open]")) {
+          void load();
+        } else {
+          timer = window.setTimeout(check, 1500);
+        }
+      };
+      timer = window.setTimeout(check, 1500);
+    };
+    queueMicrotask(() => { if (active) void load(); });
+    return () => { active = false; window.clearTimeout(timer); };
   }, [sessionId, filter, offset, refresh]);
 
   async function save() {
@@ -144,7 +169,7 @@ export function RequestHistory({ sessionId, onClose, onRefusals }: {
     {saved && <span role="status" className={css.path}>{saved}</span>}
     {!error && !page && <span className={styles.empty}>{log.loading}</span>}
     {page && !page.rows.length && <span className={styles.empty}>{log.empty}</span>}
-    {page && <div className={css.list} key={filter + offset}>
+    {page && <div ref={list} className={css.list} key={filter + offset}>
       {page.rows.map(row => <RequestEntry key={row.request_id} row={row} messages={messages} />)}
     </div>}
   </Shell>;

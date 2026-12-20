@@ -39,6 +39,7 @@ import { Discussion } from "./Discussion";
 import { AskButton, DiscussionContext } from "./DiscussionContext";
 import { discussionTopic } from "./discussionTopic";
 import { Chat } from "./Chat";
+import { LiveActivity } from "./LiveActivity";
 import { RequestHistory } from "./RequestHistory";
 import { ProgressPlan } from "./ProgressPlan";
 import { Composer } from "./Composer";
@@ -497,6 +498,8 @@ export function AssistantPage() {
   const message = session.error ?? notice;
   const success = !session.error && feedback?.success;
   const job = session.job;
+  const survey = session.running && session.doing.what === "cast" ? session.doing : undefined;
+  const draftCount = survey && session.sources.find(source => source.id === survey.book)?.relation_drafts?.length;
   const deepReview = savedPrompts.find(t => t.proofread === true);
   const refusals = job?.refusals;
   const ownsJob = !!job && session.activity?.kind === "job" && session.activity.job_id === job.id;
@@ -624,6 +627,8 @@ export function AssistantPage() {
           />
         </div>
         <div className={styles.composerWrap}>
+          {session.running && !termPrompt && <LiveActivity doing={session.doing} draftCount={draftCount} stopping={session.stopping}
+            onOpen={() => setDialog("requests")} />}
           {!optionsOpen && job && (refusals?.open || !["completed", "cancelled"].includes(job.status)) ? jobStatus(toggleOptions) : null}
           {message && <p role={success ? "status" : "alert"} className={success ? styles.successNotice : styles.error}>{message}</p>}
           <Composer
@@ -686,9 +691,15 @@ export function AssistantPage() {
       </div>
       {optionsOpen ? (
         <aside className={styles.panel}>
+          <OptionRow icon={<UserRound size={16} />} label={m.identity} disabled={identity === null} opens
+            onClick={() => {
+              setIdentityError(null);
+              setDialog("identity");
+            }} />
           <OptionGroup title={m.options.books}>
             <Sources
               sources={session.sources}
+              survey={survey}
               ambiguousWorks={session.ambiguousWorks}
               disabled={session.running}
               onRelations={session.sessionId ? async (original, next) => {
@@ -739,11 +750,6 @@ export function AssistantPage() {
                 <OptionRow icon={<ClipboardList size={16} />} label={messages.requestLog.title} onClick={() => setDialog("requests")} />
               </>
             ) : null}
-            <OptionRow icon={<UserRound size={16} />} label={m.identity} disabled={identity === null} opens
-              onClick={() => {
-                setIdentityError(null);
-                setDialog("identity");
-              }} />
             <OptionControl icon={<BookOpen size={16} />} label={m.reviewByChapter} help={<HelpTip>{m.reviewByChapterHelp}</HelpTip>}>
               <ToggleSwitch bare label={m.reviewByChapter} checked={wholeBook} onChange={setWholeBook} />
             </OptionControl>
@@ -766,7 +772,7 @@ export function AssistantPage() {
           }} />
       )}
       {dialog === "requests" && session.sessionId && (
-        <RequestHistory key={session.sessionId} sessionId={session.sessionId} onClose={() => setDialog(null)}
+        <RequestHistory key={session.sessionId} sessionId={session.sessionId} running={session.running} live={session.doing.requests} onClose={() => setDialog(null)}
           onRefusals={refusals?.open ? () => setDialog("refusals") : undefined} />
       )}
       {dialog === "changes" && session.sessionId ? (

@@ -79,8 +79,9 @@ function sameRelation(a: CoreRelation, b: CoreRelation) {
   return a.name === b.name && a.relation === b.relation && a.related === b.related && a.translation === b.translation;
 }
 
-export function RelationsDialog({ target, sources, running, onClose, onConfirm }: {
+export function RelationsDialog({ target, sources, running, progress, onClose, onConfirm }: {
   running: boolean;
+  progress?: string;
   target: AssistantSource;
   sources: AssistantSource[];
   onClose: () => void;
@@ -158,6 +159,7 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
             {original && !running && <Button variant="ghost" disabled={busy || rows.length >= 24} onClick={() => void generate()}>
               {busy ? c.generating : c.generate}
             </Button>}
+            {progress && <span role="status">{progress}</span>}
             {usage > 0 && <span>{c.draft} · {c.usage} {usage.toLocaleString()} tokens</span>}
             <span className={styles.spacer} />
             <Button variant="ghost" disabled={!rows.length && !drafts.length} onClick={() => setGraph(!graph)}>{graph ? c.table : c.graph}</Button>
@@ -179,10 +181,10 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
               </div>
             ))}
           </section>}
-          {graph && running && !rows.length && !drafts.length && <span className={styles.targetMeta}>{c.noDraft}</span>}
+          {graph && running && !progress && !rows.length && !drafts.length && <span className={styles.targetMeta}>{c.noDraft}</span>}
           {rows.length > 0 && <strong>{c.selected} · {rows.length}</strong>}
           {graph ? <RelationGraph rows={rows} /> : <>
-            {rows.length === 0 && !drafts.length && !busy && <span className={styles.targetMeta}>{running ? c.noDraft : c.noRows}</span>}
+            {rows.length === 0 && !drafts.length && !busy && !progress && <span className={styles.targetMeta}>{running ? c.noDraft : c.noRows}</span>}
             {rows.length > 0 && <div className={styles.coreGrid}>
               <span>{c.kind}</span>{fields.map(field => <span key={field}>{c[field]}</span>)}
             </div>}

@@ -117,7 +117,7 @@ export function useAssistantSession(onProposed: () => Promise<void>, onUncertain
         reloads.uncertainties.request(!poll.running);
       }
     }
-    const done = poll.doing.done ?? 0;
+    const done = poll.doing.what === "cast" ? 0 : poll.doing.done ?? 0;
     if (done > 0 && done !== doneRef.current) reloads.proposals.request(!poll.running);
     doneRef.current = done;
     setRunning(poll.running);
