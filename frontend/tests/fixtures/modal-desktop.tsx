@@ -11,6 +11,9 @@ import { GlossaryExportModal } from "../../src/components/GlossaryExportModal";
 import { GlossaryStatsModal } from "../../src/components/GlossaryStatsModal";
 import { PromptPresetModal } from "../../src/components/PromptPresetModal";
 import { ModelProfileModal } from "../../src/components/ModelProfileModal";
+import { RunConfigBar } from "../../src/components/RunConfigBar";
+import { GlossaryPage } from "../../src/pages/translation/GlossaryPage";
+import { useTaskStore } from "../../src/store/useTaskStore";
 import shell from "../../src/App.module.css";
 import "../../src/theme/tokens.css";
 import "../../src/theme/global.css";
@@ -74,4 +77,20 @@ function Fixture() {
   </main></div>;
 }
 
-createRoot(document.getElementById("root")!).render(<Fixture />);
+const root = createRoot(document.getElementById("root")!);
+if (dialog === "layout") {
+  useTaskStore.getState().importTranslationGlossaryEntries(Array.from({ length: 160 }, (_, i) => ({
+    id: String(i), source: `Term ${i}`, translation: `词条 ${i}`, description: "Test", frequency: 160 - i,
+    enabled: true, regex: false, caseSensitive: false,
+  })));
+  root.render(<div className={shell.shell}><main className={shell.app}>
+    <section data-page-scroll className={shell.main}>
+      <RunConfigBar items={["Preset", "Model", "Prompt"].map(label => ({
+        id: label, label, actionLabel: "Switch", primary: "Test", secondary: "Detail", onClick() {},
+      }))} />
+      <GlossaryPage />
+    </section>
+  </main></div>);
+} else {
+  root.render(<Fixture />);
+}

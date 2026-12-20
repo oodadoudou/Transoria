@@ -13,6 +13,24 @@ from urllib.parse import urlencode
 import webview
 
 
+PAGE_CONTROLS = """(() => {
+  const page = document.querySelector('[data-page-scroll]');
+  const nav = page?.querySelector('[data-scroll-nav]');
+  if (!nav) return null;
+  const controls = [...page.firstElementChild.querySelectorAll('button'), ...nav.querySelectorAll('button')];
+  const reachable = controls.every(button => {
+    const r = button.getBoundingClientRect();
+    return [r.left + 2, r.right - 2].every(x =>
+      button.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+  });
+  const box = nav.getBoundingClientRect();
+  const table = nav.previousElementSibling.getBoundingClientRect();
+  return {width: innerWidth, height: innerHeight, buttons: controls.length, reachable,
+    fits: page.scrollWidth <= page.clientWidth + 1 && box.left >= table.right &&
+      box.right <= innerWidth && box.width <= nav.firstElementChild.offsetWidth + 6};
+})()"""
+
+
 LAYOUT = """(() => {
   const overlay = document.querySelector('[aria-modal="true"]');
   if (!overlay) return null;
@@ -132,6 +150,18 @@ def main():
 
     def verify():
         try:
+            for width, height in ((960, 600), (1280, 800), (1440, 900)):
+                window.resize(width, height)
+                for zoom in (0.85, 1.0, 1.25, 1.5):
+                    set_zoom(window, zoom)
+                    theme = "light" if zoom <= 1 else "dark"
+                    window.load_url(f"{fixture}?dialog=layout&theme={theme}&zoom={zoom}&width={width}")
+                    layout = wait_for(window, PAGE_CONTROLS, lambda r: r and r["buttons"] == 5)
+                    assert layout["reachable"] and layout["fits"], layout
+                    results.append({"pageControls": [width, height, zoom], "layout": layout})
+            for index, edge in ((1, "p.scrollTop + p.clientHeight >= p.scrollHeight - 1"), (0, "p.scrollTop <= 1")):
+                window.evaluate_js(f"document.querySelectorAll('[data-scroll-nav] button')[{index}].click()")
+                wait_for(window, f"((p) => {edge})(document.querySelector('[data-page-scroll]'))", bool)
             for dialog in ("request", "switch", "restart"):
                 window.resize(960, 600)
                 set_zoom(window, 1.5)

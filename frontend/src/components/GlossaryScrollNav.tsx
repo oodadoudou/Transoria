@@ -12,7 +12,7 @@ export function GlossaryScrollNav() {
     page?.scrollTo({ top: edge === "top" ? 0 : page.scrollHeight, behavior: "smooth" });
   };
   return (
-    <div ref={host} className={styles.host}>
+    <div ref={host} className={styles.host} data-scroll-nav>
       <IconButton label={labels.top} onClick={() => scrollTo("top")}>
         <ChevronUp size={16} />
       </IconButton>

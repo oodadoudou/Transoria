@@ -1,6 +1,7 @@
 .host {
   position: fixed;
-  right: 24px;
+  right: var(--page-gutter);
+  width: max-content;
   bottom: 48px;
   z-index: 80;
   display: grid;
