@@ -142,7 +142,7 @@ def test_residue_in_one_paragraph_is_one_edit_and_other_fixes_stay_separate(tmp_
 def test_a_phrase_cut_by_a_shared_letter_is_searched_whole():
     from transoria.workflows.assistant.sampling import BookSample
 
-    book = BookSample(3, set())
+    book = BookSample(3)
     book.learn(ReviewSuggestion("a", "哥几个给我打电话。", "哥哥们给我打电话。", "address", "称呼"), "형들이 전화했다.")
     rows = [Segment("a", "형들이 전화했다.", "哥几个给我打电话。"), Segment("b", "몇 개 샀다.", "买了几个。"),
             Segment("c", "형들이 왔다.", "哥几个来了。")]

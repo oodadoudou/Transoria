@@ -1292,11 +1292,6 @@ export interface Messages {
     sampleExpand: string;
     sampleResult: string;
     sampleCount: string;
-    sampleAudit: string;
-    sampleSupported: string;
-    sampleInsufficient: string;
-    sampleIncomplete: string;
-    sampleHelp: string;
     wholeBookJob: string;
     reviewByChapter: string;
     reviewByChapterHelp: string;

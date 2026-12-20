@@ -26,7 +26,7 @@ def test_sampled_job_is_persisted_and_does_not_review_whole_book(tmp_path):
     targets = [sid for row in _requests(tmp_path) for sid in row["targets"]]
     report = poll["job"]["sampling"]
     assert report["total"] == 600 and report["reviewed"] == report["planned"] == 120
-    assert report["checked"] == 0 and report["verdict"] == "supported"
+    assert report == {"total": 600, "planned": 120, "reviewed": 120, "checked": 0, "flagged": 0, "rate": 20.0}
     assert len(targets) == len(set(targets)) == 120
     assert set(Counter(s.split(":")[0] for s in targets).values()) == {20}
     assert [row["sampling"] for row in poll["events"] if row["kind"] == "job_summary"] == [report]
@@ -43,7 +43,7 @@ def test_suspect_title_search_only_expands_unseen_matches_and_keeps_real_teacher
     from transoria.workflows.assistant import sampling
 
     def fixed_draw(chapters, rate):
-        return sampling.BookSample(90, {"1/0:0"}), {"1/0:0", "1/0:1"}
+        return sampling.BookSample(90), {"1/0:0", "1/0:1"}
 
     monkeypatch.setattr(sampling, "draw", fixed_draw)
     segments = [(f"0:{i}", "조용하다.", "很安静。") for i in range(90)]
@@ -63,7 +63,7 @@ def test_suspect_title_search_only_expands_unseen_matches_and_keeps_real_teacher
     sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE])
     job = env.wait(sid)["job"]
     assert job["status"] == "completed"
-    assert job["sampling"]["checked"] == 3 and job["sampling"]["verdict"] == "insufficient"
+    assert job["sampling"]["checked"] == 3 and job["sampling"]["flagged"] == 2
     first, follow = _requests(tmp_path)
     assert first["targets"] == ["1/0:0", "1/0:1"]
     assert follow["reason"] == "sample_check" and follow["targets"] == ["1/0:21", "1/0:55", "1/0:85"]
@@ -87,7 +87,7 @@ def test_resume_keeps_the_draw_and_only_retries_the_missing_sample(tmp_path):
     env = _env(tmp_path, transport, segments)
     sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
     job = env.wait(sid)["job"]
-    assert job["status"] == "paused" and job["sampling"]["verdict"] == "incomplete"
+    assert job["status"] == "paused"
     path = next(tmp_path.rglob("job.json"))
     original = json.loads(path.read_text())
     assert 0 < job["sampling"]["reviewed"] < job["sampling"]["planned"]
@@ -95,7 +95,6 @@ def test_resume_keeps_the_draw_and_only_retries_the_missing_sample(tmp_path):
     completed = env.wait(sid)["job"]
     assert completed["status"] == "completed"
     resumed = json.loads(path.read_text())
-    assert original["samples"]["1"]["audit"] == resumed["samples"]["1"]["audit"]
     assert original["samples"]["1"]["evidence"].items() <= resumed["samples"]["1"]["evidence"].items()
     assert len(resumed["samples"]["1"]["evidence"]) == 60
     assert [u["selected"] for u in original["units"]] == [u["selected"] for u in resumed["units"]]
@@ -104,26 +103,19 @@ def test_resume_keeps_the_draw_and_only_retries_the_missing_sample(tmp_path):
     assert set(actual) == {sid for u in original["units"] for sid in u["selected"]}
 
 
-def test_the_80_percent_test_is_conservative_and_excludes_expansion():
-    from transoria.workflows.assistant.sampling import (
-        BookSample,
-        summary,
-        supports_target,
-    )
+def test_the_report_counts_findings_in_the_sample_apart_from_followups():
+    from transoria.workflows.assistant.sampling import BookSample, summary
 
-    assert not supports_target(10000, 13, 0)
-    assert supports_target(10000, 14, 0)
-    assert not supports_target(10000, 14, 1)
-    assert not supports_target(10000, 14, 0, books=2)
-    assert not supports_target(10000, 60, 12)
-    sample = BookSample(10000, {str(i) for i in range(14)})
-    sample.focus = {str(i): ["先生"] for i in range(14, 114)}
-    seen = {str(i) for i in range(114)}
-    report = summary({"1": sample}, {"1": seen}, 14, "completed")
-    assert report["verdict"] == "supported" and report["audit"] == 14
-    sample.flagged.add("0")
-    assert summary({"1": sample}, {"1": seen}, 14, "completed")["verdict"] == "insufficient"
-    assert summary({"1": sample}, {"1": seen - {"0"}}, 14, "completed")["verdict"] == "incomplete"
+    sample = BookSample(10000, flagged={"0", "20"}, focus={str(i): ["先生"] for i in range(14, 114)})
+    report = summary({"1": sample}, {"1": {str(i) for i in range(114)}}, 14)
+    assert report == {"total": 10000, "planned": 14, "reviewed": 14, "checked": 100, "flagged": 1}
+
+
+def test_a_sample_saved_by_an_earlier_version_still_loads():
+    from transoria.workflows.assistant.sampling import BookSample
+
+    sample = BookSample(3, flagged={"a"}, clues={("军", "준")}, focus={"b": ["军"]}, forms={"준": {"俊"}})
+    assert BookSample.from_dict({**sample.to_dict(), "audit": ["a"], "mixed_brief": True}) == sample
 
 
 def test_followup_on_a_changed_name_checks_alternate_spellings_but_not_unrelated_rewrites():
@@ -133,7 +125,7 @@ def test_followup_on_a_changed_name_checks_alternate_spellings_but_not_unrelated
     from transoria.workflows.translation.review import ReviewSuggestion
     from transoria.workflows.translation.review_batch import ReviewBatchOutcome
 
-    book = BookSample(4, {"0"})
+    book = BookSample(4)
     edit = ReviewSuggestion("0", "小林到家了。", "林志远到家了。", "name", "原名", term="임지원", term_to="林志远")
     output = ReviewBatchOutcome(("0",), (edit,), (), TokenUsage())
     book.observe(output, [Segment("0", "임지원이 왔다.", edit.original_dst)])
@@ -196,7 +188,7 @@ def test_accepted_sample_survives_upgrade_and_only_the_unseen_text_is_reviewed(t
     from transoria.workflows.assistant import sampling
 
     def fixed_draw(chapters, rate):
-        return sampling.BookSample(30, {"1/0:0"}), {"1/0:0", "1/0:2"}
+        return sampling.BookSample(30), {"1/0:0", "1/0:2"}
 
     monkeypatch.setattr(sampling, "draw", fixed_draw)
     segments = [(f"0:{i}", "봄이 왔다.", "春天来了。") for i in range(30)]
@@ -261,7 +253,7 @@ def test_sample_search_limits_consistent_hits_and_preserves_ambiguous_names_afte
     rows.extend([Segment("old", "신율", "申律"), Segment("mixed", "신율", "信律与申律"),
                  Segment("missing", "신율", "他"), Segment("twice", "신율과 신율", "信律"),
                  Segment("unpaired", "", "申律"), Segment("unreliable", "신율", "别名", alignment_reliable=False)])
-    book = BookSample(len(rows), {"0", "1"})
+    book = BookSample(len(rows))
     change = ReviewSuggestion("old", "申律", "信律", "name", "音译", term="신율", term_to="信律")
     book.observe(ReviewBatchOutcome(("0", "1", "old"), (change,), (), TokenUsage(), dropped=1), rows)
     assert book.flagged == {"old"}
@@ -281,7 +273,7 @@ def test_a_decision_on_one_doubted_place_holds_for_the_rest_of_the_sample_and_a_
 
     segments = [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(100)]
     monkeypatch.setattr(sampling, "draw", lambda _, rate: (
-        sampling.BookSample(100, {"1/0:0"}), {f"1/0:{i}" for i in range(60)}))
+        sampling.BookSample(100), {f"1/0:{i}" for i in range(60)}))
 
     def reply(i, word):
         row = {"id": f"1/0:{i}", "old": "哨兵", "new": word, "issue": "mistranslation", "reason": "原文“에스퍼”指超能力者"}
@@ -318,7 +310,7 @@ def test_decision_during_sample_blocks_late_term_change_and_reaches_next_request
     from transoria.workflows.assistant import sampling
 
     monkeypatch.setattr(sampling, "draw", lambda _, rate: (
-        sampling.BookSample(300, {"1/0:0"}), {f"1/0:{i}" for i in range(80)}))
+        sampling.BookSample(300), {f"1/0:{i}" for i in range(80)}))
     monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 2)
     ready, decided = threading.Event(), threading.Event()
 
@@ -368,7 +360,7 @@ def test_wrong_actor_does_not_expand_every_other_character_or_drop_unpaired_hits
     rows = [Segment(f"a{i}", "태성", "泰成") for i in range(50)]
     rows += [Segment(f"b{i}", "신율", "信律") for i in range(100)]
     rows += [Segment("both", "신율", "泰成和信律"), Segment("solo", "", "泰成")]
-    sample = BookSample(len(rows), set(), clues={("泰成", "신율")}, forms={"신율": {"信律"}})
+    sample = BookSample(len(rows), clues={("泰成", "신율")}, forms={"신율": {"信律"}})
     hits = sample.expand(rows, set())
     assert {"both", "solo"} <= set(hits)
     assert not any(key.startswith("a") for key in hits)
@@ -390,7 +382,7 @@ def test_old_name_inside_full_spelling_is_not_a_separate_occurrence():
 
     rows = [Segment(str(i), "한신율", "韩信律") for i in range(40)]
     rows.append(Segment("mixed", "한신율", "韩信律和信律"))
-    book = BookSample(len(rows), set(), clues={("信律", "한신율")}, forms={"한신율": {"韩信律"}})
+    book = BookSample(len(rows), clues={("信律", "한신율")}, forms={"한신율": {"韩信律"}})
     hits = book.expand(rows, set())
     assert len(hits) == 2 and "mixed" in hits
 
@@ -444,10 +436,10 @@ def test_sample_rates_round_up_once_per_book_even_with_many_one_line_chapters():
         rate, _ = sample_request(prompt)
         book, targets = draw(chapters, rate)
         assert len(targets) == expected
-        assert book.audit <= targets <= chapters.keys()
+        assert book.total == 101 and targets <= chapters.keys()
 
 
-def test_high_rate_windows_fit_after_reserving_random_audit():
+def test_every_chapter_gets_its_share_at_any_rate():
     from fractions import Fraction
     from math import ceil
 
@@ -455,11 +447,12 @@ def test_high_rate_windows_fit_after_reserving_random_audit():
 
     chapters = {i: [f"{i}:{n}" for n in range(size)]
                 for i, size in enumerate((102, 208, 58, 185, 175, 58, 115, 31, 222, 25))}
-    for percent in (90, 95, 98, 99, 100):
+    for percent in (1, 20, 33, 90, 95, 98, 99, 100):
         rate = Fraction(percent, 100)
         book, targets = draw(chapters, rate)
         assert len(targets) == ceil(book.total * rate)
-        assert book.audit <= targets
+        for ids in chapters.values():
+            assert int(len(ids) * rate) <= len(targets.intersection(ids)) <= ceil(len(ids) * rate)
 
 
 def test_explicit_default_finds_and_resumes_existing_legacy_draw(tmp_path):
@@ -477,7 +470,7 @@ def test_explicit_default_finds_and_resumes_existing_legacy_draw(tmp_path):
     assert env.wait(sid)["job"]["id"] == job["id"]
 
 
-def test_replan_from_pause_keeps_receipts_budget_and_original_audit(tmp_path):
+def test_replan_from_pause_keeps_receipts_and_budget(tmp_path):
     transport = QueuedTransport([_text_reply("OK") for _ in range(50)])
     env = _env(tmp_path, transport, [(f"{i // 100}:{i}", "봄", "春天") for i in range(400)])
     sid = env.send_with("抽检比例：30%\n按章抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
@@ -488,12 +481,11 @@ def test_replan_from_pause_keeps_receipts_budget_and_original_audit(tmp_path):
     after = json.loads(path.read_text())
     assert after["id"] == before["id"] and after["pause_reason"] == "budget_exceeded"
     assert after["coverage"] == before["coverage"] and after["tokens_used"] == before["tokens_used"]
-    assert after["samples"]["1"]["audit"] == before["samples"]["1"]["audit"]
     assert env.wait(sid)["job"]["sampling"]["planned"] == 160
     assert len(transport.captured) == 1
     env.call("job_action", {"session_id": sid, "action": "resume", "budget_tokens": 0})
     report = env.wait(sid)["job"]["sampling"]
-    assert report["reviewed"] == 160 and report["verdict"] == "insufficient"
+    assert report["reviewed"] == 160
     targets = [key for req in _requests(tmp_path) for key in req["targets"]]
     assert len(set(targets)) == len(targets) == 160
     assert {s.split(":")[0] for s in targets} == {"1/0", "1/1", "1/2", "1/3"}
@@ -577,7 +569,7 @@ def test_resize_preserves_expansion_until_general_check_needs_it(tmp_path, monke
     from transoria.workflows.assistant import sampling
 
     monkeypatch.setattr(sampling, "draw", lambda chapters, rate: (
-        sampling.BookSample(30, {"1/0:0"}), {"1/0:0", "1/0:1"}))
+        sampling.BookSample(30), {"1/0:0", "1/0:1"}))
     rows = [(f"0:{i}", "선생님!", "老师！") if i < 4 else (f"0:{i}", "비", "雨") for i in range(30)]
     edit = {"id": "1/0:0", "old": "老师", "new": "先生", "issue": "address", "reason": "此处为求救敬称"}
     transport = QueuedTransport([_text_reply(json.dumps(edit) + '\n{"done":true,"unfinished":[]}'),

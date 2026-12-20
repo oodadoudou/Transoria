@@ -1,7 +1,6 @@
-"""One fixed random audit per target book, chapter coverage, then targeted checks.
+"""A random draw across every chapter of a target book, then targeted checks.
 
-Only the original random draw enters the risk calculation. A finding is a signal
-for human review, never a ground-truth label of a serious translation error.
+A finding is a signal for human review, never a ground-truth label of a serious translation error.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from math import ceil, comb
+from math import ceil
 from random import SystemRandom
 
 from transoria.workflows.assistant.recurring import correction
@@ -90,50 +89,34 @@ def same_sample_request(text: str, goal: str) -> bool:
 
 
 def draw(chapters: Mapping[str, list[str]], rate: Fraction = DEFAULT_RATE) -> tuple[BookSample, set[str]]:
-    """Reserve a uniform audit, then spread the remaining book budget across chapters."""
+    """Spread the book's draw across its chapters."""
     if not 0 < rate <= 1:
         raise ValueError("Invalid sampling rate")
     rng = SystemRandom()
-    population = [sid for ids in chapters.values() for sid in ids]
-    n = len(population)
-    target = ceil(n * rate)
-    count = min(60, target, max(14, ceil(n / 20)))
-    audit = set(rng.sample(population, count))
-    chosen = audit.copy()
+    n = sum(map(len, chapters.values()))
+    chosen: set[str] = set()
 
     # Round once per book. Per-chapter rounding can turn a low rate into a full review.
-    quotas = {ch: len(ids) * rate - len(audit.intersection(ids)) for ch, ids in chapters.items()}
-    draws = {ch: max(0, int(q)) for ch, q in quotas.items()}
-    delta = target - count - sum(draws.values())
+    quotas = {ch: len(ids) * rate for ch, ids in chapters.items()}
+    draws = {ch: int(q) for ch, q in quotas.items()}
     order = list(chapters)
     rng.shuffle(order)
-    if delta > 0:
-        order.sort(key=lambda ch: quotas[ch] - draws[ch], reverse=True)
-        for ch in order[:delta]:
-            draws[ch] += 1
-    elif delta < 0:
-        # The random audit can already exceed a chapter's share. Only remove extra draws.
-        for _ in range(-delta):
-            ch = min((k for k in order if draws[k]), key=lambda k: quotas[k] - draws[k])
-            draws[ch] -= 1
+    order.sort(key=lambda ch: quotas[ch] - draws[ch], reverse=True)
+    for ch in order[:ceil(n * rate) - sum(draws.values())]:
+        draws[ch] += 1
 
     _fill_windows(chapters, draws, chosen, rng)
-    return BookSample(n, audit), chosen
+    return BookSample(n), chosen
 
 
 def resize(chapters: Mapping[str, list[str]], rate: Fraction, previous: set[str], fixed: set[str],
-           audit: set[str], expansion: set[str]) -> set[str]:
-    """Keep receipts first, then the original random audit. Only change the outstanding quota."""
+           expansion: set[str]) -> set[str]:
+    """Keep receipts first. Only change the outstanding quota."""
     rng = SystemRandom()
     n = sum(map(len, chapters.values()))
     target = max(len(fixed), ceil(n * rate))
     chosen = set(previous if target >= len(previous) else fixed)
     if target <= len(chosen):
-        return chosen
-    # Keep the independent audit intact when possible. A partial audit can never support a verdict.
-    remaining_audit = sorted(audit - chosen)
-    chosen.update(rng.sample(remaining_audit, min(len(remaining_audit), target - len(chosen))))
-    if target == len(chosen):
         return chosen
     # On a decrease, take a subset of the existing draw. On an increase, prefer unseen
     # paragraphs to those already checked for a single name or title.
@@ -177,19 +160,6 @@ def _fill_windows(chapters: Mapping[str, list[str]], draws: dict[str, int], chos
             offset += length
 
 
-def supports_target(total: int, n: int, flagged: int, books: int = 1) -> bool:
-    """One-sided exact finite-population test, assuming a fixed detectable signal per passage.
-
-    Under >20% flagged, the chance of observing at most this many flags is
-    greatest at the smallest violating population. Control family error across books.
-    """
-    if not 0 <= flagged <= n <= total or not n:
-        return False
-    bad = total // 5 + 1
-    tail = sum(comb(bad, k) * comb(total - bad, n - k) for k in range(flagged + 1))
-    return 20 * books * tail <= comb(total, n)
-
-
 def _clue(edit: ReviewSuggestion, src: str) -> tuple[str, str] | None:
     """Recover a search key only, never a book-wide replacement or a confirmed name."""
     row = {**edit.to_dict(), "kind": "text", "src": src}
@@ -223,7 +193,6 @@ def evidence_key(row: Segment) -> str:
 @dataclass
 class BookSample:
     total: int
-    audit: set[str]
     flagged: set[str] = field(default_factory=set)
     clues: set[tuple[str, str]] = field(default_factory=set)
     # One paragraph may match several clues. Always send it just once.
@@ -234,19 +203,17 @@ class BookSample:
 
     # Candidate forms are search hints, never confirmed facts.
     forms: dict[str, set[str]] = field(default_factory=dict)
-    mixed_brief: bool = False
 
     def to_dict(self) -> dict:
-        return {"total": self.total, "audit": sorted(self.audit), "flagged": sorted(self.flagged),
-                "mixed_brief": self.mixed_brief,
+        return {"total": self.total, "flagged": sorted(self.flagged),
                 "forms": {term: sorted(values) for term, values in self.forms.items()},
                 "clues": sorted(self.clues), "focus": self.focus, "reference": self.reference, "evidence": self.evidence}
 
     @classmethod
     def from_dict(cls, data: Mapping) -> BookSample:
-        return cls(data["total"], set(data["audit"]), set(data["flagged"]),
+        return cls(data["total"], set(data["flagged"]),
                    {tuple(pair) for pair in data["clues"]}, dict(data["focus"]), data.get("reference", ""), dict(data.get("evidence", {})),
-                   {term: set(values) for term, values in data.get("forms", {}).items()}, bool(data.get("mixed_brief")))
+                   {term: set(values) for term, values in data.get("forms", {}).items()})
 
     def observe(self, result: ReviewBatchOutcome, rows: Sequence[Segment], *, learn: bool = True) -> None:
         source = {r.segment_id: r.src if r.alignment_reliable and not r.source_candidates else "" for r in rows}
@@ -255,7 +222,7 @@ class BookSample:
                 self.flagged.add(item.segment_id)
         self.flagged.update(p.sid for p in result.placements)
         # Syntax/receipt failures have their own retry metrics. They cannot
-        # implicate unrelated audit rows; unresolved targets still lack coverage.
+        # implicate unrelated rows; unresolved targets still lack coverage.
         if learn:
             for edit in result.suggestions:
                 if edit.segment_id in source:
@@ -359,27 +326,13 @@ def restrict_terms(result: ReviewBatchOutcome, rows: Sequence[Segment], focus: M
                    )), cast=() if checking else result.cast)
 
 
-def summary(books: Mapping[str, BookSample], reviewed: Mapping[str, set[str]], planned: int, status: str) -> dict:
-    checked = base = flags = audit = signals = 0
-    supported = bool(books)
+def summary(books: Mapping[str, BookSample], reviewed: Mapping[str, set[str]], planned: int) -> dict:
+    checked = base = flags = 0
     for book, sample in books.items():
         seen = reviewed.get(book, set())
-        extra = seen.intersection(sample.focus)
-        primary = seen - extra
-        checked += len(extra)
+        primary = seen.difference(sample.focus)
+        checked += len(seen) - len(primary)
         base += len(primary)
         flags += len(primary & sample.flagged)
-        audit += len(sample.audit & primary)
-        hits = len(sample.audit & sample.flagged)
-        signals += hits
-        if (sample.mixed_brief or not sample.audit <= primary or len(primary & sample.flagged) * 5 > len(primary)
-                or len(seen & sample.flagged) * 5 > sample.total
-                or not supports_target(sample.total, len(sample.audit), hits, len(books))):
-            supported = False
-    total = sum(s.total for s in books.values())
-    if status != "completed" or base != planned or checked != sum(len(s.focus) for s in books.values()):
-        verdict = "incomplete"
-    else:
-        verdict = "supported" if supported else "insufficient"
-    return {"total": total, "planned": planned, "reviewed": base, "checked": checked,
-            "flagged": flags, "audit": audit, "signals": signals, "verdict": verdict}
+    return {"total": sum(s.total for s in books.values()), "planned": planned, "reviewed": base,
+            "checked": checked, "flagged": flags}

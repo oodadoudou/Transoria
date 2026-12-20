@@ -293,7 +293,7 @@ class JobState:
             return {"inherited": sum(self.inherited.values())} if self.inherited else {}
         reviewed = self.coverage.reviewed_by_check.get(self.focus, {})
         planned = sum(u.segment_count for u in self.units if not u.expansion)
-        report = sampling.summary(self.samples, reviewed, planned, self.status)
+        report = sampling.summary(self.samples, reviewed, planned)
         report["rate"] = float(sampling.sample_request(self.goal)[0] * 100)
         return {"sampling": report}
 
@@ -672,13 +672,8 @@ def _unit_segment_ids(unit: WorkUnit, workspace: Workspace) -> list[str]:
 
 def _replan_sample(job: JobState, workspace: Workspace, goal: str) -> None:
     """Replace only the unstarted draw. Never treat a targeted expansion as a general receipt."""
-    rate, brief = sampling.sample_request(goal)
-    old_rate, old_brief = sampling.sample_request(job.goal)
-    if brief != old_brief:
-        for book, sample in job.samples.items():
-            if job.coverage.reviewed_for(job.focus, book):
-                sample.mixed_brief = True
-    if rate == old_rate:
+    rate = sampling.sample_request(goal)[0]
+    if rate == sampling.sample_request(job.goal)[0]:
         job.goal = job.delegated_request = goal
         return
     selections = {}
@@ -689,7 +684,7 @@ def _replan_sample(job: JobState, workspace: Workspace, goal: str) -> None:
             chapters.setdefault(row.chapter, []).append(row.segment_id)
         previous = {sid for u in job.units if u.book_id == book and not u.expansion for sid in u.selected}
         fixed = previous & (job.coverage.reviewed_for(job.focus, book) | blocked)
-        selections[book] = sampling.resize(chapters, rate, previous, fixed, sample.audit, set(sample.focus))
+        selections[book] = sampling.resize(chapters, rate, previous, fixed, set(sample.focus))
 
     plan = build_job(workspace, goal=goal, focus=job.focus, sampled=True, selections=selections)
     old = {(u.book_id, u.chapter): u for u in job.units if not u.expansion and u.start_id}

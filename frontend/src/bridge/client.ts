@@ -605,9 +605,6 @@ interface SamplingReport {
   reviewed: number;
   checked: number;
   flagged: number;
-  audit: number;
-  signals: number;
-  verdict: "supported" | "insufficient" | "incomplete";
 }
 
 export interface AssistantJobSnapshot {

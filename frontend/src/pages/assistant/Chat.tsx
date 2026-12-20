@@ -409,19 +409,12 @@ function EventBlock({
               sample ? format(m.sampleProgress, {
                 done: sample.reviewed, planned: sample.planned, checked: sample.checked, total: sample.total,
               }) : format(m.coverageReviewed, { n: liveJob?.coverage.reviewed_total ?? event.coverage.reviewed_total }),
+              sample && format(m.sampleCount, { n: sample.flagged }),
               !!inherited && format(m.sampleReused, { n: inherited }),
               !!stats?.edited && format(m.refusedEdited, { n: stats.edited }),
               !!stats?.skipped && format(m.refusedSkipped, { n: stats.skipped }),
             ].filter(Boolean).join(" · ")}
           </div>
-          {sample && <details>
-            <summary>{sample.verdict === "supported" ? m.sampleSupported :
-              sample.verdict === "insufficient" ? m.sampleInsufficient : m.sampleIncomplete}</summary>
-            <div className={styles.jobSummaryMeta}>
-              {format(m.sampleCount, { n: sample.flagged })} · {format(m.sampleAudit, { n: sample.audit, hits: sample.signals })}
-            </div>
-            <div className={styles.jobSummaryMeta}>{m.sampleHelp}</div>
-          </details>}
           {failures.map((item) => {
             const reason = reviewFailureReason(item.error, m);
             return (
