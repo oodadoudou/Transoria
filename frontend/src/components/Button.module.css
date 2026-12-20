@@ -83,3 +83,28 @@
   justify-content: center;
   line-height: 0;
 }
+
+.ghost .icon { color: var(--muted); }
+
+.link {
+  color: var(--action-link);
+  gap: 5px;
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: var(--control-height);
+  line-height: 1.5;
+  text-align: left;
+}
+
+.link > span:last-of-type {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+  text-underline-offset: 4px;
+}
+
+.link > svg { flex: none; }
+.link:active:not(:disabled) { background: var(--action-link-hover); }
+@media (hover: hover) {
+  .link:hover:not(:disabled) { background: var(--action-link-hover); }
+}

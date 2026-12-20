@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { ChartNoAxesColumn, Download, Upload, Trash2 } from "lucide-react";
 import { format, useMessages } from "@/locales";
 import { useModuleSettings } from "@/store/useSettingsStore";
 import {
@@ -263,13 +263,13 @@ export function TranslationReplacementPage({
         addLabel={m.actions.add}
         onAdd={addRule}
       >
-        <Button variant="ghost" onClick={() => setStatsOpen(true)}>
+        <Button variant="ghost" icon={<ChartNoAxesColumn size={16} />} onClick={() => setStatsOpen(true)}>
           {m.actions.statistics}
         </Button>
-        <Button variant="ghost" onClick={() => void handleImport()}>
+        <Button variant="ghost" icon={<Download size={16} />} onClick={() => void handleImport()}>
           {m.actions.import}
         </Button>
-        <Button variant="ghost" onClick={() => setExportOpen(true)}>
+        <Button variant="ghost" icon={<Upload size={16} />} onClick={() => setExportOpen(true)}>
           {m.actions.export}
         </Button>
       </RuleToolbar>

@@ -1,3 +1,4 @@
+import { RotateCcw } from "lucide-react";
 import { useMessages } from '@/locales';
 import type { BridgeError } from '@/bridge';
 import type { SaveState } from '@/store/useSettingsStore';
@@ -52,7 +53,7 @@ export function SettingsToolbar({
       >
         {lastError ? `${stateLabel} · ${errorText}` : stateLabel}
       </span>
-      <Button variant="ghost" onClick={() => void handleReset()} disabled={saveState === 'saving'}>
+      <Button variant="ghost" icon={<RotateCcw size={16} />} onClick={() => void handleReset()} disabled={saveState === 'saving'}>
         {settingsToolbar.reset}
       </Button>
       <Button onClick={onSave} disabled={saveState === 'saving'}>

@@ -4,6 +4,10 @@
  */
 :root {
   color-scheme: light;
+  --action-link: #375d78;
+  --action-link-hover: #e4edf1;
+  --shortcut-bg: #eeede7;
+  --shortcut-hover: #e3e1d8;
 
   --canvas: #fafaf6;
   --quiet: #f4f3ed;
@@ -66,6 +70,10 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
+  --action-link: #a7cadd;
+  --action-link-hover: #25343b;
+  --shortcut-bg: #2a2823;
+  --shortcut-hover: #38352f;
 
   --canvas: #151411;
   --quiet: #1b1a16;

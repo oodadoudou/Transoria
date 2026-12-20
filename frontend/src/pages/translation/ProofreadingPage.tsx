@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   ArrowDown,
+  BookOpenCheck,
+  FileOutput,
   BookMarked,
   ChevronDown,
   Copy,
@@ -2338,6 +2340,7 @@ export function ProofreadingPage() {
             />
             <Button
               variant="ghost"
+              icon={<BookOpenCheck size={16} />}
               onClick={() => setAiReviewOpen(true)}
               disabled={!activeTaskId || aiReview.running}
             >
@@ -2345,7 +2348,7 @@ export function ProofreadingPage() {
             </Button>
             <Button
               variant="ghost"
-              onClick={() => requestRegenerate(true)}
+              icon={<FileOutput size={16} />} onClick={() => requestRegenerate(true)}
               disabled={Boolean(regenerating) || !activeTaskId}
             >
               {regenerating === "bilingual"
@@ -2723,14 +2726,14 @@ export function ProofreadingPage() {
           />
           <Button
             variant="ghost"
-            onClick={() => void handleReplaceSelected()}
+            icon={<Replace size={16} />} onClick={() => void handleReplaceSelected()}
             disabled={replacing !== null || !selectedItem}
           >
             {replacing === "one" ? m.replacementRunning : m.replacementSelected}
           </Button>
           <Button
             variant="ghost"
-            onClick={() => void handleReplaceAll()}
+            icon={<Replace size={16} />} onClick={() => void handleReplaceAll()}
             disabled={replacing !== null || filteredItems.length === 0}
           >
             {replacing === "all" ? m.replacementRunning : m.replacementAll}

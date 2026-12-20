@@ -84,7 +84,7 @@ export function ExtractionProgress({ label }: { label?: string }) {
     <>
       {showFailures ? (
         <div className={styles.links}>
-          <Button variant="ghost" onClick={() => setFailedModalOpen(true)}>
+          <Button variant="link" onClick={() => setFailedModalOpen(true)}>
             {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
           </Button>
         </div>

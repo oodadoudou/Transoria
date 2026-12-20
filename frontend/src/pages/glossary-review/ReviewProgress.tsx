@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { Download, X } from "lucide-react";
 import { IconButton } from "@/components/IconButton";
 import { SearchField } from "@/components/SearchField";
 import { Select } from "@/components/Select";
@@ -249,7 +249,7 @@ export function ReviewProgress({ label }: { label?: string }) {
       {showFailures ? (
         <div className={styles.links}>
           <Button
-            variant="ghost"
+            variant="link"
             onClick={() => setFailedModalOpen(true)}
           >
             {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
@@ -342,13 +342,14 @@ export function ReviewProgress({ label }: { label?: string }) {
         <div className={styles.links}>
           <Button
             variant="ghost"
+            icon={<Download size={16} />}
             onClick={() => void handleUseFinalGlossary()}
             disabled={importingFinal}
             title={run.importFinalToTranslation}
           >
             {importingFinal ? run.importingFinal : run.importFinalToTranslation}
           </Button>
-          <Button variant="ghost" onClick={handleOpenReport} title={run.viewReport}>
+          <Button variant="link" onClick={handleOpenReport} title={run.viewReport}>
             {run.viewReport}
           </Button>
         </div>

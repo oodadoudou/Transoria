@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Trash2, TriangleAlert } from "lucide-react";
+import { ChartNoAxesColumn, Download, Upload, SlidersHorizontal, Trash2, TriangleAlert } from "lucide-react";
 import { format, useMessages } from "@/locales";
 import {
   BridgeError,
@@ -551,20 +551,21 @@ export function GlossaryPage() {
             {g.actions.deleteAll}
           </Button>
         ) : null}
-        <Button variant="ghost" onClick={() => setStatsOpen(true)}>
+        <Button variant="ghost" icon={<ChartNoAxesColumn size={16} />} onClick={() => setStatsOpen(true)}>
           {g.actions.statistics}
         </Button>
-        <Button variant="ghost" onClick={() => setPresetOpen(true)}>
+        <Button variant="ghost" icon={<SlidersHorizontal size={16} />} onClick={() => setPresetOpen(true)}>
           {g.actions.preset}
         </Button>
         <Button
           variant="ghost"
+          icon={<Download size={16} />}
           title={g.dropHint}
           onClick={() => void handleImport()}
         >
           {g.actions.import}
         </Button>
-        <Button variant="ghost" onClick={() => setExportOpen(true)}>
+        <Button variant="ghost" icon={<Upload size={16} />} onClick={() => setExportOpen(true)}>
           {g.actions.export}
         </Button>
       </RuleToolbar>

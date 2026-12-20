@@ -47,7 +47,6 @@ import {
 import { formatDuration, NUM, Stat, TaskId } from "../shared/RunStats";
 import runStyles from "../shared/run.module.css";
 import styles from "./RunPage.module.css";
-import { ChevronRight } from "lucide-react";
 
 const NEXT_STEP_DISMISSED_KEY = "transoria.translation.next-step.dismissed";
 type NextStepKind = "model" | "start";
@@ -548,21 +547,16 @@ export function RunPage() {
       {showReviewRequired || showFailures ? (
         <div className={runStyles.links}>
           {showReviewRequired && activeTaskId ? (
-            <Button variant="ghost" onClick={() => openProofreadingTask(activeTaskId, DEFAULT_PROOFREADING_FILTERS)}>
-              <span className={styles.link}>
-                {run.nextStep.proofreadingTitle.replace("{n}", String(snapshot.lowConfidence.total))}
-                {" · "}
+            <div className={styles.nextStep}>
+              <span>{run.nextStep.proofreadingTitle.replace("{n}", String(snapshot.lowConfidence.total))}</span>
+              <Button variant="link" onClick={() => openProofreadingTask(activeTaskId, DEFAULT_PROOFREADING_FILTERS)}>
                 {run.nextStep.proofreadingAction}
-                <ChevronRight size={14} aria-hidden />
-              </span>
-            </Button>
+              </Button>
+            </div>
           ) : null}
           {showFailures ? (
-            <Button variant="ghost" onClick={() => setFailedModalOpen(true)}>
-              <span className={styles.link}>
-                {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
-                <ChevronRight size={14} aria-hidden />
-              </span>
+            <Button variant="link" onClick={() => setFailedModalOpen(true)}>
+              {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
             </Button>
           ) : null}
         </div>
