@@ -437,7 +437,8 @@
 /* Conversation */
 
 .scroll {
-  flex: 1 1 auto;
+  /* History takes the remaining height, regardless of how long a plan becomes. */
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
 }
@@ -1063,10 +1064,6 @@
 }
 
 /* Term decision. Only the transcript and the evidence can give up space, never the confirmation buttons. */
-
-.chat[data-confirming] .scroll {
-  flex: 1 1 0;
-}
 
 .chat[data-confirming] .templateList {
   flex-wrap: nowrap;

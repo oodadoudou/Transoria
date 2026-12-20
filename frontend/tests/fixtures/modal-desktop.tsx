@@ -13,6 +13,7 @@ import { PromptPresetModal } from "../../src/components/PromptPresetModal";
 import { ModelProfileModal } from "../../src/components/ModelProfileModal";
 import { RunConfigBar } from "../../src/components/RunConfigBar";
 import { GlossaryPage } from "../../src/pages/translation/GlossaryPage";
+import { AssistantPage } from "../../src/pages/assistant/AssistantPage";
 import { useTaskStore } from "../../src/store/useTaskStore";
 import shell from "../../src/App.module.css";
 import "../../src/theme/tokens.css";
@@ -36,6 +37,19 @@ const events = Array.from({ length: 220 }, (_, index) => ({
 setTransport({
   isConnected: () => true,
   async call(method, payload) {
+    if (dialog === "composer") {
+      if (method === "assistant.sessions") return { sessions: [{ session_id: "long", title: "Long review", running: true }] } as never;
+      if (method === "assistant.proposals") return { proposals: [], rejected: [] } as never;
+      if (method === "assistant.uncertainties") return { uncertainties: [], term_decisions: [] } as never;
+      if (method === "assistant.poll") {
+        const history = Array.from({ length: 150 }, (_, i) => ({ seq: i + 1, kind: "assistant", text: `Section ${i + 1}` }));
+        return {
+          events: history.slice((payload as { cursor: number }).cursor), cursor: history.length,
+          running: true, doing: { what: "tool", tool: "batch_review", done: 8185, total: 12233 },
+          usage: {}, context_tokens: 0, context_window: 128000, sources: [],
+        } as never;
+      }
+    }
     if (method.endsWith("read_request_events")) {
       const { offset = 0, status = "all" } = payload as { offset?: number; status?: string };
       const matching = status === "all" || status === "completed" ? events : [];
@@ -78,7 +92,11 @@ function Fixture() {
 }
 
 const root = createRoot(document.getElementById("root")!);
-if (dialog === "layout") {
+if (dialog === "composer") {
+  root.render(<div className={shell.shell}><main className={shell.app}>
+    <section className={`${shell.main} ${shell.mainFrame}`}><AssistantPage /></section>
+  </main></div>);
+} else if (dialog === "layout") {
   useTaskStore.getState().importTranslationGlossaryEntries(Array.from({ length: 160 }, (_, i) => ({
     id: String(i), source: `Term ${i}`, translation: `词条 ${i}`, description: "Test", frequency: 160 - i,
     enabled: true, regex: false, caseSensitive: false,

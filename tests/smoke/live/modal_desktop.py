@@ -13,6 +13,25 @@ from urllib.parse import urlencode
 import webview
 
 
+LONG_CHAT = """(() => {
+  const input = document.querySelector('textarea');
+  if (!input || !document.body.innerText.includes('Section 150')) return null;
+  const stop = input.parentElement.querySelector('button[aria-label="停止"]');
+  const visible = el => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= innerHeight && r.height > 0 &&
+      el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  };
+  if (!input.value && visible(input)) {
+    input.focus();
+    document.execCommand('insertText', false, '继续核对');
+    return null;
+  }
+  return {input: visible(input), stop: visible(stop), typed: input.value === '继续核对'};
+})()"""
+
+
 PAGE_CONTROLS = """(() => {
   const page = document.querySelector('[data-page-scroll]');
   const nav = page?.querySelector('[data-scroll-nav]');
@@ -162,6 +181,12 @@ def main():
             for index, edge in ((1, "p.scrollTop + p.clientHeight >= p.scrollHeight - 1"), (0, "p.scrollTop <= 1")):
                 window.evaluate_js(f"document.querySelectorAll('[data-scroll-nav] button')[{index}].click()")
                 wait_for(window, f"((p) => {edge})(document.querySelector('[data-page-scroll]'))", bool)
+            for width, height, zoom in ((1280, 800, 1.0), (1081, 650, 1.0), (960, 600, 1.5)):
+                window.resize(width, height)
+                set_zoom(window, zoom)
+                window.load_url(f"{fixture}?dialog=composer&width={width}")
+                chat = wait_for(window, LONG_CHAT, lambda r: r and all(r.values()))
+                results.append({"composer": [width, height, zoom], "layout": chat})
             for dialog in ("request", "switch", "restart"):
                 window.resize(960, 600)
                 set_zoom(window, 1.5)
