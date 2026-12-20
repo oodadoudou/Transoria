@@ -1337,7 +1337,7 @@ async def run_job(
             try:
                 if unit.selected or job.inherited or parallel or ((job.delegated_request or job.issues) and context.reviewer
                                 and not resume_history and not context.steering()):
-                    result = await run_batch_unit(unit_context, targets[0], targets[-1],
+                    result = await run_batch_unit(unit_context, targets,
                                                   f"{job.id}-{unit.id}-{job.rounds}-{unit.attempts}")
                 else:
                     prompt = _unit_prompt(

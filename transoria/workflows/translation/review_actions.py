@@ -18,6 +18,9 @@ def instruction(can_widen: bool) -> str:
         "\n先独立还原原意、叙事视角、说话人和动作主体，再找能支持原译的上下文与反例。"
         "改前先反驳自己的假设：名词也可能是绰号，代词未必指最近角色，内心视角不等于第一人称。"
         "分别核实原译有错、新译成立、改后没有丢掉其他含义。理由用用户语言说明能排除原译的证据。无误不逐段解释。"
+        "人物记录中的未定项只代表线索不足，不能反推原译错误。先查上下文中的称呼方向、人物经历和说话人，"
+        "不能把记录中的备选项、斜杠或笼统分类写进正文。原译成立就保留。"
+        "原译已写错人物而原文只用代词时，优先恢复自然的代词或省略。多方对话要区分在场者、交谈双方和被提及的第三人。"
         '引入第一人称时加 "view":["证据id","逐字短引","类型"]，类型选 dialogue、thought 或 narration。'
         "对白或直接内心独白引用本段对应话语，核实说话人和听者。旁白引用邻段同一叙述层的译文旁白，"
         "解释为何持续使用该人称。角色自称、引语、贴近人物的间接心理描写均不能单独证明旁白换人称。"
@@ -134,6 +137,16 @@ def _shared_words(text: str, reason: str) -> list[str]:
     parts = (text[i:i+n].strip() for i, _, n in matches)
     return list(dict.fromkeys(w for part in parts for w in (part, *part.split())
                               if sum(c.isalnum() for c in w) > 1))
+
+
+def replaced_identity(edit: ReviewSuggestion, names: Sequence[tuple[str, str]]) -> bool:
+    """Distinguish a single known-name correction from inserting a name beside a pronoun."""
+    before, after = edit.original_dst, edit.suggested_dst
+    forms = {form for _, form in names if form}
+    removed = [name for name in forms if before.count(name) > after.count(name)]
+    added = [name for name in forms if after.count(name) > before.count(name)]
+    return any(before[:i] + new + before[i + len(old):] == after
+               for old in removed for new in added for i in range(len(before)) if before.startswith(old, i))
 
 
 def challenge(item: ReviewItem, edit: ReviewSuggestion, book: Sequence[ReviewItem], excluded: set[str],

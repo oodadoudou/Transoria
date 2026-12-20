@@ -25,8 +25,8 @@ PLAN_PROMPT = """你是小说审校编辑。只决定下一步，不能改正文
 按用户要求核实同一词在不同场景的含义。对照原文、译文、反例、称呼对象和叙事视角。共现、频次和候选写法均非定论。
 每项只返回一行 JSON，key 原样返回。groups 是按文本命中方式分组的未查段，examples 只是节选。同形异义、语境不同要区分。
 {"key":"...","action":"resolve","reason":"..."} 证据已足，无需扩查或打扰用户。不要为普通词、可并存的叫法、无实质影响的偏好请求确认。
-{"key":"...","action":"investigate","groups":["..."],"ids":[],"reason":"..."} 仅抽检扩查。选确有同类风险的组，或只选具体例句 id。可加 contains 指定逐字检索词进一步缩小范围。contains 只筛选组，ids 独立保留。先找导致错误的共同条件，若只有宽泛的语法片段、代词或姓名相同，优先定位具体疑例，不要为验证常见正确用法而重读。
-例句中另发现具体疑点，必须附 findings 数组，每项 {"id":"例句id","old":"译文中最小的可疑词组，不抄整句","question":"应核实什么"}，即使无需整组扩查也要列出。evidence_ids 用于列证据。理由中提及的具体段落一律使用完整 id，仅作参照的明列在 reference_ids，需核实的列入 findings。
+{"key":"...","action":"investigate","groups":["..."],"ids":[],"reason":"..."} 仅抽检扩查。选确有同类风险的组，或只选具体例句 id。可加 contains 指定逐字检索词进一步缩小范围。只查特定语境时把区分条件逐字填入 contains，勿只写在理由中。它限定组内范围，省略组时检索所有未审候选，明确的 ids 和 findings 独立保留。先找导致错误的共同条件，若只有宽泛的语法片段、代词或姓名相同，优先定位具体疑例，不要为验证常见正确用法而重读。
+例句中另发现具体疑点，必须附 findings 数组，每项 {"id":"例句id","old":"译文中最小的可疑词组，不抄整句","question":"应核实什么"}，即使无需整组扩查也要列出。evidence_ids 用于列证据。理由中提及的具体段落一律使用完整 id，仅作参照的明列在 reference_ids，需核实的列入 findings。若证据只支持这些具体疑例、其余同形用法不必扩查，标注 scope=examples 并说明理由。
 若有证据表明只在个别语境成立，给 scope=context，并在 evidence_ids 列出各排除组中支持判断的例句。
 paired 是原文词与旧译同时出现且新译未出现的候选组。逐组核对，勿因多数段正确或抽中的一处已有建议就忽略其余异写。
 contains 未命中不代表已排除。若认为某个 paired 组无需核对，附 exclusions 数组，每项 {"group":"组名","id":"该组例句id","reason":"为何该组可排除"}。无需扩查时亦须给出。
@@ -38,7 +38,7 @@ CLARIFY_PROMPT = """你是小说审校编辑。只澄清上一轮计划中未归
 逐项结合原理由、用户要求和 examples 判断。mentioned 中的编号可能只是举例；paired 中的每组若无可靠排除依据，仍会复核。
 每项只返回一行 JSON，格式为 {"key":"…","reason":"依据","findings":[],"exclusions":[],"reference_ids":[]}。
 只作参照的放 reference_ids。具体疑点放 findings，逐条给 {"id":"完整例句id","old":"译文中可疑原词","question":"应核实什么"}。
-可排除一组时在 exclusions 给 {"group":"组名","id":"本组例句id","reason":"依据什么语境差异排除整组"}。只排除能说明的范围，勿凭多数用法猜测。"""
+可排除一组时在 exclusions 给 {"group":"组名","id":"本组例句id","reason":"依据什么语境差异排除整组"}。若原计划只需复查已定位的个别疑例，明确给 scope=examples 及理由。只排除能说明的范围，勿凭多数用法猜测。"""
 
 
 def digest(data: object) -> str:
@@ -71,6 +71,10 @@ class Probe:
     def choose(self, answer: dict) -> set[str] | None:
         groups, ids = answer.get("groups", []), answer.get("ids", [])
         word = answer.get("contains", "")
+        if isinstance(word, str):
+            word = word.strip()
+            if word and groups == []:
+                groups = list(self.groups)
         if not (
             isinstance(word, str)
             and isinstance(groups, list)
@@ -122,6 +126,7 @@ class Probe:
         if not snippets:
             return None
         return {"key": self.key, "term": self.term, "old": self.old, "forms": self.forms,
+                "prior_findings": list(audit["leads"]),
                 "purpose": self.payload.get("purpose", ""), "confirmed": self.payload.get("confirmed", ""),
                 "reason": reason, "contains": field(answer, "contains"), "paired": paired,
                 "groups": {g: len(self.groups[g]) for g in snippets}, "examples": snippets,
@@ -131,6 +136,9 @@ class Probe:
     def reconcile(answer: dict, query: dict, reply: dict) -> dict:
         """Only additive decisions about the examples actually supplied to the clarification."""
         merged = dict(answer)
+        if field(reply, "scope") == "examples" and field(reply, "reason"):
+            merged["scope"] = "examples"
+            merged["reason"] = field(answer, "reason") + " " + field(reply, "reason")
         supplied = {row[0]: (label, row[2]) for label, rows in query["examples"].items() for row in rows}
         for key in ("findings", "exclusions"):
             items = reply.get(key)
@@ -157,8 +165,9 @@ class Probe:
     def settle(self, answer: dict) -> tuple[set[str], dict]:
         """A missing decision is never an implicit dismissal of a paired variant."""
         action = field(answer, "action")
-        wanted = self.choose(answer) if action == "investigate" else None
-        selected = set(wanted or ())
+        # A stray ID must not nullify an otherwise valid group selector.
+        group_choice = self.choose({**answer, "ids": []}) if action == "investigate" else None
+        selected = set(group_choice or ())
         exclusions = {}
         evidence = set()
         for key in ("ids", "evidence_ids", "reference_ids"):
@@ -192,18 +201,24 @@ class Probe:
             # A planner can cite a specific outlier in prose while selecting a different group.
             # Only actual example IDs can be leads. References/exclusions are not instructions.
             reason = field(answer, "reason")
-            if action == "investigate":
-                if isinstance(answer.get("ids"), list):
-                    for sid in answer["ids"]:
-                        if isinstance(sid, str) and sid in eligible and sid in self.examples:
-                            leads.setdefault(sid, [["", f"{sid} {reason}"]])
+            if action == "investigate" and isinstance(answer.get("ids"), list):
+                for sid in answer["ids"]:
+                    if isinstance(sid, str) and sid in eligible and sid in self.examples:
+                        leads.setdefault(sid, [["", f"{sid} {reason}"]])
+            only_examples = bool(leads and reason and field(answer, "scope") == "examples")
+            filtered = bool(group_choice and reason and field(answer, "contains"))
+            if only_examples:
+                selected.clear()
+            if action == "investigate" and not only_examples:
                 for sid in set(re.findall(r"(?<![0-9/:])[0-9]+/[0-9]+:[0-9]+(?![0-9/:])", reason)):
                     if sid in eligible and sid in self.examples and (sid in selected or sid not in evidence):
                         leads.setdefault(sid, [["", reason]])
             selected.update(leads)
             evidence.update(leads)
+            # Honor a demonstrably effective restriction across groups of
+            # different occurrence counts. A fabricated/no-hit filter is not evidence.
             for group in self.payload["paired"]:
-                if group in exclusions:
+                if group in exclusions or filtered or only_examples:
                     continue
                 # A specific filtered selection is allowed. Only repair an entirely overlooked group.
                 members = {row.segment_id for row in self.groups[group]}
@@ -252,7 +267,24 @@ class Probe:
                     places.extend(r.segment_id for r in hits if choice not in r.dst)
         other_ids = set(places)
         first = next((r for r in index.sources(self.term) if r.segment_id in other_ids), None) if self.term else None
-        row = first or next((r for r in evidence if self.term in r.src), None) or next(iter(self.examples.values()))
+        # A local doubt can concern an already reviewed example. It must
+        # never inherit the first unrelated match from a different group.
+        if ask:
+            row = first or next(r for r in evidence if name_in_source(self.term, r.src))
+        else:
+            ids = answer.get("ids")
+            cited = []
+            if isinstance(ids, list):
+                cited.extend(self.examples[sid] for sid in ids if isinstance(sid, str) and sid in self.examples)
+            findings = answer.get("findings")
+            if isinstance(findings, list):
+                cited.extend(self.examples[sid] for item in findings if isinstance(item, dict)
+                             and (sid := field(item, "id")) in self.examples)
+            reason_ids = re.findall(r"(?<![0-9/:])[0-9]+/[0-9]+:[0-9]+(?![0-9/:])", field(answer, "reason"))
+            cited.extend(self.examples[sid] for sid in reason_ids if sid in self.examples)
+            row = next(iter(cited or evidence), None) or first or next(
+                (r for r in self.examples.values() if self.term and self.term in r.src), next(iter(self.examples.values()))
+            )
         reason = field(answer, "reason") or "未取得可核实的判断，保留原译。"
         if ask:
             reason += " " + field(answer, "impact")

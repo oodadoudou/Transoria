@@ -893,6 +893,15 @@
   overflow-wrap: anywhere;
 }
 
+.failedRange > summary {
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.failedRange > div {
+  margin-top: 8px;
+}
+
 .failedRange details {
   color: var(--muted);
 }

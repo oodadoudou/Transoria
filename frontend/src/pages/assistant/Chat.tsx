@@ -146,7 +146,11 @@ export function Chat({
       ((block.event.job_id && block.event.job_id === currentJob?.id) ||
        (chatStart !== undefined && block.event.seq >= chatStart)))));
   const latestReview = blocks.filter(block => "review" in block || ("event" in block && block.event.kind === "job_summary")).at(-1);
-  const latestSummary = events.filter((event) => event.kind === "job_summary").at(-1);
+  const summaries = events.filter((event) => event.kind === "job_summary");
+  const latestSummary = summaries.at(-1);
+  const latestByJob = new Map(summaries.map(event => [event.job_id, event.seq]));
+  const jobIds = new Set(latestByJob.keys());
+  if (currentJob) jobIds.add(currentJob.id);
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
   const inlineTexts = inlineProposals.filter((item): item is TextProposal => item.kind === "text" && item.status === "pending" && !item.alternative && !item.stale && !item.core_conflict && item.conflict_dst === undefined);
   const showInline = !running && inlineTexts.length > 0 && inlineTexts.length <= 3 && !!onResolve;
@@ -154,7 +158,10 @@ export function Chat({
   return (
     <div className={styles.thread}>
       {blocks.map((block, position) => {
-        if ("steps" in block) return <Steps key={block.key} steps={block.steps} />;
+        if ("steps" in block) return <Steps key={block.key} steps={block.steps} jobIds={jobIds} />;
+        if ("event" in block && block.event.kind === "job_summary" && block.event.failed > 0 &&
+          (latestByJob.get(block.event.job_id) !== block.event.seq ||
+            (currentJob?.id === block.event.job_id && currentJob.status === "running"))) return null;
         if ("review" in block) {
           if (block !== latestReview || !hasEdits) return null;
           return (
@@ -367,6 +374,8 @@ function EventBlock({
           error: u.error, uncovered_ranges: u.uncovered_ranges,
           remaining_count: u.uncovered_ranges?.length ? u.uncovered_ranges.reduce((n, r) => n + r.count, 0) : null,
         })) : event.failed_ranges;
+      const remaining = failures.every(item => item.remaining_count != null)
+        ? failures.reduce((total, item) => total + (item.remaining_count ?? 0), 0) : 0;
       return (
         <div className={styles.jobSummaryCard}>
           <div className={styles.jobSummaryHead}>
@@ -388,24 +397,32 @@ function EventBlock({
               !!stats?.skipped && format(m.refusedSkipped, { n: stats.skipped }),
             ].filter(Boolean).join(" · ")}
           </div>
-          {failures.map((item) => {
-            const reason = reviewFailureReason(item.error, m);
-            return (
-              <div key={item.unit_id} className={styles.failedRange}>
-                <strong>{item.label}</strong>
-                {item.remaining_count != null && <span> · {format(m.jobRemainingSegments, { n: item.remaining_count })}</span>}
-                <div>{reason}</div>
-                {(reason !== item.error || item.remaining_count != null) && (
-                  <details><summary>{m.jobErrorDetails}</summary>
-                    {reason !== item.error && <div>{item.error}</div>}
-                    {item.remaining_count != null && item.uncovered_ranges?.map(range => (
-                      <div key={range.start_id}>{range.start_id} – {range.end_id}</div>
-                    ))}
-                  </details>
-                )}
-              </div>
-            );
-          })}
+          {failures.length > 0 && (
+            <details className={styles.failedRange}>
+              <summary>
+                {format(m.jobIncompleteRanges, { n: failures.length })}
+                {remaining > 0 && <> · {format(m.jobRemainingSegments, { n: remaining })}</>}
+              </summary>
+              {failures.map((item) => {
+                const reason = reviewFailureReason(item.error, m);
+                return (
+                  <div key={item.unit_id} className={styles.failedRange}>
+                    <strong>{item.label}</strong>
+                    {item.remaining_count != null && <span> · {format(m.jobRemainingSegments, { n: item.remaining_count })}</span>}
+                    <div>{reason}</div>
+                    {(reason !== item.error || item.remaining_count != null) && (
+                      <details><summary>{m.jobErrorDetails}</summary>
+                        {reason !== item.error && <div>{item.error}</div>}
+                        {item.remaining_count != null && item.uncovered_ranges?.map(range => (
+                          <div key={range.start_id}>{range.start_id} – {range.end_id}</div>
+                        ))}
+                      </details>
+                    )}
+                  </div>
+                );
+              })}
+            </details>
+          )}
           <div className={styles.options}>
             {reviewTitle && (
               <button type="button" className={styles.option} onClick={() => onOpenProposals("proposals")}>
@@ -531,13 +548,17 @@ function Plan({ steps }: { steps: PlanStep[] }) {
   );
 }
 
-function Steps({ steps }: { steps: StepEvent[] }) {
+function Steps({ steps, jobIds }: { steps: StepEvent[]; jobIds: Set<string> }) {
   const m = useMessages().assistant;
   const [open, setOpen] = useState(false);
   const tools = steps.filter((step) => step.kind === "tool");
   const thought = steps.some((step) => step.kind === "thinking");
-  const partial = tools.filter((step) => step.kind === "tool" && step.partial).length;
-  const failed = tools.filter((step) => step.kind === "tool" && !step.ok && !step.partial).length;
+  // A job owns recovery and reports unresolved ranges once. Keep each
+  // attempt in the expanded history, including those from older sessions.
+  const standalone = tools.filter(step => step.tool !== "batch_review" ||
+    !step.call_id || !jobIds.has(step.call_id.split("-", 1)[0]));
+  const partial = standalone.filter(step => step.partial).length;
+  const failed = standalone.filter(step => !step.ok && !step.partial).length;
   const label =
     tools.length === 0 ? m.thought : format(thought ? m.thoughtAndSteps : m.steps, { n: tools.length });
 

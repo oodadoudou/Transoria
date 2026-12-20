@@ -785,6 +785,23 @@ async def review_positions(
             if strict_reply and proposal.unplaced:
                 gaps.setdefault(item.segment_id, "evidence")
             rejections.append(outcome)
+    if adaptive and defer_widen:
+        for rejection in rejections:
+            sid = rejection.segment_id
+            if (sid in gaps or sid in widen or "pronoun_expansion" not in rejection.failed
+                    or not review_actions.replaced_identity(rejection.suggestion, identities)):
+                continue
+            # A mistaken name may still need correcting. Ask for a grounded
+            # rephrasing once, without ever accepting the unsupported expansion.
+            question = "此处原译的人名是否指错对象？请核实指代，依原句保留代词或省略，不要另补全名。"
+            if can_widen:
+                actions[sid] = {"action": "verify", "query": "", "question": question,
+                                "candidate": [by_id[sid].dst], "identity_check": True}
+                widen[sid] = max(CONTEXT_BEFORE, CONTEXT_AFTER, context_size)
+            else:
+                actions[sid] = {"action": "defer", "question": "此处原译的人名是否指错对象？",
+                                "reason": "上下文可能指向另一人物，原文不足以支持直接换成另一个全名。",
+                                "term": "", "evidence": by_id[sid].dst}
     if adaptive and can_widen and defer_widen:
         excluded = set(hidden) | reviewed | {r.segment_id for r in context}
         for edit in suggestions:

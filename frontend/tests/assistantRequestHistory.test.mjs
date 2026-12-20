@@ -48,7 +48,7 @@ test("the foreground activity separates group progress, pending requests and ela
     const requests = { stages: ["cast"], sent: 10, completed: 9, active: 1, failed: 0, cancelled: 0, oldest_seconds: 455 };
     const html = render({ what: "cast", done: 8, total: 9, requests });
     assert.match(html, /核对人物关系 8\/9 组 · 待确认 4/);
-    assert.match(html, /已发 10 · 已返回 9 · 等待 1 · 最长 07:35/);
+    assert.match(html, /已发 10 · 已结束 9 · 等待 1 · 最长 07:35/);
     assert.match(html, /title="请求记录"/);
     assert.match(render({ what: "cast" }), /识别主要人物/);
     const checking = render({ what: "job", requests: { ...requests, stages: ["sample_check", "context"] } });
@@ -56,8 +56,8 @@ test("the foreground activity separates group progress, pending requests and ela
     const settled = render({ what: "tool", tool: "batch_review", requests: {
       ...requests, active: 0, failed: 1, stages: [],
     } });
-    assert.match(settled, /批量审校.*失败 1/);
-    assert.doesNotMatch(settled, /最长|待确认/);
+    assert.match(settled, /批量审校.*已发 10 · 已结束 10/);
+    assert.doesNotMatch(settled, /失败 1|最长|待确认/);
   } finally {
     await server.close();
   }

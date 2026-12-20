@@ -493,3 +493,74 @@ def test_clarification_cannot_override_selections_or_introduce_unseen_ids():
     reference = {"action": "investigate", "reason": "参照1/1:100", "reference_ids": ["1/1:100"],
                  "exclusions": reply["exclusions"]}
     assert not case.settle(reference)[0] and case.clarification(reference) is None
+
+
+def test_sparse_expansion_retries_only_the_selected_ids_after_restart(tmp_path, monkeypatch):
+    from tests.unit.bridge.assistant_investigation import EditorialTransport
+    from transoria.workflows.assistant import session
+
+    monkeypatch.setattr("transoria.workflows.assistant.job.SURVEY_MIN_SEGMENTS", 2000)
+    monkeypatch.setattr(sampling, "draw", lambda chapters, rate: (sampling.BookSample(1360), {"1/0:0"}))
+    rows = [(f"0:{i}", "조용하다.", "很安静。") for i in range(1360)]
+    for i in (0, 3, 555, 1356):
+        rows[i] = (f"0:{i}", "선생님, 살려 주세요!", "老师，请救救我！")
+    change = {"id": "1/0:0", "old": "老师", "new": "先生", "issue": "address", "reason": "求救敬称",
+              "trace": ["선생님", "老师", "先生", "按说话场景区分职业和敬称"]}
+    transport = EditorialTransport([_reply(change), _text_reply("OK")], "investigate")
+    env = _env(tmp_path, transport, rows)
+    positions = session.batch_positions
+
+    def legacy_limit(workspace, args):
+        if args.get("segment_ids"):
+            ids = args["segment_ids"]
+            args = {"start_id": ids[0], "end_id": ids[-1]}
+        return positions(workspace, args)
+
+    monkeypatch.setattr(session, "batch_positions", legacy_limit)
+    sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE])
+    before = env.wait(sid)
+    assert before["job"]["status"] == "partial"
+    assert sum(e["kind"] == "tool" and not e["ok"] for e in before["events"]) == 1
+    monkeypatch.setattr(session, "batch_positions", positions)
+    env.reopen()
+    env.call("job_action", {"session_id": sid, "action": "retry_failed"})
+    job = env.wait(sid)["job"]
+    assert job["status"] == "completed" and job["sampling"]["checked"] == 3
+    assert [r["targets"] for r in _requests(tmp_path) if r["targets"]] == [
+        ["1/0:0"], ["1/0:3", "1/0:555", "1/0:1356"]]
+    assert len(transport.plans) == 1
+
+
+def test_literal_scope_crosses_occurrence_groups_without_broad_recovery():
+    from transoria.workflows.assistant.inquiry import probe
+    from transoria.workflows.assistant.workspace import Segment
+
+    rows = [Segment(f"1/0:{i}", "red red carpet", "红毯") for i in range(80)]
+    rows.extend([Segment("1/0:80", "red?", "红吗"), Segment("1/0:81", "red light", "红灯")])
+    case = probe(rows, "red", "红", ["赤"], set())
+    narrow = {"action": "investigate", "contains": "red?", "reason": "只检查问句"}
+    for selection in (narrow, {**narrow, "groups": list(case.groups)}):
+        ids, report = case.settle(selection)
+        assert ids == {"1/0:80"} and not report["recovered"]
+        assert case.clarification(selection) is None
+    assert len(case.settle({**narrow, "contains": "made up"})[0]) == len(rows)
+    finding = {"id": "1/0:81", "old": "红灯", "question": "指示灯还是信号灯？"}
+    ids, _ = case.settle({**narrow, "findings": [finding]})
+    assert ids == {"1/0:80", "1/0:81"}
+    specific = {"scope": "examples", "reason": "只核对具体疑例", "action": "resolve", "findings": [finding]}
+    assert case.settle(specific)[0] == {"1/0:81"}
+    assert len(case.settle({**specific, "findings": [{**finding, "old": "不存在"}]})[0]) == len(rows)
+
+
+def test_local_inquiry_points_to_its_cited_example_even_if_already_sampled():
+    from transoria.workflows.assistant.inquiry import probe
+    from transoria.workflows.assistant.sample_index import SampleIndex
+    from transoria.workflows.assistant.workspace import Segment
+
+    rows = [Segment("1/0:1", "other word", "老朋友"), Segment("1/0:2", "old friend", "老朋友")]
+    case = probe(rows, "old", "老", ["故"], {"1/0:2"})
+    for key in ("ids", "evidence_ids"):
+        answer = {"action": "investigate", "reason": "应核实语境", key: ["1/0:2"]}
+        assert not case.settle(answer)[0]
+        question = case.question(answer, SampleIndex(rows))
+        assert question.segment_id == "1/0:2" and question.evidence == "old friend"

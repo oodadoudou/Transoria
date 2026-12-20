@@ -31,8 +31,7 @@ function requestSummary(stats: NonNullable<Doing["requests"]>, m: Messages) {
   const time = [Math.floor(age / 60), age % 60].map(n => String(n).padStart(2, "0")).join(":");
   return [
     format(m.liveSent, { n: stats.sent }),
-    format(m.liveCompleted, { n: stats.completed }),
-    stats.failed && format(m.liveFailed, { n: stats.failed }),
+    format(m.liveCompleted, { n: stats.completed + stats.failed }),
     stats.cancelled && format(m.liveCancelled, { n: stats.cancelled }),
     stats.active && format(m.liveWaiting, { n: stats.active }),
     stats.active && format(m.liveOldest, { time }),

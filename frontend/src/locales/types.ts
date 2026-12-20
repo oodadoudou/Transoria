@@ -1094,7 +1094,6 @@ export interface Messages {
     castGroups: string;
     liveSent: string;
     liveCompleted: string;
-    liveFailed: string;
     liveCancelled: string;
     liveWaiting: string;
     liveOldest: string;

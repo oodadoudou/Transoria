@@ -689,16 +689,23 @@ async def _run_calls(
     return results, progress, asked_user, handed_off
 
 
-async def run_batch_unit(context: TurnContext, start: str, end: str, call_id: str) -> TurnResult:
+async def run_batch_unit(context: TurnContext, targets: Sequence[str], call_id: str) -> TurnResult:
     """A scoped job already has its instructions and bounds. No planning round needed."""
     updates = context.steering()
     if updates:
         context.steering_seen(updates[-1][0])
     active = replace(context, review_brief="\n".join([context.review_brief, *(t for _, t in updates)]),
                      newer_instructions=lambda: context.steering() != updates)
-    call = ToolCall(id=call_id, name="batch_review", arguments={"start_id": start, "end_id": end})
-    await _run_calls(active, [call], Counter(), set(), set(), {}, set())
-    return TurnResult(stopped=context.should_stop(), steps=1)
+    # An expansion can span thousands of paragraphs while targeting only a few.
+    # Preserve the range notation for contiguous calls and old activity logs.
+    first, last = targets[0], targets[-1]
+    positions = context.workspace.position
+    args = ({"start_id": first, "end_id": last} if positions[last] - positions[first] + 1 == len(targets)
+            else {"segment_ids": list(targets)})
+    call = ToolCall(id=call_id, name="batch_review", arguments=args)
+    _, progress, _, _ = await _run_calls(active, [call], Counter(), set(), set(), {}, set())
+    # No planner can revise an invalid program-generated call on a relay.
+    return TurnResult(stopped=context.should_stop(), steps=1, stalled=not progress)
 
 
 def recheck_focus(names: Sequence[str]) -> str:

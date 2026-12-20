@@ -642,3 +642,23 @@ def test_narration_check_also_applies_after_a_plain_context_or_format_retry():
     outcome = _raw_reply(items, json.dumps(edit) + "\n" + _CLOSED, adaptive=True, defer_widen=True, can_widen=False)
     assert not outcome.suggestions and not outcome.more_context
     assert outcome.actions["1/0:0"]["action"] == "defer"
+
+
+def test_replacing_a_misplaced_identity_gets_one_contextual_check_without_expanding_a_pronoun():
+    items = [ReviewItem("1/0:0", "그는 집에 왔다.", "他回来了。"),
+             ReviewItem("1/0:1", "자기 일이라 린은 그를 막지 못했다.", "因为是明宇的事，林安没能拦住他。")]
+
+    def assess(old, new, **options):
+        record = {"id": "1/0:1", "old": old, "new": new, "issue": "mistranslation", "reason": "所指人物"}
+        return _raw_reply(items, json.dumps(record) + "\n" + _CLOSED, adaptive=True, defer_widen=True,
+                          identities=[("린", "林安"), ("명우", "明宇")], **options)
+
+    first = assess("明宇", "林安")
+    assert first.reviewed == ("1/0:0",) and not first.suggestions
+    assert first.actions["1/0:1"]["action"] == "verify"
+    second = assess("明宇", "自己", can_widen=False, probes=first.actions)
+    assert second.suggestions[0].suggested_dst == "因为是自己的事，林安没能拦住他。"
+    unclear = assess("明宇", "林安", can_widen=False, probes=first.actions)
+    assert not unclear.suggestions and not unclear.more_context
+    assert unclear.actions["1/0:1"]["action"] == "defer"
+    assert assess("他", "林安").rejections[0].failed == ("pronoun_expansion",)
