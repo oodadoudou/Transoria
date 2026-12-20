@@ -9,6 +9,7 @@ import { compactNumber } from "./Dialogs";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { Action, InlineDiff, type Resolve } from "./ProposalCard";
+import { warningLines } from "./warnings";
 import styles from "./AssistantPage.module.css";
 
 type StepEvent = Extract<AssistantEvent, { kind: "thinking" | "tool" }>;
@@ -300,14 +301,17 @@ function EventBlock({
     }
     case "plan":
       return <Plan steps={event.steps} />;
-    case "warning":
+    case "warning": {
+      const lines = warningLines(event);
+      if (!lines.length) return null;
       return (
         <div className={styles.warning}>
-          {event.messages.map((text) => (
-            <div key={text}>{text}</div>
+          {lines.map((text, index) => (
+            <div key={index}>{text}</div>
           ))}
         </div>
       );
+    }
     case "compacted":
       return <div className={styles.divider}>{m.compacted}</div>;
     case "error":

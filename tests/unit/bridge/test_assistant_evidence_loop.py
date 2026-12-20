@@ -20,7 +20,7 @@ def fixed(monkeypatch):
     monkeypatch.setattr("transoria.bridge.handlers.assistant.effective_concurrency_limit", lambda _: 1)
 
 
-def evidence_job(tmp_path, monkeypatch, *, supplied=True, action="resolve", issue="gender", dismiss=False):
+def evidence_job(tmp_path, monkeypatch, *, supplied=True, action="resolve", issue="gender", dismiss=False, missing_trace=False):
     fixed(monkeypatch)
     rows = [(f"0:{i}", "비.", "雨。") for i in range(30)]
     rows[0] = ("0:0", "그 어르신을 뵀어.", "见到了那位婆婆。")
@@ -46,7 +46,8 @@ def evidence_job(tmp_path, monkeypatch, *, supplied=True, action="resolve", issu
                 (case,) = plan["cases"]
                 record = {"key": case["key"], "action": action, "reason": "称呼对象不同"}
                 if plan.get("phase") == "extract":
-                    record.update(trace=["어르신", "婆婆", "长者", "核查是否误加性别"])
+                    if not missing_trace:
+                        record.update(trace=["어르신", "婆婆", "长者", "核查是否误加性别"])
                 else:
                     assert case["term"] == "어르신" and case["old"] == "婆婆"
                     if dismiss:
@@ -188,3 +189,48 @@ def test_untrusted_anchor_cannot_schedule_a_different_change(bad):
     from transoria.workflows.translation.review_actions import trace
 
     assert not trace(bad, "어르신", "见到了那位婆婆。", "见到了那位长者。")
+
+
+def test_trace_warning_keeps_the_proposal_and_survives_reopen(tmp_path, monkeypatch):
+    env, sid, job = evidence_job(tmp_path, monkeypatch, supplied=False, issue="address",
+                                action="investigate", missing_trace=True)
+    assert job["coverage"]["reviewed_total"] == 2
+    assert len(env.proposals(sid)) == 1
+    file = next(tmp_path.rglob("session.json"))
+    saved = json.loads(file.read_text())
+    warning, = [e for e in saved["events"] if e["kind"] == "warning"]
+    assert warning["messages"] == ["1/0:0 未取得可验证的检索词，保留原建议。"]
+    assert "message" not in warning
+    # Reopen an older session without migrating or discarding its history.
+    warning["message"] = warning.pop("messages")[0]
+    file.write_text(json.dumps(saved))
+    env.reopen()
+    result = env.call("poll", {"session_id": sid, "cursor": warning["seq"] - 1})
+    event = result["events"][0]
+    assert event["seq"] == warning["seq"] and event["messages"] == [warning["message"]]
+    assert result["job"]["status"] == "completed" and result["pending_proposals"] == 1
+
+
+def test_replaying_mixed_warnings_preserves_messages_and_cursor_without_writing(tmp_path):
+    env = _env(tmp_path, QueuedTransport([]))
+    sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
+    path = next(tmp_path.rglob("session.json"))
+    data = json.loads(path.read_text())
+    warnings = [
+        {"messages": ["first", "second"]},
+        {"messages": "single"},
+        {"messages": [None, "valid", {}]},
+        {"messages": None, "message": "legacy"},
+        {"messages": ["preferred"], "message": "duplicate"},
+        {},
+    ]
+    data["events"] = [{"seq": i, "kind": "warning", **w} for i, w in enumerate(warnings, 1)]
+    path.write_text(json.dumps(data))
+    before = path.read_bytes()
+    env.reopen()
+    poll = env.call("poll", {"session_id": sid})
+    assert poll["cursor"] == len(warnings)
+    assert [event["messages"] for event in poll["events"]] == [
+        ["first", "second"], ["single"], ["valid"], ["legacy"], ["preferred"], [],
+    ]
+    assert path.read_bytes() == before

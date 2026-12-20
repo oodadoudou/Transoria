@@ -736,7 +736,7 @@ export type AssistantEvent = { seq: number; at: string } & (
         uncovered_ranges?: AssistantJobUnit["uncovered_ranges"];
       }>;
     }
-  | { kind: "warning"; messages: string[] }
+  | { kind: "warning"; messages?: string[]; message?: string }
   | { kind: "compacted"; summary: string; tokens: number }
   | { kind: "error"; code: string; message: string }
   | { kind: "stopped" }

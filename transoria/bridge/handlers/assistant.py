@@ -124,6 +124,22 @@ TABLE_SUFFIXES = (".xlsx",)
 Handler = Callable[[Mapping[str, object]], dict[str, object]]
 
 
+def _chat_event(event: dict) -> dict:
+    """Keep warnings uniform for new events and replay, without rewriting old sessions."""
+    if event.get("kind") != "warning":
+        return event
+    result = dict(event)
+    message = result.pop("message", None)
+    messages = result.get("messages")
+    if isinstance(messages, str):
+        messages = [messages]
+    lines = [text for text in messages if isinstance(text, str) and text.strip()] if isinstance(messages, list) else []
+    if not lines and isinstance(message, str) and message.strip():
+        lines.append(message)
+    result["messages"] = lines
+    return result
+
+
 def _short(value: object) -> str:
     text = str(value or "").replace("\n", " / ")
     return text if len(text) <= SHORT_CHARS else text[: SHORT_CHARS - 1] + "…"
@@ -687,7 +703,8 @@ def build_assistant_handlers(
                 return
             if kind == "compacted":
                 session.context_tokens = 0
-            session.events.append({"seq": len(session.events) + 1, "kind": kind, "at": now(), **data})
+            event = {"seq": len(session.events) + 1, "kind": kind, "at": now(), **data}
+            session.events.append(_chat_event(event))
             session.updated_at = now()
         store.persist(session)
 
@@ -2145,7 +2162,7 @@ def build_assistant_handlers(
                 sources = [dict(item) for item in session.sources]
                 snapshot_base = {
                     **session.summary(),
-                    "events": [event for event in session.events if int(event.get("seq", 0)) > after],
+                    "events": [_chat_event(event) for event in session.events if int(event.get("seq", 0)) > after],
                     "cursor": len(session.events),
                     "doing": {**session.doing, **(session.live_requests.snapshot() if session.running else {}),
                               **({"silent_seconds": quiet} if (quiet := session.slots.silence()) else {}),

@@ -878,7 +878,7 @@ def test_a_failing_recheck_never_fails_the_job_and_gives_up_after_bounded_attemp
     data = _rechecks_file(tmp_path, sid)
     assert data["pending"] == {} and data["dropped"] == 1 and [r["checked"] for r in data["runs"]] == [0] * len(data["runs"])
     assert len(data["runs"]) == 4 and sum(r["input_tokens"] for r in data["runs"]) == state["job"]["metrics"].get("recheck_input_tokens", 0)
-    assert any("专项回查未完成" in e.get("message", "") for e in state["events"] if e["kind"] == "warning")
+    assert any("专项回查未完成" in line for e in state["events"] if e["kind"] == "warning" for line in e["messages"])
 
 
 def test_quota_during_a_recheck_pauses_the_job_and_keeps_the_queue(tmp_path):
