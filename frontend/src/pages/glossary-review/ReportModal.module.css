@@ -1,85 +1,44 @@
 .overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: grid;
-  place-items: center;
-  background: rgba(31, 27, 22, 0.28);
-  padding: 32px;
+  composes: overlay from '../../components/modal.module.css';
 }
 
 .modal {
-  width: min(1120px, 100%);
-  max-height: min(760px, 90vh);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
-  background: var(--panel);
-  box-shadow: 0 24px 80px rgba(31, 27, 22, 0.22);
-  padding: 20px;
+  composes: surface from '../../components/modal.module.css';
+  max-width: 1120px;
 }
 
 .header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  composes: header from '../../components/modal.module.css';
 }
 
 .header h2 {
   margin: 0;
-  font-size: 18px;
-}
-
-.header button,
-.toolbar input,
-.toolbar select {
-  border: 1px solid var(--hairline);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--ink);
-}
-
-.header button {
-  padding: 8px 14px;
-  cursor: pointer;
+  font-size: var(--text-lg);
+  font-weight: 600;
 }
 
 .toolbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 180px;
-  gap: 10px;
-}
-
-.toolbar input,
-.toolbar select {
-  min-height: 40px;
-  padding: 0 12px;
+  display: flex;
+  gap: 12px;
+  padding: 0 24px 12px;
 }
 
 .tableWrap {
   overflow: auto;
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
+  padding: 0 24px 24px;
 }
 
 .table {
   width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-  user-select: text;
+  border-spacing: 0;
+  font-size: var(--text-sm);
 }
 
 .table th,
 .table td {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--hairline);
+  padding: 8px 16px 8px 0;
   text-align: left;
   vertical-align: top;
-  cursor: text;
-  user-select: text;
   white-space: nowrap;
 }
 
@@ -87,38 +46,25 @@
 .table .reasonCell {
   width: 100%;
   min-width: 200px;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .table th {
   position: sticky;
   top: 0;
-  background: var(--panel-soft);
+  background: var(--panel);
   color: var(--muted);
-  font-weight: 700;
+  font-size: var(--text-xs);
+  font-weight: 400;
 }
 
 .empty {
+  composes: emptyState from '../../components/controls.module.css';
   margin: 0;
-  color: var(--muted);
 }
 
 .restoreButton {
-  border: 1px solid var(--hairline);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--action);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 650;
-  padding: 6px 10px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.restoreButton:disabled {
-  cursor: default;
-  color: var(--muted);
-  background: var(--panel-soft);
+  composes: textButton from '../../components/controls.module.css';
+  margin: -6px 0;
 }

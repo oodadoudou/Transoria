@@ -1,5 +1,5 @@
 .row {
-  grid-template-columns: minmax(160px, max-content) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 460px);
 }
 
 .rowStacked {
@@ -15,18 +15,13 @@
 
 .text {
   width: 100%;
-  text-align: left;
-  font-weight: 500;
 }
 
 .mono {
   font-family: var(--font-mono);
-  font-size: 12.5px;
 }
 
 .multi {
-  resize: vertical;
   min-height: 80px;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
+  resize: vertical;
 }

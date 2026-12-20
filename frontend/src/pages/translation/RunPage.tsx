@@ -44,17 +44,13 @@ import {
   QuickSwitchModal,
   type QuickSwitchItem,
 } from "@/components/QuickSwitchModal";
+import { formatDuration, NUM, Stat, TaskId } from "../shared/RunStats";
+import runStyles from "../shared/run.module.css";
 import styles from "./RunPage.module.css";
+import { ChevronRight } from "lucide-react";
 
-const NUM = new Intl.NumberFormat("en");
 const NEXT_STEP_DISMISSED_KEY = "transoria.translation.next-step.dismissed";
-type NextStepKind = "model" | "start" | "proofreading";
-
-function formatDuration(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
+type NextStepKind = "model" | "start";
 
 function loadNextStepDismissed(): boolean {
   if (typeof window === "undefined") return false;
@@ -377,29 +373,29 @@ export function RunPage() {
       : !recentTranslationTask
         ? "start"
         : null;
+  const showNextStep = !nextStepDismissed && nextStepKind !== null;
   return (
     <>
-      <Panel title={run.title} subtitle={run.sub} />
+      <Panel
+        title={run.title}
+        subtitle={run.sub}
+        titleExtra={activeTaskId ? <TaskId label={run.taskId} value={activeTaskId} /> : undefined}
+      />
 
       <RunErrorBanner kind="translation" />
 
-      {!nextStepDismissed && nextStepKind ? (
+      {showNextStep && nextStepKind ? (
         <NextStepCard
           kind={nextStepKind}
-          riskCount={snapshot.lowConfidence.total}
           onDismiss={dismissNextStep}
           onConfigureModel={() => navigate({ module: "model", page: "general" })}
           onOpenSettings={() =>
             navigate({ module: "translation", page: "settings" })
           }
-          onOpenProofreading={() => {
-            if (!activeTaskId) return;
-            openProofreadingTask(activeTaskId, DEFAULT_PROOFREADING_FILTERS);
-          }}
         />
       ) : null}
 
-      <Panel label={run.activeConfig}>
+      <Panel aria-label={run.activeConfig}>
         <RunConfigBar
           items={[
             {
@@ -470,25 +466,6 @@ export function RunPage() {
         />
       ) : null}
 
-      {showFailures ? (
-        <div className={styles.failuresPillRow}>
-          <Button
-            variant="ghost"
-            onClick={() => setFailedModalOpen(true)}
-          >
-            {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
-          </Button>
-          {snapshot.status === "failed" ||
-          snapshot.status === "stopped" ||
-          snapshot.status === "paused" ||
-          (snapshot.status === "completed" && snapshot.progress.failed > 0) ? (
-            <span className={styles.failuresHint}>
-              {failedModalMessages.continueHint}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-
       {failedModalOpen ? (
         <FailedSubtasksModal
           failures={snapshot.failures}
@@ -514,18 +491,9 @@ export function RunPage() {
         />
       ) : null}
 
-      <Panel
-        label={run.progress}
-        labelExtra={
-          activeTaskId ? (
-            <span className={styles.taskIdStrip}>
-              <span>{run.taskId}</span>
-              <code>{activeTaskId}</code>
-            </span>
-          ) : undefined
-        }
-      >
+      <Panel aria-label={run.progress}>
         {showProgressEmpty ? (
+          showNextStep ? null : (
           <GuidedEmptyState
             label={run.emptyState.label}
             title={run.emptyState.title}
@@ -535,13 +503,14 @@ export function RunPage() {
               navigate({ module: "translation", page: "settings" })
             }
           />
+          )
         ) : (
           <>
-            <div className={styles.progressCard}>
+            <div className={runStyles.progressCard}>
               <ProgressRing percent={percent} completed={settled} total={total} />
-              <div className={styles.statGrid}>
+              <div className={runStyles.statGrid}>
                 <Stat label={run.stats.completed} value={NUM.format(completed)} />
-                <Stat label={run.stats.failed} value={NUM.format(failed)} />
+                <Stat label={run.stats.failed} value={NUM.format(failed)} bad={failed > 0} />
                 <Stat label={run.stats.remaining} value={NUM.format(remaining)} />
                 <Stat
                   label={run.stats.elapsed}
@@ -555,40 +524,20 @@ export function RunPage() {
               </div>
             </div>
             {showStartupNotice ? (
-              <p className={styles.startupNotice}>{run.startupNotice}</p>
+              <p className={runStyles.startupNotice}>{run.startupNotice}</p>
             ) : null}
             {snapshot.subtasks.length > 0 ? (
-              <>
-                <LiveRequestCounter
-                  progress={snapshot.progress}
-                  label={run.liveCounter.progressLabel}
-                  inflightLabel={run.liveCounter.inflightLabel}
-                  longestLabel={run.liveCounter.longestLabel}
-                />
-                <ChunkStatusGrid
-                  subtasks={snapshot.subtasks}
-                  itemLabel={run.liveCounter.chunksLabel}
-                  statusLabels={messages.status}
-                />
-              </>
-            ) : null}
-            {showReviewRequired && activeTaskId ? (
-              <NextStepCard
-                kind="proofreading"
-                riskCount={snapshot.lowConfidence.total}
-                persistent
-                onDismiss={() => undefined}
-                onConfigureModel={() =>
-                  navigate({ module: "model", page: "general" })
-                }
-                onOpenSettings={() =>
-                  navigate({ module: "translation", page: "settings" })
-                }
-                onOpenProofreading={() =>
-                  openProofreadingTask(
-                    activeTaskId,
-                    DEFAULT_PROOFREADING_FILTERS,
-                  )
+              <ChunkStatusGrid
+                subtasks={snapshot.subtasks}
+                itemLabel={run.liveCounter.chunksLabel}
+                statusLabels={messages.status}
+                aside={
+                  <LiveRequestCounter
+                    progress={snapshot.progress}
+                    label={run.liveCounter.progressLabel}
+                    inflightLabel={run.liveCounter.inflightLabel}
+                    longestLabel={run.liveCounter.longestLabel}
+                  />
                 }
               />
             ) : null}
@@ -596,12 +545,34 @@ export function RunPage() {
         )}
       </Panel>
 
+      {showReviewRequired || showFailures ? (
+        <div className={runStyles.links}>
+          {showReviewRequired && activeTaskId ? (
+            <Button variant="ghost" onClick={() => openProofreadingTask(activeTaskId, DEFAULT_PROOFREADING_FILTERS)}>
+              <span className={styles.link}>
+                {run.nextStep.proofreadingTitle.replace("{n}", String(snapshot.lowConfidence.total))}
+                {" · "}
+                {run.nextStep.proofreadingAction}
+                <ChevronRight size={14} aria-hidden />
+              </span>
+            </Button>
+          ) : null}
+          {showFailures ? (
+            <Button variant="ghost" onClick={() => setFailedModalOpen(true)}>
+              <span className={styles.link}>
+                {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
+                <ChevronRight size={14} aria-hidden />
+              </span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <RunControls kind="translation">
         <RequestLogPanel
           kind="translation"
           taskId={activeTaskId}
           taskStatus={snapshot.status}
-          launcherVariant="bare"
         />
       </RunControls>
     </>
@@ -610,100 +581,25 @@ export function RunPage() {
 
 interface NextStepCardProps {
   kind: NextStepKind;
-  riskCount: number;
-  persistent?: boolean;
   onDismiss: () => void;
   onConfigureModel: () => void;
   onOpenSettings: () => void;
-  onOpenProofreading: () => void;
 }
 
-function NextStepCard({
-  kind,
-  riskCount,
-  persistent = false,
-  onDismiss,
-  onConfigureModel,
-  onOpenSettings,
-  onOpenProofreading,
-}: NextStepCardProps) {
-  const messages = useMessages();
-  const copy = messages.translation.run.nextStep;
-  const content =
-    kind === "model"
-      ? {
-          title: copy.modelTitle,
-          body: copy.modelBody,
-          action: copy.modelAction,
-          onAction: onConfigureModel,
-        }
-      : kind === "proofreading"
-        ? {
-            title: copy.proofreadingTitle.replace("{n}", String(riskCount)),
-            body: copy.proofreadingBody,
-            action: copy.proofreadingAction,
-            onAction: onOpenProofreading,
-          }
-        : {
-            title: copy.startTitle,
-            body: copy.startBody,
-            action: copy.startAction,
-            onAction: onOpenSettings,
-          };
-
-  if (persistent && kind === "proofreading") {
-    return (
-      <button
-        type="button"
-        className={styles.reviewRequiredButton}
-        aria-label={content.action}
-        onClick={content.onAction}
-      >
-        <span>{content.title}</span>
-        <span className={styles.reviewRequiredAction}>{content.action}</span>
-      </button>
-    );
-  }
-
+function NextStepCard({ kind, onDismiss, onConfigureModel, onOpenSettings }: NextStepCardProps) {
+  const copy = useMessages().translation.run.nextStep;
+  const model = kind === "model";
   return (
-    <section className={styles.nextStepCard} aria-label={copy.ariaLabel}>
-      <div className={styles.nextStepCopy}>
-        <div className={styles.nextStepLabel}>{copy.label}</div>
-        <h3>{content.title}</h3>
-        <p>{content.body}</p>
-      </div>
-      <div className={styles.nextStepActions}>
-        <Button variant="primary" onClick={content.onAction}>
-          {content.action}
-        </Button>
-        {!persistent ? (
-          <button
-            type="button"
-            className={styles.nextStepDismiss}
-            onClick={onDismiss}
-          >
-            {copy.dismiss}
-          </button>
-        ) : null}
-      </div>
-    </section>
-  );
-}
-
-interface StatProps {
-  label: string;
-  value: string;
-  delta?: string;
-}
-
-function Stat({ label, value, delta }: StatProps) {
-  return (
-    <div className={styles.stat}>
-      <div className={styles.statLabel}>{label}</div>
-      <b className="tnum">
-        {value}
-        {delta ? <span className={styles.delta}>{delta}</span> : null}
-      </b>
-    </div>
+    <GuidedEmptyState
+      label={copy.label}
+      title={model ? copy.modelTitle : copy.startTitle}
+      body={model ? copy.modelBody : copy.startBody}
+      actionLabel={model ? copy.modelAction : copy.startAction}
+      onAction={model ? onConfigureModel : onOpenSettings}
+    >
+      <Button variant="quiet" onClick={onDismiss}>
+        {copy.dismiss}
+      </Button>
+    </GuidedEmptyState>
   );
 }

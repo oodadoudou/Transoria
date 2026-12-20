@@ -167,7 +167,6 @@ export interface GlossaryEntry {
 }
 
 export interface ModuleGlossaryRules {
-  enabled: boolean;
   selectedId: string | null;
   entries: GlossaryEntry[];
 }
@@ -207,7 +206,6 @@ interface TaskState {
   ) => void;
   consumeProofreadingLaunch: () => ProofreadingLaunchState;
   translationGlossary: ModuleGlossaryRules;
-  setTranslationGlossaryEnabled: (enabled: boolean) => void;
   setTranslationGlossarySelectedId: (id: string | null) => void;
   addTranslationGlossaryEntry: () => void;
   updateTranslationGlossaryEntry: (
@@ -219,7 +217,6 @@ interface TaskState {
 }
 
 const initialTranslationGlossary: ModuleGlossaryRules = {
-  enabled: false,
   selectedId: null,
   entries: [],
 };
@@ -246,10 +243,6 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     return launch;
   },
   translationGlossary: initialTranslationGlossary,
-  setTranslationGlossaryEnabled: (enabled) =>
-    set((state) => ({
-      translationGlossary: { ...state.translationGlossary, enabled },
-    })),
   setTranslationGlossarySelectedId: (id) =>
     set((state) => ({
       translationGlossary: { ...state.translationGlossary, selectedId: id },

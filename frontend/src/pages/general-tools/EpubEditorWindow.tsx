@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Maximize } from "lucide-react";
 import { nativeEditor } from "@/bridge/native";
+import { ConfirmHost } from "@/components/confirm";
+import { IconButton } from "@/components/IconButton";
 import { useI18n, useMessages } from "@/locales";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import styles from "./EpubToolsPage.module.css";
@@ -23,12 +25,11 @@ export function EpubEditorWindow() {
     return () => document.documentElement.classList.remove("transoria-epub-editor-open");
   }, [settings?.interface_language, settings?.color_theme, setLocale]);
   const operate = (action: () => Promise<void>) => { void action().catch((cause) => setError(String(cause))); };
-  return <section className={`${styles.dialog} ${styles.contentDialog} ${styles.standalone}`}>
-    <header className={styles.dialogHeader}>
-      <h2>{messages.generalTools.epubContent.title}</h2>
-      <button className={styles.windowAction} type="button" title={messages.epubContentTool.toggleFullscreen} aria-label={messages.epubContentTool.toggleFullscreen} onClick={() => operate(nativeEditor.toggleFullscreen)}><Maximize size={16} /></button>
-    </header>
-    {error ? <div role="alert">{error}</div> : null}
-    <div className={styles.contentBody}>{hydrated ? <Suspense fallback={null}><Content initialPath={initialPath} onClose={() => operate(nativeEditor.close)} /></Suspense> : null}</div>
+  const fullscreen = messages.epubContentTool.toggleFullscreen;
+  return <section className={styles.editorWindow} aria-label={messages.generalTools.epubContent.title}>
+    <ConfirmHost />
+    {error ? <div className={styles.windowError} role="alert">{error}</div> : null}
+    {hydrated ? <Suspense fallback={null}><Content initialPath={initialPath} onClose={() => operate(nativeEditor.close)}
+      windowActions={<IconButton label={fullscreen} onClick={() => operate(nativeEditor.toggleFullscreen)}><Maximize size={16} /></IconButton>} /></Suspense> : null}
   </section>;
 }

@@ -1,4 +1,11 @@
-import { ModalOverlay } from "@/components/ModalOverlay";
+import { Button } from "@/components/Button";
+import { askConfirm } from "@/components/confirm";
+import { Field } from "@/components/Field";
+import { HelpTip } from "@/components/HelpTip";
+import { IconButton } from "@/components/IconButton";
+import { Select } from "@/components/Select";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { EditorView } from "@codemirror/view";
@@ -6,7 +13,7 @@ import type { EditorState } from "@codemirror/state";
 import { undo, redo, undoDepth, redoDepth } from "@codemirror/commands";
 import { css } from "@codemirror/lang-css";
 import { xml } from "@codemirror/lang-xml";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BookOpen, CaseSensitive, Check, ChevronDown, ChevronRight, CodeXml, CornerDownRight, CornerUpLeft, CornerUpRight, Copy, Download, FileCode2, FilePlus2, FileText, FolderOpen, ImagePlus, ListTree, MoreHorizontal, Pencil, Plus, Regex, Replace, Save, Scissors, Search, Trash2, WrapText, X, ZoomIn, ZoomOut, Maximize, ScanLine, Link2, Wrench } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, CodeXml, Copy, CornerDownRight, FileCode2, FilePlus2, FolderOpen, ImagePlus, Link2, ListTree, Maximize, MoreHorizontal, Pencil, Plus, Redo2, Replace, Save, ScanLine, Scissors, Search, Trash2, Undo2, Upload, WrapText, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 
 import { dialogsBridge, epubContentBridge, type EpubContentFile, type EpubContentMatch, type EpubContentSession, type EpubTocEntry } from "@/bridge";
 import { useMessages } from "@/locales";
@@ -16,6 +23,8 @@ import { numberedResourceNames, selectFiles } from "./epubFileSelection";
 import { clearEditorDraft, clearStagedEditorDraft, readEditorDraft, stageEditorDraft, writeEditorDraft, type EpubEditorDraft } from "./epubEditorDraft";
 import styles from "./EpubContentPage.module.css";
 import { EpubPreviewFrame } from "./EpubPreviewFrame";
+import { dialogStyles, EditorDialog, PathField } from "./EpubEditorDialog";
+import { sourceTheme } from "./epubSourceTheme";
 import { EpubEditorTools } from "./EpubEditorTools";
 import { EpubSavedSearches } from "./EpubSavedSearches";
 import type { SavedSearch, SearchOptions } from "./epubSearchLibrary";
@@ -118,8 +127,10 @@ function siblingIndex(entries: EpubTocEntry[], index: number, shift: number): nu
   return -1;
 }
 
-export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => void; initialPath?: string }) {
-  const t = useMessages().epubContentTool;
+export function EpubContentPage({ onClose, initialPath = "", windowActions }: { onClose: () => void; initialPath?: string; windowActions?: ReactNode }) {
+  const messages = useMessages();
+  const t = messages.epubContentTool;
+  const about = messages.generalTools.epubContent;
   const colorTheme = useSettingsStore((state) => state.app.draft?.color_theme ?? "light");
   const savedDraft = useRef(readEditorDraft());
   const currentDraft = useRef<EpubEditorDraft | null>(null);
@@ -154,6 +165,9 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
   const [actionPaths, setActionPaths] = useState<string[]>([]);
   const [renameStart, setRenameStart] = useState(1);
   const fileMenuRef = useRef<HTMLDivElement>(null);
+  const [bookMenuOpen, setBookMenuOpen] = useState(false);
+  const bookMenuRef = useRef<HTMLDivElement>(null);
+  useEscapeKey(() => setBookMenuOpen(false), bookMenuOpen);
   const [resourceReferences, setResourceReferences] = useState<string[]>([]);
   const [chapterOpen, setChapterOpen] = useState(false);
   const [chapterPath, setChapterPath] = useState("");
@@ -231,7 +245,7 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
   const [bookError, setBookError] = useState("");
   const [bookLoading, setBookLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
-  const [sidebarWidth, setSidebarWidth] = useState(28);
+  const [sidebarWidth, setSidebarWidth] = useState(20);
   const [sourceWidth, setSourceWidth] = useState(50);
   const [sourceZoom, setSourceZoom] = useState(100);
   const [previewZoom, setPreviewZoom] = useState(80);
@@ -521,8 +535,8 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
 
   const openBook = async (path: string) => {
     await run(async () => {
-      if (session && dirty && !window.confirm(sessionExpired ? t.sessionExpired : t.dirtyClose)) return;
-      if (!session && savedDraft.current && (savedDraft.current.dirty || savedDraft.current.sourceDraft !== null) && !window.confirm(t.replaceDraft)) return;
+      if (session && dirty && !(await askConfirm(sessionExpired ? t.sessionExpired : t.dirtyClose))) return;
+      if (!session && savedDraft.current && (savedDraft.current.dirty || savedDraft.current.sourceDraft !== null) && !(await askConfirm(t.replaceDraft))) return;
       const next = await epubContentBridge.open(path);
       if (session) await epubContentBridge.close(session.session_id);
       clearStagedEditorDraft();
@@ -659,6 +673,13 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
     fileMenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", escape); window.removeEventListener("resize", resize); };
   }, [fileMenu]);
+
+  useEffect(() => {
+    if (!bookMenuOpen) return;
+    const close = (event: PointerEvent) => { if (!bookMenuRef.current?.contains(event.target as Node)) setBookMenuOpen(false); };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [bookMenuOpen]);
 
   const openResourceAction = async (action: ResourceAction) => {
     if (!session || (action !== "add" && !currentResource)) return;
@@ -869,13 +890,13 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
       if (event.isComposing) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault(); event.stopPropagation(); openSearch();
-      } else if (event.key === "Escape" && searchOpen && !fileMenu && !document.querySelector(`.${styles.saveDialog}`)) {
+      } else if (event.key === "Escape" && searchOpen && !fileMenu && !bookMenuOpen && !document.querySelector('[data-editor-dialog], [role="alertdialog"], [role="listbox"]')) {
         event.preventDefault(); setSearchOpen(false); sourceEditor.current?.focus();
       }
     };
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
-  }, [session?.session_id, searchOpen, fileMenu]);
+  }, [session?.session_id, searchOpen, fileMenu, bookMenuOpen]);
 
   const openBookPreview = () => {
     const editor = sourceEditor.current;
@@ -1243,7 +1264,7 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
       const destination = overwriteSource ? session.input_path : outputPath.trim();
       if (!destination) throw new Error(t.outputPath);
       const sameSource = destination === session.input_path;
-      if ((overwriteSource || sameSource) && !window.confirm(t.confirmOverwrite)) return;
+      if ((overwriteSource || sameSource) && !(await askConfirm(t.confirmOverwrite))) return;
       const result = await epubContentBridge.save(session.session_id, destination, overwriteSource || sameSource);
       setSession(result);
       setInputPath(result.output_path);
@@ -1350,20 +1371,21 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
   const renderTree = (items: FileNode[], depth = 0): ReactNode => items.map((node) => {
     if (node.kind === "folder") {
       const collapsed = collapsedFolders.includes(node.path);
-      return <div key={node.path}><div className={styles.folderRow} style={{ paddingLeft: `${depth * 9 + 4}px` }}><button type="button" aria-expanded={!collapsed} title={node.path} onClick={() => setCollapsedFolders((current) => collapsed ? current.filter((path) => path !== node.path) : [...current, node.path])}>{collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}{node.name}</button></div>{!collapsed ? renderTree(node.children, depth + 1) : null}</div>;
+      return <div key={node.path}><button type="button" className={`${styles.treeRow} ${styles.folder}`} style={{ paddingLeft: `${depth * 12 + 8}px` }} aria-expanded={!collapsed} title={node.path} onClick={() => setCollapsedFolders((current) => collapsed ? current.filter((path) => path !== node.path) : [...current, node.path])}>{collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<span>{node.name}</span></button>{!collapsed ? renderTree(node.children, depth + 1) : null}</div>;
     }
     const path = node.file.path;
-    return <div key={path} className={`${styles.fileRow} ${fileSelection.includes(path) || (!fileSelection.length && resourcePath === path) ? styles.active : ""}`}
-      style={{ paddingLeft: `${depth * 12 + 4}px` }}>
-      <button type="button" title={path} data-resource-path={path} aria-pressed={fileSelection.includes(path)} disabled={busy}
-        onClick={(event) => { event.currentTarget.focus(); chooseTreeResource(path, event); }}
+    const active = fileSelection.includes(path) || (!fileSelection.length && resourcePath === path);
+    return <button key={path} type="button" className={`${styles.treeRow} ${active ? styles.fileActive : ""}`.trim()} style={{ paddingLeft: `${depth * 12 + 18}px` }} title={path} data-resource-path={path} aria-pressed={fileSelection.includes(path)} aria-disabled={busy}
+        onClick={(event) => { event.currentTarget.focus(); if (!busy) chooseTreeResource(path, event); }}
         onContextMenu={(event) => {
           event.preventDefault();
+          if (busy) return;
           if (!fileSelection.includes(path)) { setSelectedFiles([path]); selectionAnchor.current = path; }
           setResourcePath(path);
           setFileMenu({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 310)) });
         }}
         onKeyDown={(event) => {
+          if (busy) return;
           if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
             event.preventDefault();
             const index = visibleFiles.indexOf(path);
@@ -1384,9 +1406,8 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
             setResourcePath(path); setFileMenu({ x: Math.min(rect.left + 20, window.innerWidth - 230), y: Math.min(rect.bottom, window.innerHeight - 310) });
           }
         }}>
-        {node.name}
-      </button>
-    </div>;
+        <span>{node.name}</span>
+      </button>;
   });
 
   const resizePane = (pane: "sidebar" | "source", clientX: number, handle: HTMLDivElement) => {
@@ -1423,126 +1444,174 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
     }}
   />;
 
-  const zoomControls = (value: number, update: (next: number) => void, label: string, minimum: number) => <div className={styles.zoomControls} aria-label={label}>
-    <button type="button" title={t.zoomOut} aria-label={`${label}: ${t.zoomOut}`} disabled={value <= minimum} onClick={() => update(Math.max(minimum, value - 10))}><ZoomOut size={15} /></button>
-    <input type="range" aria-label={label} min={minimum} max="200" step="10" value={value} onChange={(event) => update(Number(event.target.value))} />
-    <span>{value}%</span>
-    <button type="button" title={t.zoomIn} aria-label={`${label}: ${t.zoomIn}`} disabled={value >= 200} onClick={() => update(Math.min(200, value + 10))}><ZoomIn size={15} /></button>
+  const zoomControls = (value: number, update: (next: number) => void, label: string, minimum: number) => <div className={styles.zoomControls} role="group" aria-label={label}>
+    <IconButton size="sm" label={t.zoomOut} aria-label={`${label}: ${t.zoomOut}`} disabled={value <= minimum} onClick={() => update(Math.max(minimum, value - 10))}><ZoomOut size={16} /></IconButton>
+    <Select aria-label={label} title={label} className={styles.zoomValue} value={value} icon={`${value}%`} onChange={(event) => update(Number(event.target.value))}>
+      {Array.from({ length: (200 - minimum) / 10 + 1 }, (_, step) => minimum + step * 10).map((level) => <option key={level} value={level}>{level}%</option>)}
+    </Select>
+    <IconButton size="sm" label={t.zoomIn} aria-label={`${label}: ${t.zoomIn}`} disabled={value >= 200} onClick={() => update(Math.min(200, value + 10))}><ZoomIn size={16} /></IconButton>
   </div>;
 
-  const wrapControl = <button type="button" className={`${styles.wrapControl} ${previewWrap ? styles.wrapActive : ""}`} title={t.wrapPreview} aria-label={t.wrapPreview} aria-pressed={previewWrap} onClick={() => setPreviewWrap((value) => !value)}><WrapText size={17} /></button>;
+  const wrapControl = <IconButton size="sm" label={t.wrapPreview} active={previewWrap} aria-pressed={previewWrap} onClick={() => setPreviewWrap((value) => !value)}><WrapText size={16} /></IconButton>;
 
-  const otherImportDialog = otherImportOpen ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.importOther}><h3>{t.importOther}</h3>
-    <label>{t.localFile}<div className={styles.resourcePick}><input value={otherImportPath} onChange={(event) => setOtherImportPath(event.target.value)} /><button type="button" title={t.chooseFile} disabled={busy} onClick={() => { void run(() => dialogsBridge.chooseAnyFile(otherImportPath || undefined)).then((chosen) => { if (chosen?.path) setOtherImportPath(chosen.path); }); }}><FolderOpen size={16} /></button></div></label>
-    <label>{t.converter}<div className={styles.resourcePick}><input value={converterPath} onChange={(event) => setConverterPath(event.target.value)} /><button type="button" title={t.chooseFile} disabled={busy} onClick={() => { void run(() => dialogsBridge.chooseAnyFile(converterPath || undefined)).then((chosen) => { if (chosen?.path) setConverterPath(chosen.path); }); }}><FolderOpen size={16} /></button></div></label>
-    {error ? <div className={styles.error} role="alert">{error}</div> : null}
-    <div className={styles.saveActions}><button type="button" disabled={busy} onClick={() => setOtherImportOpen(false)}>{t.cancel}</button><button type="button" disabled={busy || !otherImportPath.trim()} onClick={() => void importOtherBook()}>{busy ? t.loading : t.importOther}</button></div>
-  </div></ModalOverlay> : null;
+  const choosePath = (current: string, update: (path: string) => void) => {
+    void run(() => dialogsBridge.chooseAnyFile(current || undefined)).then((chosen) => { if (chosen?.path) update(chosen.path); });
+  };
 
-  if (!session) return <div className={styles.importPage}>
-    <div className={styles.importHeader}>
-      <div><span className={styles.importKicker}>EPUB</span><h2>{t.importTitle}</h2><p>{t.importSubtitle}</p></div>
-      <button type="button" title={t.close} aria-label={t.close} onClick={() => closeEditor()}><X size={18} /></button>
+  const otherImportDialog = otherImportOpen ? <EditorDialog title={t.importOther} busy={busy} onClose={() => setOtherImportOpen(false)} footer={<>
+    <Button variant="quiet" disabled={busy} onClick={() => setOtherImportOpen(false)}>{t.cancel}</Button>
+    <Button disabled={busy || !otherImportPath.trim()} onClick={() => void importOtherBook()}>{busy ? t.loading : t.importOther}</Button>
+  </>}>
+    <PathField label={t.localFile} value={otherImportPath} onChange={setOtherImportPath} disabled={busy} onChoose={() => choosePath(otherImportPath, setOtherImportPath)} />
+    <PathField label={t.converter} value={converterPath} onChange={setConverterPath} disabled={busy} onChoose={() => choosePath(converterPath, setConverterPath)} />
+    {error ? <div className={dialogStyles.error} role="alert">{error}</div> : null}
+  </EditorDialog> : null;
+
+  const recentBooks = recent.map((path) => <button type="button" key={path} className={styles.recentBook} title={path} disabled={restoring || busy} onClick={() => { setBookMenuOpen(false); void openBook(path); }}>
+    <strong>{path.split(/[\\/]/).at(-1)}</strong><small>{path}</small>
+  </button>);
+  const pathForm = <form className={styles.pathForm} onSubmit={(event) => { event.preventDefault(); if (!inputPath.trim() || restoring || busy) return; setBookMenuOpen(false); void openBook(inputPath.trim()); }}>
+    <input aria-label={t.manualPath} title={t.manualPath} value={inputPath} spellCheck={false} onChange={(event) => setInputPath(event.target.value)} />
+    <Button type="submit" variant="quiet" disabled={!inputPath.trim() || restoring || busy}>{t.open}</Button>
+  </form>;
+  const heading = <div className={styles.heading}><h2>{about.title}</h2><HelpTip>{about.sub}</HelpTip></div>;
+
+  if (!session) return <div className={styles.workspace}>
+    <div className={styles.topBar}>
+      {heading}
+      <div className={styles.topActions}>{windowActions}<IconButton label={t.close} onClick={() => closeEditor()}><X size={16} /></IconButton></div>
     </div>
-    <div className={styles.importContent}>
-      {error ? <div className={styles.error} role="alert">{t.error}: {sessionExpired ? t.sessionExpired : error}</div> : null}
-      <section className={styles.importPicker}>
-        <BookOpen size={40} strokeWidth={1.5} aria-hidden="true" />
-        <h3>{restoring ? t.restoring : t.importPrompt}</h3>
-        <button type="button" className={styles.importPrimary} disabled={restoring || busy} onClick={() => void chooseBook()}><FolderOpen size={18} />{t.choose}</button>
-        <button type="button" disabled={restoring || busy} onClick={() => setOtherImportOpen(true)}>{t.importOther}</button>
-        <div className={styles.importPath}><label htmlFor="epub-editor-import-path">{t.manualPath}</label><div><input id="epub-editor-import-path" value={inputPath} onChange={(event) => setInputPath(event.target.value)} aria-label={t.choose} /><button type="button" disabled={!inputPath.trim() || restoring || busy} onClick={() => void openBook(inputPath.trim())}>{t.open}</button></div></div>
-      </section>
-      {recent.length ? <section className={styles.recentSection}><h3>{t.recent}</h3><div className={styles.recentList}>{recent.map((path) => <button type="button" key={path} disabled={restoring || busy} onClick={() => void openBook(path)}><FileText size={18} /><span><strong>{path.split(/[\\/]/).at(-1)}</strong><small title={path}>{path}</small></span><ChevronRight size={17} /></button>)}</div></section> : null}
+    <div className={styles.importPage}>
+      <div className={styles.importContent}>
+        {error ? <div className={styles.importError} role="alert">{t.error}: {sessionExpired ? t.sessionExpired : error}</div> : null}
+        <div className={styles.importActions}>
+          <Button icon={<FolderOpen size={16} />} disabled={restoring || busy} onClick={() => void chooseBook()}>{restoring ? t.restoring : t.choose}</Button>
+          <Button variant="quiet" disabled={restoring || busy} onClick={() => setOtherImportOpen(true)}>{t.importOther}</Button>
+        </div>
+        {pathForm}
+        {recent.length ? <section className={styles.recentList}><h3>{t.recent}</h3>{recentBooks}</section> : null}
+      </div>
     </div>
     {otherImportDialog}
   </div>;
 
+  const isGuide = (path: string) => path === session.nav_path || path === session.ncx_path;
+  const mediaType = (path: string) => session.files.find((file) => file.path === path)?.media_type;
+  const images = session.files.filter((file) => file.media_type.startsWith("image/"));
+  const splitLabel = currentFile?.media_type === "text/css" ? t.splitStyle : t.splitChapter;
+  const resourceTitle = resourceAction ? { add: t.importResource, rename: t.renameResource, replace: t.replaceResource, export: t.exportResource, delete: t.deleteResource }[resourceAction] : "";
+  const searchDisabled = !query || busy || !scopePaths().length;
+  const cancelButton = (close: () => void) => <Button variant="quiet" onClick={close}>{t.cancel}</Button>;
+
   return <div className={styles.workspace}>
     {savedSearchOpen ? <EpubSavedSearches current={{ query, replacement, scope, caseSensitive, regularExpression, ignoreMarkup }} load={loadSearch} execute={runSavedSearches} close={() => setSavedSearchOpen(false)} /> : null}
-    <div className={styles.toolbar}>
-      <div className={styles.bookPicker}>
-        <button type="button" title={t.choose} aria-label={t.choose} onClick={() => void chooseBook()}><FolderOpen size={18} /></button>
-        <input value={inputPath} onChange={(event) => setInputPath(event.target.value)} placeholder=".epub" aria-label={t.choose} />
-        <button type="button" disabled={!inputPath.trim() || busy} onClick={() => void openBook(inputPath.trim())}>{t.open}</button>
+    <div className={styles.topBar}>
+      {heading}
+      <div className={styles.book} ref={bookMenuRef}>
+        <button type="button" className={styles.bookName} title={session.input_path} aria-haspopup="true" aria-expanded={bookMenuOpen} onClick={() => setBookMenuOpen((open) => !open)}>
+          <span>{session.input_path.split(/[\\/]/).at(-1)}{dirty ? " *" : ""}</span><ChevronDown size={14} aria-hidden />
+        </button>
+        <IconButton label={t.choose} onClick={() => void chooseBook()}><FolderOpen size={16} /></IconButton>
+        {bookMenuOpen ? <div className={styles.bookMenu}>{pathForm}{recentBooks}</div> : null}
       </div>
-      <div className={styles.toolbarActions}>
-        <button type="button" title={t.tools} aria-label={t.tools} disabled={busy} onClick={() => setToolsOpen(true)}><Wrench size={18} /></button>
-        <button type="button" title={t.find} aria-label={t.find} onClick={() => searchOpen ? setSearchOpen(false) : openSearch()}><Search size={18} /></button>
-        <button type="button" title={t.undo} aria-label={t.undo} disabled={busy || (!session?.can_undo && !(sideView !== "book" && localHistory.undo) && !(sideView === "toc" && tocHistory.undo))} onClick={() => void history("undo")}><CornerUpLeft size={18} /></button>
-        <button type="button" title={t.redo} aria-label={t.redo} disabled={busy || (!(sideView === "toc" && tocHistory.redo) && !(sideView !== "book" && localHistory.redo) && (!session?.can_redo || sourceDirty))} onClick={() => void history("redo")}><CornerUpRight size={18} /></button>
-        <button type="button" disabled={!session || busy} onClick={() => void stageSave()}><Save size={17} />{t.stageSave}</button>
-        <button type="button" className={styles.primary} disabled={!session || busy} onClick={() => { setCloseAfterSave(false); setSaveOpen(true); }}><Download size={17} />{t.save}{dirty ? " *" : ""}</button>
-        <button type="button" title={t.close} aria-label={t.close} onClick={requestClose}><X size={18} /></button>
+      {busy ? <span className={styles.notice} role="status">{t.loading}</span>
+        : feedback ? <span className={`${styles.notice} ${feedbackWarning ? styles.noticeWarning : styles.noticeGood}`} role="status" title={feedback}>{feedback}</span> : null}
+      <div className={styles.topActions}>
+        {windowActions}
+        <IconButton label={t.tools} disabled={busy} onClick={() => setToolsOpen(true)}><Wrench size={16} /></IconButton>
+        <IconButton label={t.find} active={searchOpen} aria-pressed={searchOpen} onClick={() => searchOpen ? setSearchOpen(false) : openSearch()}><Search size={16} /></IconButton>
+        <IconButton label={t.undo} disabled={busy || (!session.can_undo && !(sideView !== "book" && localHistory.undo) && !(sideView === "toc" && tocHistory.undo))} onClick={() => void history("undo")}><Undo2 size={16} /></IconButton>
+        <IconButton label={t.redo} disabled={busy || (!(sideView === "toc" && tocHistory.redo) && !(sideView !== "book" && localHistory.redo) && (!session.can_redo || sourceDirty))} onClick={() => void history("redo")}><Redo2 size={16} /></IconButton>
+        <Button variant="quiet" disabled={busy} onClick={() => void stageSave()}>{t.stageSave}</Button>
+        <Button disabled={busy} onClick={() => { setCloseAfterSave(false); setSaveOpen(true); }}>{t.save}</Button>
+        <IconButton label={t.close} onClick={requestClose}><X size={16} /></IconButton>
       </div>
     </div>
-    {error ? <div className={styles.error} role="alert">{t.error}: {sessionExpired ? t.sessionExpired : error}{sessionExpired && session ? <button type="button" onClick={() => void openBook(session.input_path)}>{t.reopen}</button> : null}</div> : null}
-    {feedback ? <div className={feedbackWarning ? styles.warning : styles.feedback} role="status">{feedback}</div> : null}
-    {!session ? <div className={styles.empty}>{t.noBook}</div> : <div className={styles.main} data-resizing={resizing} style={{ "--sidebar-width": `${sidebarWidth}%` } as CSSProperties}>
+    {error ? <div className={styles.error} role="alert"><span>{t.error}: {sessionExpired ? t.sessionExpired : error}</span>{sessionExpired ? <Button variant="quiet" size="sm" onClick={() => void openBook(session.input_path)}>{t.reopen}</Button> : null}</div> : null}
+    <div className={styles.main} data-resizing={resizing} style={{ "--sidebar-width": `${sidebarWidth}%` } as CSSProperties}>
       <aside className={styles.sidebar}>
-        <div className={styles.tabs}><button type="button" aria-selected={sideView === "files"} onClick={() => setSideView("files")}><FileCode2 size={16} />{t.files}</button><button type="button" aria-selected={sideView === "toc"} onClick={() => setSideView("toc")}><ListTree size={16} />{t.toc}</button><button type="button" aria-selected={sideView === "book"} onClick={openBookPreview}><BookOpen size={16} />{t.bookPreview}</button></div>
-        {sideView === "files" ? <div className={styles.fileActions}>
-          <button type="button" title={t.importResource} aria-label={t.importResource} disabled={busy} onClick={() => void openResourceAction("add")}><Plus size={16} /></button>
-          <button type="button" title={t.newChapter} aria-label={t.newChapter} disabled={busy} onClick={openChapter}><FilePlus2 size={16} /></button>
-          <button type="button" title={currentFile?.media_type === "text/css" ? t.splitStyle : t.splitChapter} aria-label={currentFile?.media_type === "text/css" ? t.splitStyle : t.splitChapter} disabled={busy || (currentFile?.media_type !== "text/css" && (!session.spine.includes(selectedPath) || currentFile?.media_type !== "application/xhtml+xml"))} onClick={() => void openSplit()}><Scissors size={16} /></button>
-          <button type="button" title={t.mergeFiles} aria-label={t.mergeFiles} disabled={busy || !["text/css", "application/xhtml+xml"].includes(currentFile?.media_type ?? "")} onClick={() => { setMergePaths(operationPaths); setMergeOpen(true); }}><CornerDownRight size={16} /></button>
-          <button type="button" title={t.copyResource} aria-label={t.copyResource} disabled={!operationPaths.length || busy} onClick={() => void copyFiles()}><Copy size={16} /></button>
-          <button type="button" title={t.renameResource} aria-label={t.renameResource} disabled={!currentResource || busy || resourcePath === session.nav_path || resourcePath === session.ncx_path} onClick={() => void openResourceAction("rename")}><Pencil size={16} /></button>
-          <button type="button" title={t.replaceResource} aria-label={t.replaceResource} disabled={operationPaths.length !== 1 || busy} onClick={() => void openResourceAction("replace")}><Replace size={16} /></button>
-          <button type="button" title={t.exportResource} aria-label={t.exportResource} disabled={!currentResource || busy} onClick={() => void openResourceAction("export")}><Download size={16} /></button>
-          <button type="button" title={t.deleteResource} aria-label={t.deleteResource} disabled={!currentResource || busy || resourcePath === session.nav_path || resourcePath === session.ncx_path} onClick={() => void openResourceAction("delete")}><Trash2 size={16} /></button>
-          {fileSelection.length > 1 ? <span className={styles.resourceInfo}>{fileSelection.length} {t.selectedFiles}</span> : null}
-          {currentResource ? <span className={styles.resourceInfo} title={resourcePath}>{currentResource.media_type} · {currentResource.size} B{currentResource.editable ? "" : ` · ${t.resourceNotEditable}`}</span> : null}
+        <div className={styles.views} role="tablist">
+          {([["files", t.files], ["toc", t.toc], ["book", t.bookPreview]] as const).map(([view, label]) => <button key={view} type="button" role="tab" aria-selected={sideView === view} className={`${styles.toggle} ${sideView === view ? styles.toggleActive : ""}`.trim()} onClick={() => view === "book" ? openBookPreview() : setSideView(view)}>{label}</button>)}
+        </div>
+        {sideView === "files" ? <div className={styles.sideActions}>
+          <IconButton size="sm" label={t.importResource} disabled={busy} onClick={() => void openResourceAction("add")}><Plus size={16} /></IconButton>
+          <IconButton size="sm" label={t.newChapter} disabled={busy} onClick={openChapter}><FilePlus2 size={16} /></IconButton>
+          <IconButton size="sm" label={splitLabel} disabled={busy || (currentFile?.media_type !== "text/css" && (!session.spine.includes(selectedPath) || currentFile?.media_type !== "application/xhtml+xml"))} onClick={() => void openSplit()}><Scissors size={16} /></IconButton>
+          <IconButton size="sm" label={t.mergeFiles} disabled={busy || !["text/css", "application/xhtml+xml"].includes(currentFile?.media_type ?? "")} onClick={() => { setMergePaths(operationPaths); setMergeOpen(true); }}><CornerDownRight size={16} /></IconButton>
+          <IconButton size="sm" label={t.copyResource} disabled={!operationPaths.length || busy} onClick={() => void copyFiles()}><Copy size={16} /></IconButton>
+          <IconButton size="sm" label={t.renameResource} disabled={!currentResource || busy || isGuide(resourcePath)} onClick={() => void openResourceAction("rename")}><Pencil size={16} /></IconButton>
+          <IconButton size="sm" label={t.replaceResource} disabled={operationPaths.length !== 1 || busy} onClick={() => void openResourceAction("replace")}><Replace size={16} /></IconButton>
+          <IconButton size="sm" label={t.exportResource} disabled={!currentResource || busy} onClick={() => void openResourceAction("export")}><Upload size={16} /></IconButton>
+          <IconButton size="sm" label={t.deleteResource} disabled={!currentResource || busy || isGuide(resourcePath)} onClick={() => void openResourceAction("delete")}><Trash2 size={16} /></IconButton>
+        </div> : null}
+        {sideView === "toc" ? <div className={styles.sideActions}>
+          <IconButton size="sm" label={t.addEntry} disabled={busy || (!session.nav_path && !session.ncx_path) || tocDraft.length >= 5000} onClick={() => addTocEntry(null)}><Plus size={16} /></IconButton>
+          <IconButton size="sm" label={t.generateToc} disabled={!session.nav_path && !session.ncx_path || busy} onClick={() => { setTocProposal([]); setTocPatternOpen(true); }}><ListTree size={16} /></IconButton>
+          <IconButton size="sm" label={t.generateTocPage} disabled={!tocDraft.length || busy} onClick={() => { setTocPageTitle(t.tocPageTitle); setTocPageOpen(true); }}><FilePlus2 size={16} /></IconButton>
+          <IconButton size="sm" label={t.applyToc} disabled={!tocDirty || busy} onClick={() => void applyToc()}><Check size={16} /></IconButton>
         </div> : null}
         <div className={styles.sideBody}>
           {sideView === "files" ? renderTree(nodes) : null}
-          {sideView === "book" ? session.spine.map((path, index) => <button type="button" key={`${path}-${index}`} className={styles.bookChapter} aria-current={bookIndex === index ? "page" : undefined} title={path} onClick={() => setBookIndex(index)}><span>{index + 1}</span><strong>{session.toc.find((entry) => entry.href.split("#")[0] === path)?.label ?? path.split("/").at(-1)}</strong></button>) : null}
-          {sideView === "toc" ? <>
-            <div className={styles.tocActions}>
-              <button type="button" title={t.addEntry} aria-label={t.addEntry} disabled={busy || (!session.nav_path && !session.ncx_path) || tocDraft.length >= 5000} onClick={() => addTocEntry(null)}><Plus size={17} /></button>
-              <button type="button" title={t.generateToc} aria-label={t.generateToc} disabled={!session.nav_path && !session.ncx_path || busy} onClick={() => { setTocProposal([]); setTocPatternOpen(true); }}><ListTree size={17} /></button>
-              <button type="button" title={t.generateTocPage} aria-label={t.generateTocPage} disabled={!tocDraft.length || busy} onClick={() => { setTocPageTitle(t.tocPageTitle); setTocPageOpen(true); }}><FilePlus2 size={17} /></button>
-              <button type="button" title={t.applyToc} aria-label={t.applyToc} disabled={!tocDirty || busy} onClick={() => void applyToc()}><Check size={17} /></button>
+          {sideView === "book" ? session.spine.map((path, index) => <button type="button" key={`${path}-${index}`} className={`${styles.treeRow} ${styles.chapter}`} aria-current={bookIndex === index ? "page" : undefined} title={path} onClick={() => setBookIndex(index)}><small>{index + 1}</small><span>{session.toc.find((entry) => entry.href.split("#")[0] === path)?.label ?? path.split("/").at(-1)}</span></button>) : null}
+          {sideView === "toc" ? tocDraft.map((entry, index) => <div key={index} style={{ marginLeft: `${Math.min(entry.depth, 8) * 12}px` }}>
+            <div className={styles.tocTitle}>
+              <small>{index + 1}</small>
+              <input aria-label={`${t.label} ${index + 1}`} title={entry.href} value={entry.label} onChange={(event) => updateEntry(index, { label: event.target.value })} />
+              <IconButton size="sm" label={t.chooseTocTarget} aria-label={`${t.chooseTocTarget} ${index + 1}`} disabled={busy} onClick={() => void openTocPicker(index)}><ListTree size={15} /></IconButton>
+              <IconButton size="sm" label={t.tocEntryActions} aria-label={`${t.tocEntryActions} ${index + 1}`} active={tocControlsIndex === index} aria-expanded={tocControlsIndex === index} onClick={() => setTocControlsIndex((current) => current === index ? null : index)}><MoreHorizontal size={15} /></IconButton>
             </div>
-            {tocDraft.map((entry, index) => <div key={index} className={styles.tocRow} data-depth={entry.depth} style={{ marginLeft: `${Math.min(entry.depth, 8) * 12}px` }}>
-              <div className={styles.tocTitleRow}><span>{index + 1}</span><input aria-label={`${t.label} ${index + 1}`} title={entry.href} value={entry.label} placeholder={t.label} onChange={(event) => updateEntry(index, { label: event.target.value })} /><button type="button" className={styles.tocMore} title={t.chooseTocTarget} aria-label={`${t.chooseTocTarget} ${index + 1}`} disabled={busy} onClick={() => void openTocPicker(index)}><ListTree size={15} /></button><button type="button" className={styles.tocMore} title={t.tocEntryActions} aria-label={`${t.tocEntryActions} ${index + 1}`} aria-expanded={tocControlsIndex === index} onClick={() => setTocControlsIndex((current) => current === index ? null : index)}><MoreHorizontal size={16} /></button></div>
-              {tocControlsIndex === index ? <div className={styles.tocTargetRow}><input aria-label={`${t.target} ${index + 1}`} value={entry.href} placeholder={t.target} onChange={(event) => updateEntry(index, { href: event.target.value })} /></div> : null}
-              {tocControlsIndex === index ? <div className={styles.tocButtons}>
-                <button type="button" title={t.addSibling} aria-label={`${t.addSibling} ${index + 1}`} disabled={tocDraft.length >= 5000} onClick={() => addTocEntry(index)}><Plus size={15} /></button>
-                <button type="button" title={t.addChild} aria-label={`${t.addChild} ${index + 1}`} disabled={entry.depth >= 8 || tocDraft.length >= 5000} onClick={() => addTocEntry(index, true)}><CornerDownRight size={15} /></button>
-                <button type="button" title={t.up} aria-label={`${t.up} ${index + 1}`} disabled={siblingIndex(tocDraft, index, -1) < 0} onClick={() => moveEntry(index, -1)}><ArrowUp size={15} /></button>
-                <button type="button" title={t.down} aria-label={`${t.down} ${index + 1}`} disabled={siblingIndex(tocDraft, index, 1) < 0} onClick={() => moveEntry(index, 1)}><ArrowDown size={15} /></button>
-                <button type="button" title={t.outdent} aria-label={`${t.outdent} ${index + 1}`} disabled={entry.depth === 0} onClick={() => outdentEntry(index)}><ArrowLeft size={15} /></button>
-                <button type="button" title={t.indent} aria-label={`${t.indent} ${index + 1}`} disabled={index === 0 || entry.depth >= tocDraft[index - 1].depth + 1 || tocDraft.slice(index, subtreeEnd(tocDraft, index)).some((child) => child.depth >= 8)} onClick={() => shiftDepth(index, 1)}><ArrowRight size={15} /></button>
-                <button type="button" title={t.removeEntry} aria-label={`${t.removeEntry} ${index + 1}`} onClick={() => removeEntry(index)}><X size={15} /></button>
-              </div> : null}
-            </div>)}
-          </> : null}
+            {tocControlsIndex === index ? <div className={styles.tocControls}>
+              <input aria-label={`${t.target} ${index + 1}`} title={t.target} value={entry.href} onChange={(event) => updateEntry(index, { href: event.target.value })} />
+              <div className={styles.tocButtons}>
+                <IconButton size="sm" label={t.addSibling} aria-label={`${t.addSibling} ${index + 1}`} disabled={tocDraft.length >= 5000} onClick={() => addTocEntry(index)}><Plus size={15} /></IconButton>
+                <IconButton size="sm" label={t.addChild} aria-label={`${t.addChild} ${index + 1}`} disabled={entry.depth >= 8 || tocDraft.length >= 5000} onClick={() => addTocEntry(index, true)}><CornerDownRight size={15} /></IconButton>
+                <IconButton size="sm" label={t.up} aria-label={`${t.up} ${index + 1}`} disabled={siblingIndex(tocDraft, index, -1) < 0} onClick={() => moveEntry(index, -1)}><ArrowUp size={15} /></IconButton>
+                <IconButton size="sm" label={t.down} aria-label={`${t.down} ${index + 1}`} disabled={siblingIndex(tocDraft, index, 1) < 0} onClick={() => moveEntry(index, 1)}><ArrowDown size={15} /></IconButton>
+                <IconButton size="sm" label={t.outdent} aria-label={`${t.outdent} ${index + 1}`} disabled={entry.depth === 0} onClick={() => outdentEntry(index)}><ArrowLeft size={15} /></IconButton>
+                <IconButton size="sm" label={t.indent} aria-label={`${t.indent} ${index + 1}`} disabled={index === 0 || entry.depth >= tocDraft[index - 1].depth + 1 || tocDraft.slice(index, subtreeEnd(tocDraft, index)).some((child) => child.depth >= 8)} onClick={() => shiftDepth(index, 1)}><ArrowRight size={15} /></IconButton>
+                <IconButton size="sm" label={t.removeEntry} aria-label={`${t.removeEntry} ${index + 1}`} onClick={() => removeEntry(index)}><Trash2 size={15} /></IconButton>
+              </div>
+            </div> : null}
+          </div>) : null}
         </div>
+        {sideView === "files" && (currentResource || fileSelection.length > 1) ? <div className={styles.resourceInfo} title={resourcePath}>
+          {fileSelection.length > 1 ? <span>{fileSelection.length} {t.selectedFiles}</span> : null}
+          {currentResource ? <span>{currentResource.media_type} · {currentResource.size.toLocaleString()} B{currentResource.editable ? "" : ` · ${t.resourceNotEditable}`}</span> : null}
+        </div> : null}
       </aside>
       {separator("sidebar", sidebarWidth)}
       <div className={styles.editorArea}>
-        {sideView === "book" ? <div className={styles.bookReader}>
-          <div className={styles.readerToolbar}><strong>{t.bookPreview}</strong><span>{visibleBookStart + 1}{spreadMate ? `-${visibleBookEnd + 1}` : ""} / {session.spine.length}</span>
-            <select aria-label={t.bookPreview} value={bookMode} onChange={(event) => setBookMode(event.target.value as "continuous" | "paged")}><option value="continuous">{t.continuous}</option><option value="paged">{t.paged}</option></select>
-            {bookRendition.layout === "pre-paginated" ? <label><input type="checkbox" checked={bookSpread} onChange={(event) => setBookSpread(event.target.checked)} />{t.spreads}</label> : null}
-            {bookMode === "paged" ? <span>{t.page} {bookPage.page + 1} / {bookPage.pages}</span> : null}
-            {wrapControl}{zoomControls(previewZoom, setPreviewZoom, t.previewZoom, 30)}<button type="button" title={t.fitPage} aria-label={t.fitPage} onClick={() => setPreviewZoom(100)}><Maximize size={16} /></button>
-            <div><button type="button" title={t.previousPage} aria-label={t.previousPage} disabled={!bookReady || bookLoading || visibleBookStart === 0 && (bookMode !== "paged" || bookPage.page === 0)} onClick={() => turnPage(-1)}><ArrowLeft size={18} /></button><button type="button" title={t.nextPage} aria-label={t.nextPage} disabled={!bookReady || bookLoading || visibleBookEnd >= session.spine.length - 1 && (bookMode !== "paged" || bookPage.page >= bookPage.pages - 1)} onClick={() => turnPage(1)}><ArrowRight size={18} /></button></div>
+        {sideView === "book" ? <div className={styles.reader}>
+          <div className={styles.paneHeader}>
+            <span className={styles.paneTitle}>{visibleBookStart + 1}{spreadMate ? `-${visibleBookEnd + 1}` : ""} / {session.spine.length}</span>
+            <Select aria-label={t.bookPreview} value={bookMode} onChange={(event) => setBookMode(event.target.value as "continuous" | "paged")}><option value="continuous">{t.continuous}</option><option value="paged">{t.paged}</option></Select>
+            {bookRendition.layout === "pre-paginated" ? <button type="button" aria-pressed={bookSpread} className={`${styles.toggle} ${bookSpread ? styles.toggleActive : ""}`.trim()} onClick={() => setBookSpread((value) => !value)}>{t.spreads}</button> : null}
+            {bookMode === "paged" ? <span className={styles.paneTitle}>{t.page} {bookPage.page + 1} / {bookPage.pages}</span> : null}
+            <div className={styles.paneActions}>
+              {wrapControl}{zoomControls(previewZoom, setPreviewZoom, t.previewZoom, 30)}
+              <IconButton size="sm" label={t.fitPage} onClick={() => setPreviewZoom(100)}><Maximize size={16} /></IconButton>
+              <IconButton size="sm" label={t.previousPage} disabled={!bookReady || bookLoading || visibleBookStart === 0 && (bookMode !== "paged" || bookPage.page === 0)} onClick={() => turnPage(-1)}><ArrowLeft size={16} /></IconButton>
+              <IconButton size="sm" label={t.nextPage} disabled={!bookReady || bookLoading || visibleBookEnd >= session.spine.length - 1 && (bookMode !== "paged" || bookPage.page >= bookPage.pages - 1)} onClick={() => turnPage(1)}><ArrowRight size={16} /></IconButton>
+            </div>
           </div>
-          {bookError ? <div className={styles.noPreview}>{t.previewInvalid}</div> : bookLoading ? <div className={styles.noPreview}>{t.loading}</div> : <div className={styles.bookPage} data-spread={!!spreadMate}><div className={styles.bookViewport} style={spreadMate ? { order: bookRendition.direction === "rtl" ? -bookIndex : bookIndex } : undefined}>
+          {bookError ? <div className={styles.empty}>{t.previewInvalid}</div> : bookLoading ? <div className={styles.empty}>{t.loading}</div> : <div className={styles.bookPages} data-spread={!!spreadMate}><div className={styles.bookPage} style={spreadMate ? { order: bookRendition.direction === "rtl" ? -bookIndex : bookIndex } : undefined}>
             <EpubPreviewFrame key={session.spine[bookIndex]} html={bookPreviewHtml} title={t.bookPreview} zoom={previewZoom} mode={bookMode} step={pageStep} fragment={previewFragment.path === session.spine[bookIndex] ? previewFragment.fragment : ""} navigation={previewFragment.request} location={readingLocations.current[session.spine[bookIndex]]} onLocation={(location) => { rememberLocation(session.spine[bookIndex], location); setBookPage({ page: location.page, pages: location.pages }); }} onBoundary={turnChapter} onFind={openSearch} onLink={previewLink} onWarning={previewWarning} onReady={setBookReady} />
-          </div>{spreadMate ? <div className={styles.bookViewport} style={{ order: bookRendition.direction === "rtl" ? -spreadMate.index : spreadMate.index }}><EpubPreviewFrame html={spreadMate.html} title={`${t.bookPreview}: ${spreadMate.index + 1}`} zoom={previewZoom} onBoundary={turnChapter} onFind={openSearch} onLink={previewLink} /></div> : null}</div>}
+          </div>{spreadMate ? <div className={styles.bookPage} style={{ order: bookRendition.direction === "rtl" ? -spreadMate.index : spreadMate.index }}><EpubPreviewFrame html={spreadMate.html} title={`${t.bookPreview}: ${spreadMate.index + 1}`} zoom={previewZoom} onBoundary={turnChapter} onFind={openSearch} onLink={previewLink} /></div> : null}</div>}
         </div> : <>
-        <div className={styles.fileHeading}><strong title={selectedPath}>{selectedPath}</strong><div className={styles.paneSwitch}><button type="button" aria-selected={paneView === "source"} onClick={() => setPaneView("source")}>{t.source}</button><button type="button" aria-selected={paneView === "preview"} onClick={() => setPaneView("preview")}>{t.preview}</button></div>{busy ? <span>{t.loading}</span> : null}</div>
-        <div className={styles.documentTabs} role="tablist">{openPaths.filter((path) => session.files.some((file) => file.path === path)).map((path) => <div key={path} className={styles.documentTab} data-active={path === selectedPath}><button type="button" role="tab" aria-selected={path === selectedPath} title={path} disabled={busy} onClick={() => void selectResource(path)}>{path.split("/").at(-1)}{path === selectedPath && sourceDirty ? " *" : ""}</button><button type="button" title={t.closeTab} aria-label={`${t.closeTab}: ${path}`} disabled={busy || openPaths.length <= 1} onClick={() => { void run(async () => { await commitSource(); if (path === selectedPath) await loadResource(session.session_id, openPaths.find((item) => item !== path)!); setOpenPaths((current) => current.filter((item) => item !== path)); editorStates.current.delete(path); }); }}><X size={13} /></button></div>)}</div>
+        <div className={styles.paneSwitch} role="tablist">{(["source", "preview"] as const).map((pane) => <button key={pane} type="button" role="tab" aria-selected={paneView === pane} className={`${styles.toggle} ${paneView === pane ? styles.toggleActive : ""}`.trim()} onClick={() => setPaneView(pane)}>{pane === "source" ? t.source : t.preview}</button>)}</div>
         <div className={styles.split} data-mode={paneView} style={{ "--source-width": `${sourceWidth}%` } as CSSProperties}>
-          <section className={styles.sourcePane} style={{ "--source-font-size": `${13 * sourceZoom / 100}px` } as CSSProperties}>
-            <div className={styles.paneHeader}><h3>{t.source}</h3><div className={styles.sourceHeaderControls}>
-              <button type="button" title={t.insertImage} aria-label={t.insertImage} disabled={!isHtml || selectedPath === session.nav_path || busy} onClick={() => { const first = session.files.find((file) => file.media_type.startsWith("image/")); setImagePath(first?.path ?? ""); setImageMode(first ? "existing" : "import"); setImageInput(""); setImageTarget(""); setImageAlt(""); setImageOpen(true); }}><ImagePlus size={16} /></button>
-              {zoomControls(sourceZoom, setSourceZoom, t.sourceZoom, 60)}
-            </div></div>
-            <CodeMirror key={`${selectedPath}:${editorEpoch}`} value={content} editable={!busy} onCreateEditor={restoreSourceEditor}
+          <section className={styles.sourcePane} aria-label={t.source} style={{ "--source-font-size": `${13 * sourceZoom / 100}px` } as CSSProperties}>
+            <div className={styles.paneHeader}>
+              <div className={styles.tabs} role="tablist">{openPaths.filter((path) => session.files.some((file) => file.path === path)).map((path) => <div key={path} className={styles.tab} data-active={path === selectedPath}>
+                <button type="button" role="tab" aria-selected={path === selectedPath} title={path} disabled={busy} onClick={() => void selectResource(path)}>{path.split("/").at(-1)}{path === selectedPath && sourceDirty ? " *" : ""}</button>
+                <button type="button" className={styles.tabClose} title={t.closeTab} aria-label={`${t.closeTab}: ${path}`} disabled={busy || openPaths.length <= 1} onClick={() => { void run(async () => { await commitSource(); if (path === selectedPath) await loadResource(session.session_id, openPaths.find((item) => item !== path)!); setOpenPaths((current) => current.filter((item) => item !== path)); editorStates.current.delete(path); }); }}><X size={14} /></button>
+              </div>)}</div>
+              <div className={styles.paneActions}>
+                <IconButton size="sm" label={t.insertImage} disabled={!isHtml || selectedPath === session.nav_path || busy} onClick={() => { const first = images[0]; setImagePath(first?.path ?? ""); setImageMode(first ? "existing" : "import"); setImageInput(""); setImageTarget(""); setImageAlt(""); setImageOpen(true); }}><ImagePlus size={16} /></IconButton>
+                {zoomControls(sourceZoom, setSourceZoom, t.sourceZoom, 60)}
+              </div>
+            </div>
+            <CodeMirror key={`${selectedPath}:${editorEpoch}`} className={styles.source} value={content} editable={!busy} onCreateEditor={restoreSourceEditor}
               initialState={savedEditorHistory(editorStates.current.get(selectedPath)?.state, content)}
               onUpdate={(update) => {
                 const depth = { undo: undoDepth(update.state), redo: redoDepth(update.state) };
@@ -1554,89 +1623,132 @@ export function EpubContentPage({ onClose, initialPath = "" }: { onClose: () => 
               }}
               onChange={(value) => { if (value === content) return; setContent(value); setSelectionRange(null); setMatches([]); setMatchIndex(-1); }}
               extensions={[EditorView.lineWrapping, ...(currentFile?.media_type === "text/css" ? [css()] : currentFile?.media_type === "text/plain" || currentFile?.media_type?.includes("javascript") ? [] : [xml()])]}
-              theme={colorTheme} height="100%" basicSetup={{ lineNumbers: true, foldGutter: true }} />
+              theme={sourceTheme(colorTheme)} height="100%" basicSetup={{ lineNumbers: true, foldGutter: true }} />
           </section>
           {separator("source", sourceWidth)}
-          <section className={styles.previewPane}>
-            <div className={styles.paneHeader}><h3>{t.preview}</h3>{previewFile?.media_type.startsWith("image/") ? <span className={styles.previewResourceName} title={previewFile.path}>{previewFile.path.split("/").at(-1)}</span> : null}<div className={styles.previewHeaderControls}>
-              <button type="button" title={t.syncPreview} aria-label={t.syncPreview} aria-pressed={syncPreview} onClick={() => { if (sourceEditor.current) setSourceLine(sourceEditor.current.state.doc.lineAt(sourceEditor.current.state.selection.main.head).number); setSyncPreview((value) => !value); }}><Link2 size={16} /></button>
-              <button type="button" title={t.inspectStyle} aria-label={t.inspectStyle} aria-pressed={inspectPreview} onClick={() => { setInspectPreview((value) => !value); setComputedStyles(null); }}><ScanLine size={16} /></button>
-              {wrapControl}{zoomControls(previewZoom, setPreviewZoom, t.previewZoom, 30)}
-            </div></div>
-            {computedStyles ? <div className={styles.styleInspector}><strong>{t.styles}</strong><button type="button" title={t.close} onClick={() => setComputedStyles(null)}><X size={14} /></button><dl>{Object.entries(computedStyles).map(([property, value]) => <div key={property}><dt>{property}</dt><dd>{value}</dd></div>)}</dl></div> : null}
-            {previewError ? <div className={styles.noPreview}>{t.previewInvalid}</div> : previewPath ? <div className={styles.previewViewport}>
+          <section className={styles.previewPane} aria-label={t.preview}>
+            <div className={styles.paneHeader}>
+              <span className={styles.paneTitle} title={previewFile?.path}>{previewFile?.media_type.startsWith("image/") ? previewFile.path.split("/").at(-1) : t.preview}</span>
+              <div className={styles.paneActions}>
+                <IconButton size="sm" label={t.syncPreview} active={syncPreview} aria-pressed={syncPreview} onClick={() => { if (sourceEditor.current) setSourceLine(sourceEditor.current.state.doc.lineAt(sourceEditor.current.state.selection.main.head).number); setSyncPreview((value) => !value); }}><Link2 size={16} /></IconButton>
+                <IconButton size="sm" label={t.inspectStyle} active={inspectPreview} aria-pressed={inspectPreview} onClick={() => { setInspectPreview((value) => !value); setComputedStyles(null); }}><ScanLine size={16} /></IconButton>
+                {wrapControl}{zoomControls(previewZoom, setPreviewZoom, t.previewZoom, 30)}
+              </div>
+            </div>
+            {computedStyles ? <div className={styles.inspector}><div><strong>{t.styles}</strong><IconButton size="sm" label={t.close} onClick={() => setComputedStyles(null)}><X size={14} /></IconButton></div><dl>{Object.entries(computedStyles).map(([property, value]) => <div key={property}><dt>{property}</dt><dd>{value}</dd></div>)}</dl></div> : null}
+            {previewError ? <div className={styles.empty}>{t.previewInvalid}</div> : previewPath ? <div className={styles.previewPage}>
               <EpubPreviewFrame key={previewPath} html={chapterPreviewHtml} title={t.preview} zoom={previewZoom} inspect={inspectPreview} sourceLine={syncPreview ? sourceLine : 0} sourceColumn={sourceColumn} sourceRequest={sourceRequest} fragment={previewFragment.path === previewPath ? previewFragment.fragment : ""} navigation={previewFragment.request} location={readingLocations.current[`source:${previewPath}`]} onLocation={(location) => { rememberLocation(`source:${previewPath}`, location); if (location.anchorLine && (location.origin === "user" || (location.origin === "layout" && !sourceLine))) locateSource(location.anchorLine, location.anchorColumn); }} onLocate={locateSource} onBoundary={turnChapter} onFind={openSearch} onInspect={inspectElement} onLink={previewLink} />
-            </div> : <div className={styles.noPreview}>{t.noPreview}</div>}
+            </div> : <div className={styles.empty}>{t.noPreview}</div>}
           </section>
         </div>
         </>}
+        {searchOpen ? <div className={styles.searchPanel} role="search" aria-label={t.find}>
+          <div className={styles.searchRow}>
+            <input ref={searchInput} aria-label={t.query} placeholder={t.query} value={query} onChange={(event) => { setQuery(event.target.value); setMatches([]); setMatchIndex(-1); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (matches.length) void navigateMatch(event.shiftKey ? -1 : 1); else void search(event.shiftKey ? -1 : 1); } }} />
+            <Select aria-label={t.files} value={scope} onChange={(event) => { setScope(event.target.value as Scope); setSelectionRange(null); setMatches([]); setMatchIndex(-1); }}><option value="current">{t.current}</option><option value="selection">{t.selection}</option><option value="text">{t.textFiles}</option><option value="styles">{t.styleFiles}</option><option value="all">{t.all}</option></Select>
+            <div className={styles.searchOptions}>
+              <IconButton label={t.ignoreMarkup} active={ignoreMarkup} aria-pressed={ignoreMarkup} onClick={() => setIgnoreMarkup((value) => !value)}><CodeXml size={16} /></IconButton>
+              <IconButton label={t.caseSensitive} active={caseSensitive} aria-pressed={caseSensitive} onClick={() => setCaseSensitive((value) => !value)}>Aa</IconButton>
+              <IconButton label={t.regularExpression} active={regularExpression} aria-pressed={regularExpression} onClick={() => setRegularExpression((value) => !value)}>.*</IconButton>
+              <IconButton label={t.savedSearches} disabled={busy} onClick={() => setSavedSearchOpen(true)}><Save size={16} /></IconButton>
+            </div>
+            <div className={styles.searchResults}>
+              <span role="status">{matches.length ? `${matchIndex + 1} / ${matches.length}${matches.length >= 5000 ? "+" : ""}` : t.noMatches}</span>
+              <IconButton label={t.previousMatch} disabled={searchDisabled} onClick={() => matches.length ? void navigateMatch(-1) : void search(-1)}><ArrowUp size={16} /></IconButton>
+              <IconButton label={t.nextMatch} disabled={searchDisabled} onClick={() => matches.length ? void navigateMatch(1) : void search()}><ArrowDown size={16} /></IconButton>
+              <IconButton label={t.close} aria-label={`${t.close}: ${t.find}`} onClick={() => { setSearchOpen(false); sourceEditor.current?.focus(); }}><X size={16} /></IconButton>
+            </div>
+          </div>
+          <div className={styles.searchRow}>
+            <input aria-label={t.replacement} placeholder={t.replacement} value={replacement} onChange={(event) => setReplacement(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && matchIndex >= 0 && !busy) { event.preventDefault(); void replaceOne(matches[matchIndex]); } }} />
+            <div className={styles.searchOptions}>
+              <Button variant="quiet" disabled={matchIndex < 0 || busy} onClick={() => void replaceOne(matches[matchIndex])}>{t.replaceOne}</Button>
+              <Button variant="quiet" disabled={!matches.length || matches.length >= 5000 || busy} title={matches.length >= 5000 ? t.narrowSearch : undefined} onClick={() => void replaceAll()}>{t.replaceAll}</Button>
+            </div>
+          </div>
+        </div> : null}
       </div>
-    </div>}
-    {searchOpen && session ? <div className={styles.searchPanel} role="search" aria-label={t.find}>
-      <div className={styles.searchControls}>
-        <input ref={searchInput} aria-label={t.query} placeholder={t.query} value={query} onChange={(event) => { setQuery(event.target.value); setMatches([]); setMatchIndex(-1); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (matches.length) void navigateMatch(event.shiftKey ? -1 : 1); else void search(event.shiftKey ? -1 : 1); } }} />
-        <span className={styles.selectField}><select aria-label={t.files} value={scope} onChange={(event) => { setScope(event.target.value as Scope); setSelectionRange(null); setMatches([]); setMatchIndex(-1); }}><option value="current">{t.current}</option><option value="selection">{t.selection}</option><option value="text">{t.textFiles}</option><option value="styles">{t.styleFiles}</option><option value="all">{t.all}</option></select><ChevronDown size={12} /></span>
-        <div className={styles.searchCommands}>
-          <button type="button" title={t.caseSensitive} aria-label={t.caseSensitive} aria-pressed={caseSensitive} onClick={() => setCaseSensitive((value) => !value)}><CaseSensitive size={16} /></button>
-          <button type="button" title={t.regularExpression} aria-label={t.regularExpression} aria-pressed={regularExpression} onClick={() => setRegularExpression((value) => !value)}><Regex size={16} /></button>
-          <button type="button" title={t.ignoreMarkup} aria-label={t.ignoreMarkup} aria-pressed={ignoreMarkup} onClick={() => setIgnoreMarkup((value) => !value)}><CodeXml size={16} /></button>
-          <button type="button" title={t.savedSearches} aria-label={t.savedSearches} disabled={busy} onClick={() => setSavedSearchOpen(true)}><Save size={14} /></button>
-          <button type="button" title={t.find} aria-label={t.find} disabled={!query || busy || !scopePaths().length} onClick={() => matches.length ? void navigateMatch(1) : void search()}><Search size={14} /></button>
-          <div className={styles.matchNavigation} role="status"><span>{matches.length ? `${matchIndex + 1} / ${matches.length}${matches.length >= 5000 ? "+" : ""}` : t.noMatches}</span><button type="button" title={t.previousMatch} aria-label={t.previousMatch} disabled={!query || busy || !scopePaths().length} onClick={() => matches.length ? void navigateMatch(-1) : void search(-1)}><ArrowUp size={14} /></button><button type="button" title={t.nextMatch} aria-label={t.nextMatch} disabled={!query || busy || !scopePaths().length} onClick={() => matches.length ? void navigateMatch(1) : void search()}><ArrowDown size={14} /></button></div>
-        </div>
-        <button type="button" title={t.close} aria-label={`${t.close}: ${t.find}`} onClick={() => { setSearchOpen(false); sourceEditor.current?.focus(); }}><X size={14} /></button>
-        <input aria-label={t.replacement} placeholder={t.replacement} value={replacement} onChange={(event) => setReplacement(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && matchIndex >= 0 && !busy) { event.preventDefault(); void replaceOne(matches[matchIndex]); } }} />
-        <div className={styles.replaceCommands}>
-          <button type="button" disabled={matchIndex < 0 || busy} onClick={() => void replaceOne(matches[matchIndex])}>{t.replaceOne}</button>
-          <button type="button" disabled={!matches.length || matches.length >= 5000 || busy} title={matches.length >= 5000 ? t.narrowSearch : undefined} onClick={() => void replaceAll()}>{t.replaceAll}</button>
-        </div>
-      </div>
-    </div> : null}
-    {fileMenu ? <div ref={fileMenuRef} className={styles.fileContextMenu} role="menu" aria-label={t.fileOptions} style={{ left: fileMenu.x, top: fileMenu.y }} onKeyDown={(event) => {
+    </div>
+    {fileMenu ? <div ref={fileMenuRef} className={styles.fileMenu} role="menu" aria-label={t.fileOptions} style={{ left: fileMenu.x, top: fileMenu.y }} onKeyDown={(event) => {
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
       const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
       buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
     }}>
-      <button type="button" role="menuitem" disabled={busy || operationPaths.length !== 1} onClick={() => { setFileMenu(null); void selectResource(operationPaths[0]); }}><FileCode2 size={16} />{t.open}</button>
-      <button type="button" role="menuitem" disabled={busy || operationPaths.some((path) => path === session.nav_path || path === session.ncx_path)} onClick={() => void copyFiles()}><Copy size={16} />{t.copyResource}</button>
-      <button type="button" role="menuitem" disabled={busy || operationPaths.some((path) => path === session.nav_path || path === session.ncx_path)} onClick={() => void openResourceAction("rename")}><Pencil size={16} />{operationPaths.length > 1 ? t.bulkRename : t.renameResource}</button>
-      <button type="button" role="menuitem" disabled={busy || operationPaths.length !== 1} onClick={() => void openResourceAction("replace")}><Replace size={16} />{t.replaceResource}</button>
-      <button type="button" role="menuitem" disabled={busy} onClick={() => void openResourceAction("export")}><Download size={16} />{t.exportResource}{operationPaths.length > 1 ? " (ZIP)" : ""}</button>
-      <button type="button" role="menuitem" disabled={busy || operationPaths.length < 2 || !operationPaths.every((path) => session.files.find((file) => file.path === path)?.media_type === session.files.find((file) => file.path === operationPaths[0])?.media_type) || !["text/css", "application/xhtml+xml"].includes(session.files.find((file) => file.path === operationPaths[0])?.media_type ?? "")} onClick={() => { setFileMenu(null); setMergePaths(operationPaths); setMergeOpen(true); }}><CornerDownRight size={16} />{t.mergeFiles}</button>
-      <button type="button" role="menuitem" disabled={busy || operationPaths.some((path) => path === session.nav_path || path === session.ncx_path)} onClick={() => void openResourceAction("delete")}><Trash2 size={16} />{t.deleteResource}</button>
+      <button type="button" role="menuitem" className={styles.fileMenuItem} disabled={busy || operationPaths.length !== 1} onClick={() => { setFileMenu(null); void selectResource(operationPaths[0]); }}><FileCode2 size={16} />{t.open}</button>
+      <button type="button" role="menuitem" className={styles.fileMenuItem} disabled={busy || operationPaths.some(isGuide)} onClick={() => void copyFiles()}><Copy size={16} />{t.copyResource}</button>
+      <button type="button" role="menuitem" className={styles.fileMenuItem} disabled={busy || operationPaths.some(isGuide)} onClick={() => void openResourceAction("rename")}><Pencil size={16} />{operationPaths.length > 1 ? t.bulkRename : t.renameResource}</button>
+      <button type="button" role="menuitem" className={styles.fileMenuItem} disabled={busy || operationPaths.length !== 1} onClick={() => void openResourceAction("replace")}><Replace size={16} />{t.replaceResource}</button>
+      <button type="button" role="menuitem" className={styles.fileMenuItem} disabled={busy} onClick={() => void openResourceAction("export")}><Upload size={16} />{t.exportResource}{operationPaths.length > 1 ? " (ZIP)" : ""}</button>
+      <button type="button" role="menuitem" className={styles.fileMenuItem} disabled={busy || operationPaths.length < 2 || !operationPaths.every((path) => mediaType(path) === mediaType(operationPaths[0])) || !["text/css", "application/xhtml+xml"].includes(mediaType(operationPaths[0]) ?? "")} onClick={() => { setFileMenu(null); setMergePaths(operationPaths); setMergeOpen(true); }}><CornerDownRight size={16} />{t.mergeFiles}</button>
+      <button type="button" role="menuitem" className={styles.fileMenuItem} disabled={busy || operationPaths.some(isGuide)} onClick={() => void openResourceAction("delete")}><Trash2 size={16} />{t.deleteResource}</button>
     </div> : null}
-    {chapterOpen && session ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.newChapter}><h3>{t.newChapter}</h3><label>{t.archivePath}<input value={chapterPath} onChange={(event) => setChapterPath(event.target.value)} /></label><label>{t.label}<input value={chapterTitle} onChange={(event) => setChapterTitle(event.target.value)} /></label><label>{t.chapterText}<textarea value={chapterText} onChange={(event) => setChapterText(event.target.value)} rows={6} /></label><div className={styles.saveActions}><button type="button" onClick={() => setChapterOpen(false)}>{t.cancel}</button><button type="button" className={styles.primary} disabled={busy || !chapterPath.trim() || !chapterTitle.trim()} onClick={() => void createChapter()}>{t.newChapter}</button></div></div></ModalOverlay> : null}
-    {splitOpen && session ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.splitChapter}><h3>{t.splitChapter}</h3><label>{t.splitBefore}<select value={splitIndex} onChange={(event) => setSplitIndex(Number(event.target.value))}>{splitPoints.map((point) => <option key={point.index} value={point.index}>{point.index + 1}. {point.label}</option>)}</select></label><label>{t.archivePath}<input value={splitTarget} onChange={(event) => setSplitTarget(event.target.value)} /></label><div className={styles.saveActions}><button type="button" onClick={() => setSplitOpen(false)}>{t.cancel}</button><button type="button" className={styles.primary} disabled={busy || !splitTarget.trim()} onClick={() => void splitChapter()}>{t.splitChapter}</button></div></div></ModalOverlay> : null}
-    {imageOpen && session ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.insertImage}><h3>{t.insertImage}</h3><div className={styles.tocSourceModes}><button type="button" aria-pressed={imageMode === "existing"} disabled={!session.files.some((file) => file.media_type.startsWith("image/"))} onClick={() => setImageMode("existing")}>{t.imageResource}</button><button type="button" aria-pressed={imageMode === "import"} onClick={() => setImageMode("import")}>{t.importResource}</button></div>{imageMode === "existing" ? <label>{t.imageResource}<select value={imagePath} onChange={(event) => setImagePath(event.target.value)}>{session.files.filter((file) => file.media_type.startsWith("image/")).map((file) => <option key={file.path} value={file.path}>{file.path}</option>)}</select></label> : <><label>{t.localFile}<div className={styles.resourcePick}><input value={imageInput} onChange={(event) => setImageInput(event.target.value)} /><button type="button" title={t.chooseFile} aria-label={t.chooseFile} onClick={() => void chooseImageFile()}><FolderOpen size={17} /></button></div></label><label>{t.archivePath}<input value={imageTarget} onChange={(event) => setImageTarget(event.target.value)} /></label></>}<label>{t.imageDescription}<input value={imageAlt} onChange={(event) => setImageAlt(event.target.value)} /></label><div className={styles.saveActions}><button type="button" onClick={() => setImageOpen(false)}>{t.cancel}</button><button type="button" className={styles.primary} disabled={busy || (imageMode === "existing" ? !imagePath : !imageInput || !imageTarget || !/\.(?:apng|avif|gif|jpe?g|png|svg|webp)$/i.test(imageTarget))} onClick={() => void insertImage()}>{t.insertImage}</button></div></div></ModalOverlay> : null}
-    {replaceProposal ? <ModalOverlay className={styles.modalBackdrop}><div className={`${styles.saveDialog} ${styles.tocPatternDialog}`} role="dialog" aria-modal="true" aria-label={t.replacePreviewTitle}><h3>{t.replacePreviewTitle}</h3><p>{replaceProposal.replacements} {t.matches} · {replaceProposal.files_changed} {t.filesChanged}</p><div className={styles.tocProposal}>{replaceProposal.samples.map((sample, index) => <div key={`${sample.path}-${sample.start}-${index}`}><small>{sample.path}</small><span>{sample.before} → {sample.after}</span></div>)}</div><div className={styles.saveActions}><button type="button" onClick={() => setReplaceProposal(null)}>{t.cancel}</button><button type="button" className={styles.primary} disabled={busy} onClick={() => void applyReplaceAll()}>{t.replaceAll}</button></div></div></ModalOverlay> : null}
-    {tocPatternOpen && session ? <ModalOverlay className={styles.modalBackdrop}><div className={`${styles.saveDialog} ${styles.tocPatternDialog}`} role="dialog" aria-modal="true" aria-label={t.generateToc}>
-      <h3>{t.generateToc}</h3>
-      <div className={styles.tocSourceModes}>{(["headings", "files", "xpath"] as const).map((source) => <button key={source} type="button" aria-pressed={tocSource === source} onClick={() => { setTocSource(source); setTocProposal([]); }}>{source === "headings" ? t.fromHeadings : source === "files" ? t.fromFiles : "XPath"}</button>)}</div>
-      <details><summary>?</summary><p>{tocSource === "xpath" ? t.tocXPathHelp : tocSource === "files" ? t.tocFromFilesHelp : t.tocPatternHelp}</p></details>
-      {tocSource !== "files" ? (tocSource === "xpath" ? tocXpaths : tocPatterns).map((pattern, index) => <label key={`${tocSource}-${index}`}>{t.tocLevel} {index + 1}<input value={pattern} onChange={(event) => { (tocSource === "xpath" ? setTocXpaths : setTocPatterns)((current) => current.map((value, position) => position === index ? event.target.value : value)); setTocProposal([]); }} /></label>) : null}
-      <button type="button" disabled={busy} onClick={() => void previewGeneratedToc()}>{t.previewToc}</button>
-      {tocProposal.length ? <div className={styles.tocProposal}>{tocProposal.map((entry, index) => <div key={`${entry.href}-${index}`} style={{ paddingLeft: `${entry.depth * 16}px` }}><strong>{entry.label}</strong><small>{entry.href}</small></div>)}</div> : null}
-      <div className={styles.saveActions}><button type="button" onClick={() => setTocPatternOpen(false)}>{t.cancel}</button><button type="button" className={styles.primary} disabled={!tocProposal.length || busy} onClick={() => void generateToc()}>{t.applyToc}</button></div>
-    </div></ModalOverlay> : null}
-    {tocPageOpen && session ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.generateTocPage}><h3>{t.generateTocPage}</h3><label>{t.label}<input value={tocPageTitle} onChange={(event) => setTocPageTitle(event.target.value)} /></label><div className={styles.saveActions}><button type="button" onClick={() => setTocPageOpen(false)}>{t.cancel}</button><button type="button" className={styles.primary} disabled={!tocPageTitle.trim() || busy} onClick={() => void createTocPage()}>{t.generateTocPage}</button></div></div></ModalOverlay> : null}
-    {tocPickerIndex !== null && session ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.chooseTocTarget}><h3>{t.chooseTocTarget}</h3><label>{t.chooseChapter}<select value={tocPickerPath} disabled={busy} onChange={(event) => void changeTocPickerPath(event.target.value)}>{session.files.filter((file) => (file.media_type === "application/xhtml+xml" || file.media_type === "text/html") && file.path !== session.nav_path).map((file) => <option key={file.path} value={file.path}>{file.path}</option>)}</select></label><label>{t.chooseAnchor}<select value={tocPickerAnchor} onChange={(event) => setTocPickerAnchor(event.target.value)}><option value="">{t.chapterStart}</option>{tocAnchors.map((anchor) => <option key={anchor.id} value={anchor.id}>{anchor.label} (#{anchor.id})</option>)}</select></label><div className={styles.saveActions}><button type="button" onClick={() => setTocPickerIndex(null)}>{t.cancel}</button><button type="button" className={styles.primary} onClick={() => { updateEntry(tocPickerIndex, { href: tocPickerPath + (tocPickerAnchor ? `#${encodeURIComponent(tocPickerAnchor)}` : "") }); setTocPickerIndex(null); }}>{t.confirmTarget}</button></div></div></ModalOverlay> : null}
-    {mergeOpen && session ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.mergeFiles}><h3>{t.mergeFiles}</h3><label>{t.mergeOrder}</label><div className={styles.mergeList}>{mergePaths.map((path, index) => <div key={path}><span>{index + 1}. {path}</span><button type="button" title={t.up} disabled={!index} onClick={() => setMergePaths((current) => { const next = [...current]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; return next; })}><ArrowUp size={14} /></button><button type="button" title={t.removeEntry} onClick={() => setMergePaths((current) => current.filter((item) => item !== path))}><X size={14} /></button></div>)}</div><select aria-label={t.files} value="" onChange={(event) => { if (event.target.value) setMergePaths((current) => [...current, event.target.value]); }}><option value="">{t.addEntry}</option>{session.files.filter((file) => file.media_type === currentFile?.media_type && file.path !== session.nav_path && !mergePaths.includes(file.path)).map((file) => <option key={file.path} value={file.path}>{file.path}</option>)}</select><div className={styles.saveActions}><button type="button" onClick={() => setMergeOpen(false)}>{t.cancel}</button><button type="button" disabled={busy || mergePaths.length < 2} onClick={() => void mergeFiles()}>{t.mergeFiles}</button></div></div></ModalOverlay> : null}
-    {toolsOpen && session ? <EpubEditorTools session={session} close={() => setToolsOpen(false)}
+    {chapterOpen ? <EditorDialog title={t.newChapter} onClose={() => setChapterOpen(false)} footer={<>{cancelButton(() => setChapterOpen(false))}<Button disabled={busy || !chapterPath.trim() || !chapterTitle.trim()} onClick={() => void createChapter()}>{t.newChapter}</Button></>}>
+      <PathField label={t.archivePath} value={chapterPath} onChange={setChapterPath} />
+      <PathField label={t.label} value={chapterTitle} onChange={setChapterTitle} />
+      <Field label={t.chapterText}><textarea value={chapterText} onChange={(event) => setChapterText(event.target.value)} rows={6} /></Field>
+    </EditorDialog> : null}
+    {splitOpen ? <EditorDialog title={splitLabel} onClose={() => setSplitOpen(false)} footer={<>{cancelButton(() => setSplitOpen(false))}<Button disabled={busy || !splitTarget.trim()} onClick={() => void splitChapter()}>{splitLabel}</Button></>}>
+      <Field label={t.splitBefore}><Select variant="field" aria-label={t.splitBefore} value={splitIndex} onChange={(event) => setSplitIndex(Number(event.target.value))}>{splitPoints.map((point) => <option key={point.index} value={point.index}>{`${point.index + 1}. ${point.label}`}</option>)}</Select></Field>
+      <PathField label={t.archivePath} value={splitTarget} onChange={setSplitTarget} />
+    </EditorDialog> : null}
+    {imageOpen ? <EditorDialog title={t.insertImage} onClose={() => setImageOpen(false)} footer={<>{cancelButton(() => setImageOpen(false))}<Button disabled={busy || (imageMode === "existing" ? !imagePath : !imageInput || !imageTarget || !/\.(?:apng|avif|gif|jpe?g|png|svg|webp)$/i.test(imageTarget))} onClick={() => void insertImage()}>{t.insertImage}</Button></>}>
+      <div className={dialogStyles.toggles}>{(["existing", "import"] as const).map((mode) => <button key={mode} type="button" aria-pressed={imageMode === mode} className={`${dialogStyles.toggle} ${imageMode === mode ? dialogStyles.toggleActive : ""}`.trim()} disabled={mode === "existing" && !images.length} onClick={() => setImageMode(mode)}>{mode === "existing" ? t.imageResource : t.importResource}</button>)}</div>
+      {imageMode === "existing" ? <Field label={t.imageResource}><Select variant="field" aria-label={t.imageResource} value={imagePath} onChange={(event) => setImagePath(event.target.value)}>{images.map((file) => <option key={file.path} value={file.path}>{file.path}</option>)}</Select></Field> : <>
+        <PathField label={t.localFile} value={imageInput} onChange={setImageInput} onChoose={() => void chooseImageFile()} />
+        <PathField label={t.archivePath} value={imageTarget} onChange={setImageTarget} />
+      </>}
+      <PathField label={t.imageDescription} value={imageAlt} onChange={setImageAlt} />
+    </EditorDialog> : null}
+    {replaceProposal ? <EditorDialog title={t.replacePreviewTitle} size="lg" onClose={() => setReplaceProposal(null)} footer={<>{cancelButton(() => setReplaceProposal(null))}<Button disabled={busy} onClick={() => void applyReplaceAll()}>{t.replaceAll}</Button></>}>
+      <p>{replaceProposal.replacements} {t.matches} · {replaceProposal.files_changed} {t.filesChanged}</p>
+      <div className={dialogStyles.list}>{replaceProposal.samples.map((sample, index) => <div key={`${sample.path}-${sample.start}-${index}`}><small>{sample.path}</small><span>{sample.before} → {sample.after}</span></div>)}</div>
+    </EditorDialog> : null}
+    {tocPatternOpen ? <EditorDialog title={t.generateToc} size="lg" onClose={() => setTocPatternOpen(false)} footer={<>{cancelButton(() => setTocPatternOpen(false))}<Button variant="quiet" disabled={busy} onClick={() => void previewGeneratedToc()}>{t.previewToc}</Button><Button disabled={!tocProposal.length || busy} onClick={() => void generateToc()}>{t.applyToc}</Button></>}>
+      <div className={dialogStyles.row}>
+        <div className={dialogStyles.toggles}>{(["headings", "files", "xpath"] as const).map((source) => <button key={source} type="button" aria-pressed={tocSource === source} className={`${dialogStyles.toggle} ${tocSource === source ? dialogStyles.toggleActive : ""}`.trim()} onClick={() => { setTocSource(source); setTocProposal([]); }}>{source === "headings" ? t.fromHeadings : source === "files" ? t.fromFiles : "XPath"}</button>)}</div>
+        <HelpTip>{tocSource === "xpath" ? t.tocXPathHelp : tocSource === "files" ? t.tocFromFilesHelp : t.tocPatternHelp}</HelpTip>
+      </div>
+      {tocSource !== "files" ? (tocSource === "xpath" ? tocXpaths : tocPatterns).map((pattern, index) => <PathField key={`${tocSource}-${index}`} label={`${t.tocLevel} ${index + 1}`} value={pattern} onChange={(next) => { (tocSource === "xpath" ? setTocXpaths : setTocPatterns)((current) => current.map((value, position) => position === index ? next : value)); setTocProposal([]); }} />) : null}
+      {tocProposal.length ? <div className={dialogStyles.list}>{tocProposal.map((entry, index) => <div key={`${entry.href}-${index}`} style={{ paddingLeft: `${entry.depth * 16}px` }}><span>{entry.label}</span><small>{entry.href}</small></div>)}</div> : null}
+    </EditorDialog> : null}
+    {tocPageOpen ? <EditorDialog title={t.generateTocPage} onClose={() => setTocPageOpen(false)} footer={<>{cancelButton(() => setTocPageOpen(false))}<Button disabled={!tocPageTitle.trim() || busy} onClick={() => void createTocPage()}>{t.generateTocPage}</Button></>}>
+      <PathField label={t.label} value={tocPageTitle} onChange={setTocPageTitle} />
+    </EditorDialog> : null}
+    {tocPickerIndex !== null ? <EditorDialog title={t.chooseTocTarget} onClose={() => setTocPickerIndex(null)} footer={<>{cancelButton(() => setTocPickerIndex(null))}<Button onClick={() => { updateEntry(tocPickerIndex, { href: tocPickerPath + (tocPickerAnchor ? `#${encodeURIComponent(tocPickerAnchor)}` : "") }); setTocPickerIndex(null); }}>{t.confirmTarget}</Button></>}>
+      <Field label={t.chooseChapter}><Select variant="field" aria-label={t.chooseChapter} value={tocPickerPath} disabled={busy} onChange={(event) => void changeTocPickerPath(event.target.value)}>{session.files.filter((file) => (file.media_type === "application/xhtml+xml" || file.media_type === "text/html") && file.path !== session.nav_path).map((file) => <option key={file.path} value={file.path}>{file.path}</option>)}</Select></Field>
+      <Field label={t.chooseAnchor}><Select variant="field" aria-label={t.chooseAnchor} value={tocPickerAnchor} onChange={(event) => setTocPickerAnchor(event.target.value)}><option value="">{t.chapterStart}</option>{tocAnchors.map((anchor) => <option key={anchor.id} value={anchor.id}>{`${anchor.label} (#${anchor.id})`}</option>)}</Select></Field>
+    </EditorDialog> : null}
+    {mergeOpen ? <EditorDialog title={t.mergeFiles} size="lg" onClose={() => setMergeOpen(false)} footer={<>{cancelButton(() => setMergeOpen(false))}<Button disabled={busy || mergePaths.length < 2} onClick={() => void mergeFiles()}>{t.mergeFiles}</Button></>}>
+      <div className={dialogStyles.muted}>{t.mergeOrder}</div>
+      <div>{mergePaths.map((path, index) => <div key={path} className={dialogStyles.mergeRow}><span>{index + 1}. {path}</span><IconButton label={t.up} disabled={!index} onClick={() => setMergePaths((current) => { const next = [...current]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; return next; })}><ArrowUp size={16} /></IconButton><IconButton label={t.removeEntry} onClick={() => setMergePaths((current) => current.filter((item) => item !== path))}><X size={16} /></IconButton></div>)}</div>
+      <Select variant="field" aria-label={t.files} value="" onChange={(event) => { if (event.target.value) setMergePaths((current) => [...current, event.target.value]); }}><option value="">{t.chooseFile}</option>{session.files.filter((file) => file.media_type === currentFile?.media_type && file.path !== session.nav_path && !mergePaths.includes(file.path)).map((file) => <option key={file.path} value={file.path}>{file.path}</option>)}</Select>
+    </EditorDialog> : null}
+    {toolsOpen ? <EpubEditorTools session={session} close={() => setToolsOpen(false)}
       commit={async () => { await commitDirectory(); }}
       update={async (next, resetHistory) => { setSession(next); setTocDraft(next.toc); const path = resourceAfterHistory(selectedPath, session.spine, next.files); if (path) await loadResource(next.session_id, path, next); if (resetHistory) { resetEditorHistory(); setSelectionRange(null); setMatches([]); setMatchIndex(-1); } }}
       select={(path, line) => { setSideView("files"); setPaneView("source"); setMatches([]); setMatchIndex(-1); setSourceTarget({ path, line }); void selectResource(path); }} /> : null}
-    {resourceAction && session ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={{ add: t.importResource, rename: t.renameResource, replace: t.replaceResource, export: t.exportResource, delete: t.deleteResource }[resourceAction]}>
-      <h3>{{ add: t.importResource, rename: t.renameResource, replace: t.replaceResource, export: t.exportResource, delete: t.deleteResource }[resourceAction]}</h3>
-      {resourceAction === "add" || resourceAction === "replace" ? <label>{t.localFile}<div className={styles.resourcePick}><input value={resourceInput} onChange={(event) => setResourceInput(event.target.value)} /><button type="button" title={t.chooseFile} aria-label={t.chooseFile} onClick={() => void chooseResourceFile()}><FolderOpen size={17} /></button></div></label> : null}
+    {resourceAction ? <EditorDialog title={resourceTitle} onClose={() => setResourceAction(null)} footer={<>{cancelButton(() => setResourceAction(null))}<Button variant={resourceAction === "delete" ? "danger" : "primary"} disabled={busy || ((resourceAction === "add" || resourceAction === "replace") && !resourceInput.trim()) || ((resourceAction === "add" || resourceAction === "rename" || resourceAction === "export") && !resourceTarget.trim()) || (resourceAction === "delete" && resourceReferences.length > 0)} onClick={() => void applyResourceAction()}>{t.applyResource}</Button></>}>
+      {resourceAction === "add" || resourceAction === "replace" ? <PathField label={t.localFile} value={resourceInput} onChange={setResourceInput} onChoose={() => void chooseResourceFile()} /> : null}
       {actionPaths.length > 1 ? <p>{actionPaths.length} {t.selectedFiles}</p> : null}
-      {resourceAction === "add" || resourceAction === "rename" || resourceAction === "export" ? <label>{resourceAction === "export" ? t.outputPath : resourceAction === "rename" && actionPaths.length > 1 ? t.renamePrefix : t.archivePath}<div className={styles.resourcePick}><input value={resourceTarget} onChange={(event) => setResourceTarget(event.target.value)} />{resourceAction === "export" ? <button type="button" title={t.chooseFile} aria-label={t.chooseFile} onClick={() => void chooseResourceOutput()}><FolderOpen size={17} /></button> : null}</div></label> : null}
-      {resourceAction === "rename" && actionPaths.length > 1 ? <><label>{t.startNumber}<input type="number" min={1} step={1} value={renameStart} onChange={(event) => setRenameStart(Math.max(1, Math.floor(Number(event.target.value)) || 1))} /></label><div className={styles.resourceReferences}>{Object.values(numberedResourceNames(actionPaths, resourceTarget, renameStart)).map((path) => <div key={path}>{path}</div>)}</div></> : null}
-      {resourceAction === "delete" ? <><p>{t.confirmDeleteResource}</p>{resourceReferences.length ? <div className={styles.resourceReferences}><strong>{t.resourceReferences}</strong>{resourceReferences.map((reference) => <div key={reference}>{reference}</div>)}</div> : null}</> : null}
-      <div className={styles.saveActions}><button type="button" onClick={() => setResourceAction(null)}>{t.cancel}</button><button type="button" className={styles.primary} disabled={busy || ((resourceAction === "add" || resourceAction === "replace") && !resourceInput.trim()) || ((resourceAction === "add" || resourceAction === "rename" || resourceAction === "export") && !resourceTarget.trim()) || (resourceAction === "delete" && resourceReferences.length > 0)} onClick={() => void applyResourceAction()}>{t.applyResource}</button></div>
-    </div></ModalOverlay> : null}
-    {saveOpen && session ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.save}><h3>{t.save}</h3><label className={styles.checkbox}><input type="checkbox" checked={overwriteSource} onChange={(event) => setOverwriteSource(event.target.checked)} />{t.overwrite}</label>{!overwriteSource ? <label>{t.outputPath}<input value={outputPath} onChange={(event) => setOutputPath(event.target.value)} /></label> : <p>{session.input_path}</p>}<div className={styles.saveActions}><button type="button" onClick={() => setSaveOpen(false)}>{t.cancel}</button><button type="button" className={styles.primary} disabled={busy} onClick={() => void saveBook()}><Save size={16} />{overwriteSource ? t.overwrite : t.saveAs}</button></div></div></ModalOverlay> : null}
-    {closeOpen ? <ModalOverlay className={styles.modalBackdrop}><div className={styles.saveDialog} role="dialog" aria-modal="true" aria-label={t.closeTitle}><h3>{t.closeTitle}</h3><p>{t.dirtyClose}</p><div className={styles.saveActions}><button type="button" onClick={() => setCloseOpen(false)}>{t.cancel}</button><button type="button" onClick={() => closeEditor()}>{t.discardClose}</button><button type="button" onClick={() => { setCloseOpen(false); void stageSave(true); }}>{t.stageSave}</button><button type="button" onClick={() => { setCloseOpen(false); setCloseAfterSave(true); setOverwriteSource(false); setSaveOpen(true); }}>{t.saveAs}</button><button type="button" className={styles.primary} onClick={() => { setCloseOpen(false); setCloseAfterSave(true); setOverwriteSource(true); setSaveOpen(true); }}>{t.overwrite}</button></div></div></ModalOverlay> : null}
+      {resourceAction === "add" || resourceAction === "rename" || resourceAction === "export" ? <PathField label={resourceAction === "export" ? t.outputPath : resourceAction === "rename" && actionPaths.length > 1 ? t.renamePrefix : t.archivePath} value={resourceTarget} onChange={setResourceTarget} onChoose={resourceAction === "export" ? () => void chooseResourceOutput() : undefined} /> : null}
+      {resourceAction === "rename" && actionPaths.length > 1 ? <>
+        <Field label={t.startNumber}><input type="number" min={1} step={1} value={renameStart} onChange={(event) => setRenameStart(Math.max(1, Math.floor(Number(event.target.value)) || 1))} /></Field>
+        <div className={dialogStyles.list}>{Object.values(numberedResourceNames(actionPaths, resourceTarget, renameStart)).map((path) => <small key={path}>{path}</small>)}</div>
+      </> : null}
+      {resourceAction === "delete" ? <><p>{t.confirmDeleteResource}</p>{resourceReferences.length ? <div className={dialogStyles.list}><span>{t.resourceReferences}</span>{resourceReferences.map((reference) => <small key={reference}>{reference}</small>)}</div> : null}</> : null}
+    </EditorDialog> : null}
+    {saveOpen ? <EditorDialog title={t.save} onClose={() => setSaveOpen(false)} footer={<>{cancelButton(() => setSaveOpen(false))}<Button disabled={busy} onClick={() => void saveBook()}>{overwriteSource ? t.overwrite : t.saveAs}</Button></>}>
+      <ToggleSwitch label={t.overwrite} checked={overwriteSource} onChange={setOverwriteSource} />
+      {overwriteSource ? <p className={dialogStyles.muted}>{session.input_path}</p> : <PathField label={t.outputPath} value={outputPath} onChange={setOutputPath} />}
+    </EditorDialog> : null}
+    {closeOpen ? <EditorDialog title={t.closeTitle} size="lg" onClose={() => setCloseOpen(false)} footer={<>
+      {cancelButton(() => setCloseOpen(false))}
+      <Button variant="quiet" onClick={() => closeEditor()}>{t.discardClose}</Button>
+      <Button variant="quiet" onClick={() => { setCloseOpen(false); void stageSave(true); }}>{t.stageSave}</Button>
+      <Button variant="quiet" onClick={() => { setCloseOpen(false); setCloseAfterSave(true); setOverwriteSource(false); setSaveOpen(true); }}>{t.saveAs}</Button>
+      <Button onClick={() => { setCloseOpen(false); setCloseAfterSave(true); setOverwriteSource(true); setSaveOpen(true); }}>{t.overwrite}</Button>
+    </>}><p>{t.dirtyClose}</p></EditorDialog> : null}
   </div>;
 }

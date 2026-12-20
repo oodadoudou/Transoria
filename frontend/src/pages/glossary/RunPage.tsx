@@ -25,7 +25,7 @@ import { QuickSwitchModal, type QuickSwitchItem } from "@/components/QuickSwitch
 import { ReviewInputs } from "../glossary-review/ReviewInputs";
 import { ReviewProgress } from "../glossary-review/ReviewProgress";
 import { ExtractionProgress } from "./ExtractionProgress";
-import styles from "./RunPage.module.css";
+import styles from "../shared/run.module.css";
 
 type StageKind = "glossary" | "glossary_review";
 
@@ -217,7 +217,7 @@ export function RunPage() {
       {source === "existing" ? (
         <ReviewInputs label={run.activeConfig} presetItem={presetItem} />
       ) : (
-        <Panel label={run.activeConfig}>
+        <Panel aria-label={run.activeConfig}>
           <RunConfigBar items={[presetItem]} />
           <CheckboxRow
             label={run.autoReview}
@@ -256,7 +256,7 @@ export function RunPage() {
             value={shownStage}
             onChange={setPinnedStage}
           />
-          <span className={styles.stageTaskId}>
+          <span>
             {shownStage === "glossary" ? activeTaskId : reviewTaskId}
           </span>
         </div>
@@ -267,7 +267,7 @@ export function RunPage() {
       ) : null}
 
       {showStartReview ? (
-        <div className={styles.followupActions}>
+        <div className={styles.links}>
           <Button type="button" onClick={() => void handleStartReview()} disabled={startingReview}>
             {run.startReview}
           </Button>
@@ -283,7 +283,6 @@ export function RunPage() {
           kind={stageKind}
           taskId={stageKind === "glossary" ? activeTaskId : reviewTaskId}
           taskStatus={stageKind === "glossary" ? snapshot.status : reviewSnapshot.status}
-          launcherVariant="bare"
         />
       </RunControls>
     </>

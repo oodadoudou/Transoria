@@ -4,6 +4,8 @@ import type { ReviewCheck } from "@/bridge";
 export interface Messages {
   brand: { name: string };
   rail: {
+    collapse: string;
+    expand: string;
     modulesAria: string;
     modules: string;
     workspace: string;
@@ -20,8 +22,6 @@ export interface Messages {
   topbar: {
     breadcrumb: string;
     settings: string;
-    stop: string;
-    start: { translation: string; extraction: string };
   };
   status: {
     pending: string;
@@ -118,7 +118,6 @@ export interface Messages {
     runFailureTitle: string;
     pausedTitle: string;
     rateLimitedPause: string;
-    loadFailureTitle: string;
     dismiss: string;
     retry: string;
     /** Localized texts indexed by ``BridgeError.message_key``. Lookup
@@ -127,14 +126,16 @@ export interface Messages {
     bridgeMessages: Record<string, string>;
   };
   rowMenu: {
-    triggerLabel: string;
     view: string;
     edit: string;
     duplicate: string;
     delete: string;
+    deleteConfirm: string;
     systemBadge: string;
   };
   ruleTable: {
+    noMatch: string;
+    noSelection: string;
     selectAll: string;
     deleteSelected: string;
     duplicateSelected: string;
@@ -310,10 +311,7 @@ export interface Messages {
     proxyUrlHint: string;
     taskSoundNotifications: string;
     taskSoundNotificationsHint: string;
-    taskSoundOn: string;
-    taskSoundOff: string;
     aboutLabel: string;
-    updatesLabel: string;
     checkForUpdates: string;
     checking: string;
     currentLabel: string;
@@ -368,12 +366,19 @@ export interface Messages {
     profileSaved: string;
     profileSaveFailed: string;
   };
+  settingsGroups: {
+    files: string;
+    appearance: string;
+    network: string;
+    notifications: string;
+    languages: string;
+    requests: string;
+    terms: string;
+  };
   folderPicker: {
     choose: string;
     open: string;
-    placeholder: string;
     recent: string;
-    recentPlaceholder: string;
     clearRecent: string;
   };
   language: {
@@ -467,15 +472,11 @@ export interface Messages {
       advancedSub: string;
       timeoutSeconds: string;
       timeoutSecondsHelp: string;
-      on: string;
-      off: string;
     };
     glossaryPage: {
       title: string;
       sub: string;
       enableHint: string;
-      enabled: string;
-      disabled: string;
       columns: {
         source: string;
         translation: string;
@@ -485,14 +486,10 @@ export interface Messages {
         frequency: string;
       };
       editor: {
-        empty: string;
         source: string;
         translation: string;
         description: string;
         rule: string;
-        sourcePlaceholder: string;
-        translationPlaceholder: string;
-        descriptionPlaceholder: string;
         regex: string;
         regexHelp: string;
         caseSensitive: string;
@@ -514,22 +511,14 @@ export interface Messages {
         delete: string;
         import: string;
         export: string;
-        search: string;
         statistics: string;
         preset: string;
         deleteAll: string;
       };
       empty: string;
-      emptyState: {
-        label: string;
-        title: string;
-        body: string;
-        action: string;
-      };
       importEmpty: string;
       importDropUnsupported: string;
       dropHint: string;
-      searchPlaceholder: string;
       stats: {
         total: string;
         enabled: string;
@@ -555,7 +544,6 @@ export interface Messages {
       switch: string;
       taskId: string;
       nextStep: {
-        ariaLabel: string;
         label: string;
         modelTitle: string;
         modelBody: string;
@@ -564,7 +552,6 @@ export interface Messages {
         startBody: string;
         startAction: string;
         proofreadingTitle: string;
-        proofreadingBody: string;
         proofreadingAction: string;
         dismiss: string;
       };
@@ -611,12 +598,10 @@ export interface Messages {
       enabledLabel: string;
       deleteAction: string;
       columns: { pattern: string; note: string; status: string };
-      editorEmpty: string;
       actions: {
         add: string;
         import: string;
         export: string;
-        search: string;
         statistics: string;
       };
       stats: { total: string; enabled: string };
@@ -632,9 +617,7 @@ export interface Messages {
       addRule: string;
       empty: string;
       srcLabel: string;
-      srcPlaceholder: string;
       dstLabel: string;
-      dstPlaceholder: string;
       regexLabel: string;
       caseSensitiveLabel: string;
       noteLabel: string;
@@ -646,12 +629,10 @@ export interface Messages {
         rule: string;
         status: string;
       };
-      editorEmpty: string;
       actions: {
         add: string;
         import: string;
         export: string;
-        search: string;
         statistics: string;
       };
       stats: { total: string; enabled: string };
@@ -746,7 +727,6 @@ export interface Messages {
       statusModelAnomalyHint: string;
       statusTruncated: string;
       statusTruncatedHint: string;
-      editorEmpty: string;
       editorSrcLabel: string;
       editorDstLabel: string;
       editorSaveAction: string;
@@ -754,7 +734,6 @@ export interface Messages {
       editorDirty: string;
       empty: string;
       emptyState: {
-        label: string;
         noTasksTitle: string;
         noTasksBody: string;
         noTasksAction: string;
@@ -784,7 +763,6 @@ export interface Messages {
       filterClearDisabled: string;
       riskReasonPrefix: string;
       riskTagsPrefix: string;
-      filterPlaceholder: string;
       filterOnlyLowConfidence: string;
       filterOnlySourceResidue: string;
       filterOnlyGlossaryNotApplied: string;
@@ -801,14 +779,12 @@ export interface Messages {
       termAuditInconsistent: string;
       termAuditSegments: string;
       termAuditMoreSegments: string;
-      termAuditExpand: string;
-      termAuditCollapse: string;
       filterAll: string;
       nextRiskAction: string;
       nextRiskDisabled: string;
       replacementToggle: string;
-      replacementFindPlaceholder: string;
-      replacementValuePlaceholder: string;
+      replacementFind: string;
+      replacementValue: string;
       replacementRegex: string;
       replacementSelected: string;
       replacementAll: string;
@@ -866,7 +842,6 @@ export interface Messages {
       subtaskHint: string;
       copyTaskId: string;
       copyTaskIdDone: string;
-      taskFolderLabel: string;
       copyOutputPath: string;
       copyOutputPathDone: string;
       copySubtaskIds: string;
@@ -904,8 +879,6 @@ export interface Messages {
       requestRetryAttemptsHelp: string;
       timeoutSeconds: string;
       timeoutSecondsHelp: string;
-      on: string;
-      off: string;
     };
     run: {
       title: string;
@@ -1011,7 +984,6 @@ export interface Messages {
     report: {
       title: string;
       close: string;
-      searchPlaceholder: string;
       actionAll: string;
       actionModify: string;
       actionDelete: string;
@@ -1042,16 +1014,11 @@ export interface Messages {
       noTasks: string;
       taskPicker: string;
       loading: string;
-      pathHint: string;
-      searchPlaceholder: string;
       empty: string;
       emptyState: {
-        label: string;
         noTasksTitle: string;
         noTasksBody: string;
         noTasksAction: string;
-        noRowsTitle: string;
-        noRowsBody: string;
       };
       columns: {
         index: string;
@@ -1060,7 +1027,6 @@ export interface Messages {
         info: string;
         frequency: string;
       };
-      editorEmpty: string;
       srcLabel: string;
       dstLabel: string;
       infoLabel: string;
@@ -1076,6 +1042,10 @@ export interface Messages {
     };
   };
   assistant: {
+    options: { books: string; review: string; audit: string; session: string; show: string; hide: string };
+    back: string;
+    removeWork: string;
+    refusedRow: string;
     askAgain: string;
     askHistory: string;
     askDraft: string;
@@ -1258,7 +1228,6 @@ export interface Messages {
     promptText: string;
     removePrompt: string;
     contextWindow: string;
-    workTarget: string;
     confirmTarget: string;
     confirmTargetTitle: string;
     relocate: string;
@@ -1327,6 +1296,20 @@ export interface Messages {
       gender_unsupported: string;
       role_unsupported: string;
       placeholder_filled: string;
+      sample: string;
+      sample_check: string;
+      cast: string;
+      trace: string;
+      investigation: string;
+      investigate: string;
+      resolve: string;
+      ask_user: string;
+      defer: string;
+      selection: string;
+      recovered: string;
+      excluded: string;
+      castEvidence: string;
+      noteEvidence: string;
       filter_split: string;
       length_split: string;
       single_retry: string;
@@ -1349,7 +1332,6 @@ export interface Messages {
     jobProcessed: string;
     jobRetryFailed: string;
     jobUnits: string;
-    jobCurrentRange: string;
     jobIncompleteRanges: string;
     jobOutputLimit: string;
     jobOutputPaused: string;
@@ -1368,7 +1350,6 @@ export interface Messages {
     coverageScanned: string;
     coverageRead: string;
     coverageReviewed: string;
-    openReview: string;
     uncertainties: string;
     noUncertainties: string;
     keepAsIs: string;
@@ -1395,6 +1376,14 @@ export interface Messages {
     templates: Array<{ template_id: string; label: string; text: string; proofread?: boolean | "sample" }>;
   };
   generalTools: {
+    sections: {
+      files: string;
+      source: string;
+      output: string;
+      compress: string;
+      merge: string;
+      book: string;
+    };
     crumb: string;
     title: string;
     sub: string;
@@ -1423,19 +1412,17 @@ export interface Messages {
     replaceOriginalsHelp: string;
     rulesLabel: string;
     ruleFile: string;
-    ruleFilePlaceholder: string;
     chooseRuleFile: string;
     importRules: string;
+    ruleFormats: string;
+    ruleCount: string;
     noRules: string;
     execute: string;
     stop: string;
-    progressLabel: string;
-    statusLabel: string;
     processedFiles: string;
     failedFiles: string;
     totalReplacements: string;
     artifactsLabel: string;
-    noArtifacts: string;
     outputFiles: string;
     statisticsFile: string;
     openOutputFolder: string;
@@ -1450,7 +1437,6 @@ export interface Messages {
     folderMode: string;
     fileMode: string;
     inputFolder: string;
-    filePlaceholder: string;
     chooseFile: string;
     replaceOriginal: string;
     preserveCover: string;
@@ -1462,7 +1448,6 @@ export interface Messages {
     scan: string;
     execute: string;
     stop: string;
-    previewLabel: string;
     noPlan: string;
     noActions: string;
     epubsFound: string;
@@ -1470,8 +1455,6 @@ export interface Messages {
     select: string;
     source: string;
     output: string;
-    progressLabel: string;
-    statusLabel: string;
     processedFiles: string;
     failedFiles: string;
     artifactsLabel: string;
@@ -1492,8 +1475,6 @@ export interface Messages {
     successWithWarnings: string;
     failed: string;
     revealOutput: string;
-    advancedSettings: string;
-    readyLabel: string;
     actionsLabel: string;
   };
   epubMergeTool: {
@@ -1501,7 +1482,6 @@ export interface Messages {
     sub: string;
     defaultOutputFilename: string;
     inputFolder: string;
-    outputFile: string;
     outputFolder: string;
     outputFolderHint: string;
     outputFilename: string;
@@ -1515,7 +1495,6 @@ export interface Messages {
     scan: string;
     execute: string;
     stop: string;
-    previewLabel: string;
     noPlan: string;
     noActions: string;
     epubsFound: string;
@@ -1526,8 +1505,6 @@ export interface Messages {
     orderHint: string;
     source: string;
     size: string;
-    progressLabel: string;
-    statusLabel: string;
     processedFiles: string;
     failedFiles: string;
     artifactsLabel: string;
@@ -1557,7 +1534,6 @@ export interface Messages {
     folderMode: string;
     fileMode: string;
     inputFolder: string;
-    filePlaceholder: string;
     chooseFile: string;
     recursive: string;
     outputFolder: string;
@@ -1565,7 +1541,6 @@ export interface Messages {
     scan: string;
     execute: string;
     stop: string;
-    previewLabel: string;
     noPlan: string;
     noActions: string;
     epubsFound: string;
@@ -1573,8 +1548,6 @@ export interface Messages {
     select: string;
     source: string;
     output: string;
-    progressLabel: string;
-    statusLabel: string;
     processedFiles: string;
     failedFiles: string;
     artifactsLabel: string;
@@ -1595,7 +1568,6 @@ export interface Messages {
     title: string;
     sub: string;
     inputFile: string;
-    inputPlaceholder: string;
     outputFile: string;
     outputFolder: string;
     syncFilenameWithTitle: string;
@@ -1603,31 +1575,19 @@ export interface Messages {
     titleLabel: string;
     authorLabel: string;
     descriptionLabel: string;
-    noDescription: string;
     coverFile: string;
     chooseEpub: string;
     chooseOutput: string;
     chooseOutputFolder: string;
     chooseCover: string;
-    openEditor: string;
     editContent: string;
     read: string;
     apply: string;
     openOutput: string;
-    dialogTitle: string;
-    cancel: string;
-    ok: string;
     compressOutput: string;
     generatedOutput: string;
-    overwriteTitle: string;
-    overwriteBody: string;
-    overwriteYes: string;
-    overwriteNo: string;
-    currentLabel: string;
-    currentTitle: string;
-    currentAuthors: string;
+    overwriteOriginal: string;
     currentCover: string;
-    currentOutput: string;
     coverPresent: string;
     coverMissing: string;
     noMetadata: string;
@@ -1648,8 +1608,7 @@ export interface Messages {
     continuous: string; paged: string; page: string; previousPage: string; nextPage: string; fitPage: string; inspectStyle: string; syncPreview: string; styles: string; spreads: string;
     tools: string; issues: string; compare: string; textReport: string; cleanCss: string; chineseScript: string; cleanSpans: string; removeBilingual: string; swapBilingual: string; conversions: Record<"s2t" | "s2tw" | "s2twp" | "s2hk" | "t2s", string>; images: string; fonts: string; coverMetadata: string; embedFont: string; upgrade: string; epubcheck: string; runTool: string; previewTool: string; applyTool: string; confirmTool: string; toolEmpty: string; dictionary: string; ignoredWords: string; quality: string; maxDimension: string; fontFamily: string; checkpointName: string; newCheckpoint: string; restoreCheckpoint: string; sourceBook: string; checkJar: string; before: string; after: string;
     resizeFiles: string; resizePreview: string; zoomIn: string; zoomOut: string; previewZoom: string; sourceZoom: string; wrapPreview: string; stageSave: string; staged: string; stageFailed: string;
-    bookPreview: string; previousChapter: string; nextChapter: string; previewInvalid: string;
-    importTitle: string; importSubtitle: string; importPrompt: string; manualPath: string; recent: string; restoring: string;
+    bookPreview: string; previousChapter: string; nextChapter: string; previewInvalid: string; manualPath: string; recent: string; restoring: string;
     choose: string; open: string; close: string; dirtyClose: string; files: string; source: string; preview: string;
     toc: string; find: string; replace: string; query: string; replacement: string;
     current: string; textFiles: string; styleFiles: string; all: string; selection: string; caseSensitive: string; regularExpression: string; matches: string;
@@ -1678,7 +1637,6 @@ export interface Messages {
     title: string;
     sub: string;
     inputFile: string;
-    inputPlaceholder: string;
     outputFolder: string;
     chooseEpub: string;
     chooseOutputFolder: string;
@@ -1686,7 +1644,6 @@ export interface Messages {
     repair: string;
     openOutput: string;
     currentLabel: string;
-    currentOutput: string;
     scanned: string;
     repairedFiles: string;
     htmlScanned: string;
@@ -1696,7 +1653,6 @@ export interface Messages {
     noResult: string;
     repaired: string;
     preview: string;
-    previewLabel: string;
     toRepair: string;
     structure: string;
     success: string;
@@ -1705,7 +1661,6 @@ export interface Messages {
   };
   txtToEpubTool: {
     inputTxt: string;
-    inputPlaceholder: string;
     chooseTxt: string;
     outputDir: string;
     titleLabel: string;
@@ -1728,10 +1683,8 @@ export interface Messages {
     selectedRows: string;
     selectAll: string;
     addTocText: string;
-    addTocPlaceholder: string;
     addTocNotFound: string;
     addToc: string;
-    batchSetLevel: string;
     applyLevel: string;
     enableSelected: string;
     disableSelected: string;
@@ -1747,9 +1700,10 @@ export interface Messages {
     confidenceMedium: string;
     confidenceLow: string;
     noToc: string;
+    styleLabel: string;
+    stylePreview: string;
     epubStyle: string;
     customCss: string;
-    customCssHint: string;
     copyTemplate: string;
     downloadTemplate: string;
     importCss: string;
@@ -1758,7 +1712,6 @@ export interface Messages {
     generate: string;
     generating: string;
     stop: string;
-    outputHint: string;
     output: string;
     noOutput: string;
     openOutputFolder: string;
@@ -1802,14 +1755,9 @@ export interface Messages {
   prompt: {
     pageTitle: string;
     pageSub: string;
-    active: string;
-    activeHint: string;
-    available: string;
-    availableHint: string;
     preview: string;
     previewSystem: string;
     previewThinking: string;
-    badgeDefault: string;
     badgeCustom: string;
     actions: { add: string; edit: string; duplicate: string; delete: string };
     noThinkingPrompt: string;
@@ -1817,12 +1765,6 @@ export interface Messages {
   workflowPresets: {
     pageTitle: string;
     pageSub: string;
-    currentConfig: string;
-    currentHint: string;
-    available: string;
-    availableHint: string;
-    emptyTitle: string;
-    emptyBody: string;
     addAction: string;
     createFromCurrent: string;
     formTitleCreate: string;
@@ -1836,9 +1778,6 @@ export interface Messages {
     saveAction: string;
     cancelAction: string;
     useAction: string;
-    editAction: string;
-    duplicateAction: string;
-    deleteAction: string;
     activeBadge: string;
     badgeCustom: string;
     customConfig: string;
@@ -1869,8 +1808,6 @@ export interface Messages {
     sections: {
       preset: { title: string; sub: string };
       configured: {
-        title: string;
-        sub: string;
         empty: string;
         applyAction: string;
         appliedBadge: string;
@@ -1935,20 +1872,6 @@ export interface Messages {
     interfaceLanguageHint: string;
     languageEnglish: string;
     languageChinese: string;
-  };
-  inspector: {
-    activeModel: string;
-    noActiveModel: string;
-    noModelId: string;
-    tokensThisRun: string;
-    tokensSubtitle: string;
-    tokensInput: string;
-    tokensOutput: string;
-    tokensCached: string;
-    tokensTotal: string;
-    activePrompt: string;
-    activePromptSubtitle: string;
-    noActivePrompt: string;
   };
   glossaryStats: {
     title: string;
@@ -2017,7 +1940,6 @@ export interface Messages {
   failedSubtasksModal: {
     triggerPrefix: string;
     triggerSuffix: string;
-    continueHint: string;
     title: string;
     fileLabel: string;
     affectedLabel: string;
@@ -2079,10 +2001,14 @@ export interface Messages {
     residueLine: string;
   };
   common: {
+    search: string;
     placeholder: string;
+    clear: string;
+    confirm: string;
+    close: string;
+    cancel: string;
     copyPath: string;
     copyPathDone: string;
     copyPathFailed: string;
-    advancedSettings: string;
   };
 }

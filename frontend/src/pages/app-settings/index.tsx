@@ -1,4 +1,4 @@
-import { HelpTip } from "@/components/HelpTip";
+import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { format, useI18n, useMessages, type Locale } from "@/locales";
@@ -19,6 +19,8 @@ import { Button } from "@/components/Button";
 import { NumberField } from "@/components/NumberField";
 import { TextField } from "@/components/TextField";
 import { Segmented } from "@/components/Segmented";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { SettingsField, SettingsFieldFrame, SettingsFieldStack } from "@/components/SettingsField";
 import { SettingsToolbar } from "@/components/SettingsToolbar";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import modalStyles from "@/components/GlossaryExportModal.module.css";
@@ -90,115 +92,114 @@ export function AppSettingsModule({ page: _page }: AppSettingsModuleProps) {
       <Panel
         title={messages.appSettings.title}
         subtitle={messages.appSettings.sub}
-      >
-        <SettingRow
-          label={messages.appSettings.interfaceLanguage}
-          hint={messages.appSettings.interfaceLanguageHint}
-        >
-          <Segmented<Locale>
-            ariaLabel={messages.appSettings.interfaceLanguage}
-            options={[
-              { id: "en", label: messages.appSettings.languageEnglish },
-              { id: "zh", label: messages.appSettings.languageChinese },
-            ]}
-            value={interfaceLanguage as Locale}
-            onChange={(v) => {
-              void handleLanguageChange(v);
+        titleExtra={
+          <SettingsToolbar
+            saveState={moduleSettings.saveState}
+            lastError={moduleSettings.lastError}
+            onSave={() => {
+              void moduleSettings.saveNow({ explicit: true });
+            }}
+            onReset={() => {
+              void moduleSettings.reset();
             }}
           />
-        </SettingRow>
-        {draft ? (
-          <>
-            <SettingRow
-              label={appSettingsExtra.colorTheme}
-              hint={appSettingsExtra.colorThemeHint}
-            >
-              <Segmented<"light" | "dark">
-                ariaLabel={appSettingsExtra.colorTheme}
-                options={[
-                  { id: "light", label: appSettingsExtra.colorThemeLight },
-                  { id: "dark", label: appSettingsExtra.colorThemeDark },
-                ]}
-                value={colorTheme}
-                onChange={(v) => moduleSettings.update("color_theme", v)}
-              />
-            </SettingRow>
-            <SettingRow
-              label={appSettingsExtra.uiScale}
-              hint={appSettingsExtra.uiScaleHint}
-            >
-              <NumberField
-                label=""
-                value={draft.ui_scale}
-                onChange={(v) => moduleSettings.update("ui_scale", v)}
-                min={0.85}
-                max={1.5}
-              />
-            </SettingRow>
-            <SettingRow
-              label={appSettingsExtra.proxyUrl}
-              hint={appSettingsExtra.proxyUrlHint}
-            >
+        }
+      />
+      <Panel label={messages.settingsGroups.appearance}>
+        <SettingsFieldStack>
+          <SettingsField
+            label={messages.appSettings.interfaceLanguage}
+            hint={messages.appSettings.interfaceLanguageHint}
+          >
+            <Segmented<Locale>
+              ariaLabel={messages.appSettings.interfaceLanguage}
+              options={[
+                { id: "en", label: messages.appSettings.languageEnglish },
+                { id: "zh", label: messages.appSettings.languageChinese },
+              ]}
+              value={interfaceLanguage as Locale}
+              onChange={(v) => {
+                void handleLanguageChange(v);
+              }}
+            />
+          </SettingsField>
+          {draft ? (
+            <>
+              <SettingsField
+                label={appSettingsExtra.colorTheme}
+                hint={appSettingsExtra.colorThemeHint}
+              >
+                <Segmented<"light" | "dark">
+                  ariaLabel={appSettingsExtra.colorTheme}
+                  options={[
+                    { id: "light", label: appSettingsExtra.colorThemeLight },
+                    { id: "dark", label: appSettingsExtra.colorThemeDark },
+                  ]}
+                  value={colorTheme}
+                  onChange={(v) => moduleSettings.update("color_theme", v)}
+                />
+              </SettingsField>
+              <SettingsFieldFrame>
+                <NumberField
+                  label={appSettingsExtra.uiScale}
+                  help={appSettingsExtra.uiScaleHint}
+                  value={draft.ui_scale}
+                  onChange={(v) => moduleSettings.update("ui_scale", v)}
+                  min={0.85}
+                  max={1.5}
+                />
+              </SettingsFieldFrame>
+            </>
+          ) : null}
+        </SettingsFieldStack>
+      </Panel>
+
+      {draft ? (
+        <>
+          <Panel label={messages.settingsGroups.network}>
+            <SettingsFieldFrame>
               <TextField
-                label=""
+                label={appSettingsExtra.proxyUrl}
+                help={appSettingsExtra.proxyUrlHint}
                 value={draft.proxy_url}
                 onChange={(v) => moduleSettings.update("proxy_url", v)}
                 mono
               />
-            </SettingRow>
-            <SettingRow
+            </SettingsFieldFrame>
+          </Panel>
+
+          <Panel label={messages.settingsGroups.notifications}>
+            <SettingsField
               label={appSettingsExtra.taskSoundNotifications}
               hint={appSettingsExtra.taskSoundNotificationsHint}
             >
-              <Segmented<"on" | "off">
-                ariaLabel={appSettingsExtra.taskSoundNotifications}
-                options={[
-                  { id: "on", label: appSettingsExtra.taskSoundOn },
-                  { id: "off", label: appSettingsExtra.taskSoundOff },
-                ]}
-                value={draft.task_sound_notifications ? "on" : "off"}
-                onChange={(v) =>
-                  moduleSettings.update(
-                    "task_sound_notifications",
-                    v === "on",
-                  )
+              <ToggleSwitch
+                bare
+                label={appSettingsExtra.taskSoundNotifications}
+                checked={draft.task_sound_notifications}
+                onChange={(on) =>
+                  moduleSettings.update("task_sound_notifications", on)
                 }
               />
-            </SettingRow>
-          </>
-        ) : null}
-      </Panel>
-
-      {meta ? (
-        <Panel
-          label={appSettingsExtra.aboutLabel}
-          labelExtra={
-            <span>
-              {meta.app_version} · {meta.platform} · {meta.build_mode}
-            </span>
-          }
-        />
+            </SettingsField>
+          </Panel>
+        </>
       ) : null}
 
       <CachePanel />
 
-      <UpdatesPanel />
-
-      <SettingsToolbar
-        saveState={moduleSettings.saveState}
-        lastError={moduleSettings.lastError}
-        onSave={() => {
-          void moduleSettings.saveNow({ explicit: true });
-        }}
-        onReset={() => {
-          void moduleSettings.reset();
-        }}
+      <UpdatesPanel
+        version={
+          meta
+            ? `${meta.app_version} · ${meta.platform} · ${meta.build_mode}`
+            : ""
+        }
       />
     </>
   );
 }
 
-function UpdatesPanel() {
+function UpdatesPanel({ version }: { version: string }) {
   const messages = useMessages();
   const { appSettingsExtra } = messages;
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
@@ -252,23 +253,21 @@ function UpdatesPanel() {
   };
 
   return (
-    <Panel
-      label={appSettingsExtra.updatesLabel}
-      labelExtra={
+    <Panel label={appSettingsExtra.aboutLabel}>
+      <SettingsField label={version}>
         <Button variant="ghost" onClick={handleCheck} disabled={checking}>
           {checking
             ? appSettingsExtra.checking
             : appSettingsExtra.checkForUpdates}
         </Button>
-      }
-    >
+      </SettingsField>
       {result ? (
         <div className={styles.updates}>
           <div>
-            <b>{appSettingsExtra.currentLabel}:</b> {result.current_version}
+            {appSettingsExtra.currentLabel}: {result.current_version}
           </div>
           <div>
-            <b>{appSettingsExtra.latestLabel}:</b> {result.latest_version}
+            {appSettingsExtra.latestLabel}: {result.latest_version}
           </div>
           {result.is_newer_available ? (
             <>
@@ -362,53 +361,32 @@ function CachePanel() {
           });
 
   return (
-    <Panel
-      label={labels.cacheLabel}
-      labelHelp={labels.cacheHint}
-      labelExtra={
-        <Button
-          variant="ghost"
-          onClick={() => setOpen(true)}
-          disabled={cleanupBlocked}
-          title={cleanupBlocked ? labels.cacheRunningBlock : undefined}
-        >
-          {labels.cacheManageAction}
-        </Button>
-      }
-    >
-      <div className={styles.row}>
-        <div className={styles.rowText}>
+    <Panel label={labels.cacheLabel}>
+      <SettingsField label={summaryText} hint={labels.cacheHint}>
+        <div className={styles.actions}>
           {summary?.cache_root ? (
-            <div className={styles.rowHint}>
-              <code style={{ fontSize: "11.5px", wordBreak: "break-all" }}>
-                {summary.cache_root}
-              </code>
-            </div>
-          ) : null}
-          {summaryText ? (
-            <div className={styles.rowHint} style={{ marginTop: 8 }}>
-              {summaryText}
-            </div>
-          ) : null}
-          {cleanupBlocked ? (
-            <div className={styles.rowHint} style={{ marginTop: 8 }}>
-              {labels.cacheRunningBlock}
-            </div>
-          ) : null}
-          {resultText ? (
-            <div className={styles.rowHint} style={{ marginTop: 8 }}>
-              {resultText}
-            </div>
-          ) : null}
-        </div>
-        {summary?.cache_root ? (
-          <div className={styles.rowControl}>
-            <Button variant="ghost" onClick={() => void handleOpenCacheRoot()}>
+            <Button
+              variant="ghost"
+              title={summary.cache_root}
+              onClick={() => void handleOpenCacheRoot()}
+            >
               {labels.cacheOpenAction}
             </Button>
-          </div>
-        ) : null}
-      </div>
+          ) : null}
+          <Button
+            variant="ghost"
+            onClick={() => setOpen(true)}
+            disabled={cleanupBlocked}
+            title={cleanupBlocked ? labels.cacheRunningBlock : undefined}
+          >
+            {labels.cacheManageAction}
+          </Button>
+        </div>
+      </SettingsField>
+      {cleanupBlocked ? (
+        <div className={styles.note}>{labels.cacheRunningBlock}</div>
+      ) : null}
+      {resultText ? <div className={styles.note}>{resultText}</div> : null}
       {error ? (
         <pre className={styles.error}>
           <code>{error.code}</code> {error.message}
@@ -490,7 +468,7 @@ function CacheCleanupModal({
             onClick={onClose}
             aria-label={labels.cacheModalClose}
           >
-            ×
+            <X size={16} aria-hidden />
           </button>
         </div>
         <div className={modalStyles.body}>
@@ -602,25 +580,5 @@ function CacheCleanupModal({
         </div>
       </div>
     </ModalOverlay>
-  );
-}
-
-interface SettingRowProps {
-  label: string;
-  hint?: string;
-  children: React.ReactNode;
-}
-
-function SettingRow({ label, hint, children }: SettingRowProps) {
-  return (
-    <div className={styles.row}>
-      <div className={styles.rowText}>
-        <div className={styles.rowLabel}>
-          {label}
-          {typeof hint === "string" ? <HelpTip>{hint}</HelpTip> : hint}
-        </div>
-      </div>
-      <div className={styles.rowControl}>{children}</div>
-    </div>
   );
 }

@@ -1,4 +1,6 @@
+import { askConfirm } from "@/components/confirm";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Image, Minus, Plus, Trash2 } from "lucide-react";
 
 import {
   BridgeError,
@@ -12,11 +14,14 @@ import {
   type TxtToEpubStyle,
   type TxtToEpubTocEntry,
 } from "@/bridge";
-import { CompactPath } from "@/components/CompactPath";
 import { Segmented } from "@/components/Segmented";
 import { FolderPickerRow } from "@/components/FolderPickerRow";
 import { HelpTip } from "@/components/HelpTip";
-import { Panel } from "@/components/Panel";
+import { Field } from "@/components/Field";
+import { IconButton } from "@/components/IconButton";
+import { OptionGroup } from "@/components/Options";
+import { Select } from "@/components/Select";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { Button } from "@/components/Button";
 import { useMessages } from "@/locales";
 import {
@@ -29,13 +34,9 @@ import {
 import { useToastStore } from "@/store/useToastStore";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
-import {
-  EpubToolActionDock,
-  EpubToolAdvancedSettings,
-  EpubToolSelectField,
-  EpubToolStage,
-  EpubToolWorkspace,
-} from "./EpubToolWorkflow";
+import { FileField, ToolEmpty, ToolLayout, ToolProgress, toolStyles } from "./ToolLayout";
+import { OutputFiles, ToolResults } from "./ToolResults";
+import { displayStyle, TxtToEpubStyleDialog, validateCss, VISIBLE_STYLE_IDS } from "./TxtToEpubStyle";
 import styles from "./TxtToEpubPage.module.css";
 
 const NUM = new Intl.NumberFormat("en");
@@ -50,23 +51,6 @@ const TERMINAL: ReadonlySet<string> = new Set([
 ]);
 const SIMPLE_RULE_LEVELS = [1, 2, 3, 4] as const;
 const CHINESE_PRESET_IDS = new Set(["zh_novel", "zh_webnovel", "zh_published", "extra"]);
-const VISIBLE_STYLE_IDS = new Set([
-  "basic:classic",
-  "basic:clean",
-  "basic:eyecare",
-  "basic:modern",
-  "basic:minimal",
-  "basic:literary",
-  "basic:compact",
-  "basic:spacious",
-  "basic:double_line",
-  "basic:sans_clean",
-  "basic:framed",
-  "basic:sidebar",
-  "basic:structure_lines",
-  "basic:reader_modern",
-  "enhanced:soft_structure",
-]);
 const EN_PRESET_TEXT: Record<string, { label: string; description: string }> = {
   markdown: {
     label: "Markdown headings",
@@ -93,56 +77,6 @@ const EN_PRESET_TEXT: Record<string, { label: string; description: string }> = {
     description: "1., 1.1, 01, 001",
   },
 };
-const EN_STYLE_LABELS: Record<string, string> = {
-  classic: "Classic",
-  clean: "Clean",
-  contrast: "High contrast",
-  elegant: "Elegant",
-  eyecare: "Eye care",
-  fantasy: "Fantasy",
-  geometric: "Geometric",
-  geometric_frame: "Geometric frame",
-  grayscale: "Grayscale",
-  line_hierarchy: "Line hierarchy",
-  linear: "Linear",
-  minimal: "Minimal",
-  minimal_grid: "Minimal grid",
-  minimal_linear: "Minimal linear",
-  minimal_modern: "Modern minimal",
-  modern: "Modern",
-  monochrome: "Monochrome",
-  literary: "Literary",
-  compact: "Compact",
-  spacious: "Spacious",
-  double_line: "Double line title",
-  sans_clean: "Clean sans",
-  framed: "Framed title",
-  sidebar: "Sidebar emphasis",
-  structure_lines: "Structure lines",
-  reader_modern: "Reader modern",
-  soft_structure: "Soft structure",
-  soft: "Soft",
-  structured_minimal: "Structured minimal",
-  warm: "Warm",
-};
-const ZH_STYLE_LABELS: Record<string, string> = {
-  classic: "经典",
-  clean: "清爽",
-  eyecare: "护眼",
-  modern: "现代",
-  minimal: "极简",
-  literary: "文学排版",
-  compact: "紧凑阅读",
-  spacious: "宽松阅读",
-  double_line: "双线标题",
-  sans_clean: "无衬线清爽",
-  framed: "框线章名",
-  sidebar: "侧栏强调",
-  structure_lines: "结构简约",
-  reader_modern: "阅读器现代",
-  soft_structure: "浅底结构",
-};
-
 interface DraftState {
   title: string;
   syncOutputFilename: boolean;
@@ -209,6 +143,7 @@ export function TxtToEpubPage() {
   const messages = useMessages();
   const pageText = messages.generalTools.txtToEpub;
   const text = messages.txtToEpubTool;
+  const sections = messages.generalTools.sections;
   const [inputPath, setInputPath] = useLocalState(INPUT_LOCAL_KEY, "");
   const [outputDir, setOutputDir] = useLocalState(OUTPUT_LOCAL_KEY, "");
   const [coverPath, setCoverPath] = useLocalState(COVER_LOCAL_KEY, "");
@@ -231,7 +166,8 @@ export function TxtToEpubPage() {
   const [actionError, setActionError] = useState<BridgeError | null>(null);
   const [artifacts, setArtifacts] = useState<TxtToEpubArtifacts | null>(null);
   const [report, setReport] = useState<TxtToEpubReport | null>(null);
-  const [artifactFeedback, setArtifactFeedback] = useState<string | null>(null);
+  const [styleOpen, setStyleOpen] = useState(false);
+  const [templateCopied, setTemplateCopied] = useState(false);
   const cssFileInputRef = useRef<HTMLInputElement | null>(null);
   const snapshot = useRunSnapshot("txt_to_epub");
   usePollRunSnapshot("txt_to_epub");
@@ -361,6 +297,8 @@ export function TxtToEpubPage() {
   const syncOutputFilename = draft.syncOutputFilename !== false;
   const customOutputFilename = draft.customOutputFilename ?? "";
 
+  const cssError = validateCss(draft.styleId === "custom" ? draft.customCss : "", text);
+
   const updateInputPath = (nextPath: string) => {
     if (nextPath === inputPath) return;
     setInputPath(nextPath);
@@ -462,11 +400,6 @@ export function TxtToEpubPage() {
     setActionError(null);
     setArtifacts(null);
     setReport(null);
-    setArtifactFeedback(null);
-    const cssError = validateCss(
-      draft.styleId === "custom" ? draft.customCss : "",
-      text,
-    );
     if (cssError) {
       setActionError(
         new BridgeError({
@@ -481,7 +414,7 @@ export function TxtToEpubPage() {
       let overwrite = false;
       const plan = await txtToEpubBridge.preview(optionsForRun(false));
       if (plan.output_exists) {
-        overwrite = window.confirm(
+        overwrite = await askConfirm(
           text.overwriteConfirm.replace("{path}", plan.output_path),
         );
         if (!overwrite) return;
@@ -584,6 +517,12 @@ export function TxtToEpubPage() {
     setDraft((prev) => ({ ...prev, styleId: "custom", customCss: text }));
   };
 
+  const handleCopyTemplate = async () => {
+    await navigator.clipboard.writeText(styleTemplate || draft.customCss);
+    setTemplateCopied(true);
+    window.setTimeout(() => setTemplateCopied(false), 1600);
+  };
+
   const handleDownloadTemplate = () => {
     const blob = new Blob([styleTemplate || draft.customCss], {
       type: "text/css;charset=utf-8",
@@ -605,79 +544,97 @@ export function TxtToEpubPage() {
 
   const confidenceClass = (confidence?: number) => {
     const value = typeof confidence === "number" ? confidence : 1;
-    if (value >= 0.85) return styles.confidenceHigh;
-    if (value >= 0.65) return styles.confidenceMedium;
-    return styles.confidenceLow;
+    if (value >= 0.85) return toolStyles.muted;
+    if (value >= 0.65) return toolStyles.warn;
+    return toolStyles.bad;
   };
 
   return (
-    <EpubToolWorkspace>
-      <Panel
-        title={pageText.title}
-        subtitle={pageText.sub}
-      >
-        <div className={styles.grid2}>
-          <div className={styles.fileField}>
-            <span className={styles.label}>{text.inputTxt}</span>
-            <div className={styles.fileRow}>
-              <input
-                className={styles.input}
-                value={inputPath}
-                onChange={(event) => updateInputPath(event.target.value)}
-                placeholder={text.inputPlaceholder}
-              />
-              <Button variant="ghost" onClick={handleChooseTxt}>
-                {text.chooseTxt}
-              </Button>
-            </div>
+    <ToolLayout
+      title={pageText.title}
+      help={pageText.sub}
+      error={actionError}
+      status={
+        isRunning
+          ? `${messages.status[snapshot.status]} · ${settled} / ${snapshot.progress.total || 1}`
+          : report
+            ? text.reportSummary
+                .replace("{chapters}", NUM.format(report.totals.chapters_written))
+                .replace("{toc}", NUM.format(report.totals.toc_entries))
+                .replace("{characters}", NUM.format(report.totals.characters_written))
+            : null
+      }
+      floating={
+        selectedTocCount > 0 ? (
+          <div className={styles.selectionBar}>
+            <span className={styles.selectionCount}>
+              {text.selectedRows.replace("{count}", NUM.format(selectedTocCount))}
+            </span>
+            <LevelSelect label={text.level} value={batchLevel} onChange={setBatchLevel} />
+            <Button variant="quiet" onClick={() => patchSelectedEntries({ level: batchLevel })}>
+              {text.applyLevel}
+            </Button>
+            <Button variant="quiet" onClick={() => patchSelectedEntries({ enabled: true })}>
+              {text.enableSelected}
+            </Button>
+            <Button variant="quiet" onClick={() => patchSelectedEntries({ enabled: false })}>
+              {text.disableSelected}
+            </Button>
+            <Button variant="danger" onClick={() => deleteEntries(selectedTocIds)}>
+              {text.deleteSelected}
+            </Button>
           </div>
-          <FolderPickerRow
-            label={text.outputDir}
-            value={outputDir}
-            variant="output"
-            onChange={setOutputDir}
-            onError={setActionError}
-            historyKey="general_tools:txt_to_epub:output_folder"
-          />
-        </div>
-        <EpubToolAdvancedSettings label={messages.common.advancedSettings}>
-        <div className={styles.metaGrid}>
-          <label className={styles.field}>
-            <span>{text.titleLabel}</span>
-            <input
-              value={draft.title}
-              onChange={(event) =>
-                setDraft((prev) => ({ ...prev, title: event.target.value }))
-              }
+        ) : null
+      }
+      options={
+        <>
+          <OptionGroup title={sections.files} fields>
+            <FileField
+              label={text.inputTxt}
+              value={inputPath}
+              onChange={updateInputPath}
+              chooseLabel={text.chooseTxt}
+              onChoose={() => void handleChooseTxt()}
             />
-          </label>
-          <label className={styles.field}>
-            <span>{text.authorLabel}</span>
-            <input
-              value={draft.author}
-              onChange={(event) =>
-                setDraft((prev) => ({ ...prev, author: event.target.value }))
-              }
+            <FolderPickerRow
+              label={text.outputDir}
+              value={outputDir}
+              variant="output"
+              onChange={setOutputDir}
+              onError={setActionError}
+              historyKey="general_tools:txt_to_epub:output_folder"
             />
-          </label>
-          <label className={styles.field}>
-            <span>{text.cover}</span>
-            <div className={styles.inlinePicker}>
+          </OptionGroup>
+          <OptionGroup title={sections.book} fields>
+            <label className={toolStyles.line}>
+              <span>{text.titleLabel}</span>
               <input
-                value={coverPath}
-                onChange={(event) => setCoverPath(event.target.value)}
+                type="text"
+                value={draft.title}
+                onChange={(event) => setDraft((prev) => ({ ...prev, title: event.target.value }))}
               />
-              <Button variant="ghost" onClick={handleChooseCover}>
-                {text.chooseCover}
-              </Button>
-            </div>
-          </label>
-          <label className={styles.checkboxField}>
-            <input
-              type="checkbox"
+            </label>
+            <label className={toolStyles.line}>
+              <span>{text.authorLabel}</span>
+              <input
+                type="text"
+                value={draft.author}
+                onChange={(event) => setDraft((prev) => ({ ...prev, author: event.target.value }))}
+              />
+            </label>
+            <FileField
+              inline
+              label={text.cover}
+              value={coverPath}
+              onChange={setCoverPath}
+              chooseLabel={text.chooseCover}
+              onChoose={() => void handleChooseCover()}
+              icon={<Image size={16} />}
+            />
+            <ToggleSwitch
+              label={text.syncFilenameWithTitle}
               checked={syncOutputFilename}
-              onChange={(event) => {
-                const checked = event.target.checked;
+              onChange={(checked) =>
                 setDraft((prev) => {
                   const currentFilename = prev.customOutputFilename ?? "";
                   return {
@@ -688,353 +645,106 @@ export function TxtToEpubPage() {
                         ? currentFilename
                         : filenameFromTitle(prev.title, inputPath),
                   };
-                });
-              }}
-            />
-            <span className={styles.labelWithHelp}>
-              {text.syncFilenameWithTitle}
-              <HelpTip>{text.outputHint}</HelpTip>
-            </span>
-          </label>
-          {!syncOutputFilename ? (
-            <label className={styles.field}>
-              <span>{text.outputFilename}</span>
-              <input
-                value={customOutputFilename}
-                onChange={(event) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    customOutputFilename: event.target.value,
-                  }))
-                }
-                placeholder={filenameFromTitle(draft.title, inputPath)}
-              />
-            </label>
-          ) : null}
-        </div>
-        </EpubToolAdvancedSettings>
-      </Panel>
-
-      <EpubToolStage>
-      <EpubToolAdvancedSettings
-        ariaLabel={text.chapterRecognition}
-        label={
-          <span className={styles.labelWithHelp}>
-            {text.chapterRecognition}
-            <HelpTip>{text.scanHint}</HelpTip>
-          </span>
-        }
-      >
-        <Segmented<"preset" | "simple" | "advanced">
-          options={[
-            { id: "preset", label: text.modePreset },
-            { id: "simple", label: text.modeSimple },
-            { id: "advanced", label: text.modeAdvanced },
-          ]}
-          value={draft.regexMode}
-          onChange={(mode) => setDraft((prev) => ({ ...prev, regexMode: mode }))}
-        />
-        {draft.regexMode === "preset" ? (
-          <EpubToolSelectField
-            className={styles.selectBlock}
-            label={
-              <span className={styles.labelWithHelp}>
-                {text.modePreset}
-                {tocPresets.length > 0 ? (
-                  <HelpTip>
-                    {displayPreset(
-                      selectedPreset ?? tocPresets[0],
-                      englishUi,
-                    ).description}
-                  </HelpTip>
-                ) : null}
-              </span>
-            }
-            value={draft.presetId}
-            onChange={(event) =>
-              setDraft((prev) => ({ ...prev, presetId: event.target.value }))
-            }
-          >
-            {tocPresets.map((preset) => {
-              const display = displayPreset(preset, englishUi);
-              return (
-                <option key={preset.id} value={preset.id}>
-                  {display.label}
-                </option>
-              );
-            })}
-          </EpubToolSelectField>
-        ) : draft.regexMode === "simple" ? (
-          <div className={styles.ruleGrid}>
-            {SIMPLE_RULE_LEVELS.map((level) => (
-              <label key={level} className={styles.field}>
-                <span>
-                  {text.levelRule.replace("{level}", String(level))}
-                  <HelpTip>{text.levelRuleHelp.replace("{level}", `{${level}}`)}</HelpTip>
-                </span>
-                <input
-                  value={draft.customRules.find((rule) => rule.level === level)?.pattern ?? ""}
-                  onChange={(event) => patchRule(level, event.target.value)}
-                />
-              </label>
-            ))}
-          </div>
-        ) : (
-          <label className={styles.field}>
-            <span>
-              {text.advancedRegex}
-              <HelpTip>{text.advancedRegexHelp}</HelpTip>
-            </span>
-            <input
-              value={draft.advancedPattern}
-              onChange={(event) =>
-                setDraft((prev) => ({ ...prev, advancedPattern: event.target.value }))
+                })
               }
             />
-          </label>
-        )}
-        {scanInfo ? (
-          <div className={styles.sectionHint}>
-            {text.scanSummary
-              .replace("{candidates}", NUM.format(tocEntries.length))
-              .replace("{selected}", NUM.format(selectedCount))
-              .replace("{lines}", NUM.format(scanInfo.lineCount))}
-          </div>
-        ) : null}
-        <div className={styles.tocEditorBar}>
-          <label className={styles.addTocField}>
-            <span>{text.addTocText}</span>
-            <input
-              value={manualTocText}
-              onChange={(event) => setManualTocText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void handleAddTocEntry();
-                }
-              }}
-              placeholder={text.addTocPlaceholder}
+            {!syncOutputFilename ? (
+              <Field label={text.outputFilename}>
+                <input
+                  type="text"
+                  value={customOutputFilename}
+                  onChange={(event) => setDraft((prev) => ({ ...prev, customOutputFilename: event.target.value }))}
+                  placeholder={filenameFromTitle(draft.title, inputPath)}
+                />
+              </Field>
+            ) : null}
+          </OptionGroup>
+          <OptionGroup title={text.chapterRecognition} help={text.scanHint} fields>
+            <Segmented<"preset" | "simple" | "advanced">
+              options={[
+                { id: "preset", label: text.modePreset },
+                { id: "simple", label: text.modeSimple },
+                { id: "advanced", label: text.modeAdvanced },
+              ]}
+              value={draft.regexMode}
+              onChange={(mode) => setDraft((prev) => ({ ...prev, regexMode: mode }))}
             />
-          </label>
-          <EpubToolSelectField
-            className={styles.compactSelect}
-            label={text.level}
-            value={manualTocLevel}
-            onChange={(event) => setManualTocLevel(Number(event.target.value))}
-          >
-            <option value={1}>1</option>
-            <option value={2}>2</option>
-            <option value={3}>3</option>
-            <option value={4}>4</option>
-          </EpubToolSelectField>
-          <Button variant="ghost" onClick={() => void handleAddTocEntry()}>
-            {text.addToc}
-          </Button>
-        </div>
-        <div className={styles.batchBar}>
-          <span className={styles.hint}>
-            {text.selectedRows.replace("{count}", NUM.format(selectedTocCount))}
-          </span>
-          <EpubToolSelectField
-            className={styles.compactSelect}
-            label={text.batchSetLevel}
-            value={batchLevel}
-            onChange={(event) => setBatchLevel(Number(event.target.value))}
-          >
-            <option value={1}>1</option>
-            <option value={2}>2</option>
-            <option value={3}>3</option>
-            <option value={4}>4</option>
-          </EpubToolSelectField>
-          <Button
-            variant="ghost"
-            onClick={() => patchSelectedEntries({ level: batchLevel })}
-            disabled={selectedTocCount === 0}
-          >
-            {text.applyLevel}
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => patchSelectedEntries({ enabled: true })}
-            disabled={selectedTocCount === 0}
-          >
-            {text.enableSelected}
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => patchSelectedEntries({ enabled: false })}
-            disabled={selectedTocCount === 0}
-          >
-            {text.disableSelected}
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => deleteEntries(selectedTocIds)}
-            disabled={selectedTocCount === 0}
-          >
-            {text.deleteSelected}
-          </Button>
-        </div>
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>
+            {draft.regexMode === "preset" ? (
+              <div className={toolStyles.line}>
+                <span className={styles.labelWithHelp}>
+                  {text.modePreset}
+                  {tocPresets.length > 0 ? (
+                    <HelpTip>{displayPreset(selectedPreset ?? tocPresets[0], englishUi).description}</HelpTip>
+                  ) : null}
+                </span>
+                <Select
+                  aria-label={text.modePreset}
+                  value={draft.presetId}
+                  onChange={(event) => setDraft((prev) => ({ ...prev, presetId: event.target.value }))}
+                >
+                  {tocPresets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>{displayPreset(preset, englishUi).label}</option>
+                  ))}
+                </Select>
+              </div>
+            ) : draft.regexMode === "simple" ? (
+              SIMPLE_RULE_LEVELS.map((level) => (
+                <Field
+                  key={level}
+                  label={text.levelRule.replace("{level}", String(level))}
+                  help={text.levelRuleHelp.replace("{level}", `{${level}}`)}
+                >
                   <input
-                    type="checkbox"
-                    checked={allTocSelected}
-                    onChange={(event) => toggleAllEntries(event.target.checked)}
-                    aria-label={text.selectAll}
+                    type="text"
+                    value={draft.customRules.find((rule) => rule.level === level)?.pattern ?? ""}
+                    onChange={(event) => patchRule(level, event.target.value)}
+                    spellCheck={false}
                   />
-                </th>
-                <th>{text.enabled}</th>
-                <th>{text.level}</th>
-                <th>{text.headingTitle}</th>
-                <th>{text.lineNumber}</th>
-                <th>{text.confidence}</th>
-                <th>{text.sourcePreview}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {tocEntries.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className={styles.empty}>{text.noToc}</td>
-                </tr>
-              ) : (
-                tocEntries.map((entry) => (
-                  <tr key={entry.id}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        checked={selectedTocIdSet.has(entry.id)}
-                        onChange={(event) =>
-                          toggleEntrySelection(entry.id, event.target.checked)
-                        }
-                        aria-label={text.selectAll}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="checkbox"
-                        checked={entry.enabled}
-                        onChange={(event) =>
-                          patchEntry(entry.id, { enabled: event.target.checked })
-                        }
-                      />
-                    </td>
-                    <td>
-                      <select
-                        value={entry.level}
-                        onChange={(event) =>
-                          patchEntry(entry.id, { level: Number(event.target.value) })
-                        }
-                      >
-                        <option value={1}>1</option>
-                        <option value={2}>2</option>
-                        <option value={3}>3</option>
-                        <option value={4}>4</option>
-                      </select>
-                    </td>
-                    <td>
-                      <input
-                        className={styles.tableInput}
-                        value={entry.title}
-                        onChange={(event) =>
-                          patchEntry(entry.id, { title: event.target.value })
-                        }
-                      />
-                    </td>
-                    <td>{entry.startLine}</td>
-                    <td>
-                      <span
-                        className={`${styles.confidenceBadge} ${confidenceClass(entry.confidence)}`}
-                      >
-                        {confidenceLabel(entry.confidence)}
-                      </span>
-                    </td>
-                    <td className={styles.previewText}>{entry.sourcePreview}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className={styles.tableAction}
-                        onClick={() => deleteEntries([entry.id])}
-                      >
-                        {text.deleteRow}
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </EpubToolAdvancedSettings>
-
-      <EpubToolAdvancedSettings label={text.epubStyle}>
-        <EpubToolSelectField
-          className={styles.selectBlock}
-          label={
-            <span className={styles.labelWithHelp}>
-              {text.epubStyle}
-              <HelpTip>
-                {draft.styleId === "custom"
-                  ? text.customCssHint
-                  : selectedStyle
-                    ? displayStyle(selectedStyle, englishUi).groupLabel
-                    : text.customCssHint}
-              </HelpTip>
-            </span>
-          }
-          value={draft.styleId}
-          onChange={(event) =>
-            setDraft((prev) => ({ ...prev, styleId: event.target.value }))
-          }
-        >
-          {styleOptions.map((style) => {
-            const display = displayStyle(style, englishUi);
-            return (
-              <option key={style.id} value={style.id}>
-                {display.label} - {display.groupLabel}
-              </option>
-            );
-          })}
-          <option value="custom">
-            {text.customCss}
-          </option>
-        </EpubToolSelectField>
-        <div className={styles.cssGrid}>
-          <div>
-            <div className={styles.actionRow}>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  void navigator.clipboard.writeText(styleTemplate || draft.customCss);
-                }}
+                </Field>
+              ))
+            ) : (
+              <Field label={text.advancedRegex} help={text.advancedRegexHelp}>
+                <input
+                  type="text"
+                  value={draft.advancedPattern}
+                  onChange={(event) => setDraft((prev) => ({ ...prev, advancedPattern: event.target.value }))}
+                  spellCheck={false}
+                />
+              </Field>
+            )}
+          </OptionGroup>
+          <OptionGroup title={text.epubStyle} fields>
+            <div className={toolStyles.line}>
+              <span>{text.styleLabel}</span>
+              <Select
+                aria-label={text.epubStyle}
+                value={draft.styleId}
+                onChange={(event) => setDraft((prev) => ({ ...prev, styleId: event.target.value }))}
               >
-                {text.copyTemplate}
-              </Button>
-              <Button variant="ghost" onClick={handleDownloadTemplate}>
-                {text.downloadTemplate}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => cssFileInputRef.current?.click()}
-              >
-                {text.importCss}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    styleId: "custom",
-                    customCss: styleTemplate,
-                  }))
-                }
+                {styleOptions.map((style) => {
+                  const display = displayStyle(style, englishUi);
+                  return (
+                    <option key={style.id} value={style.id}>
+                      {display.label} - {display.groupLabel}
+                    </option>
+                  );
+                })}
+                <option value="custom">{text.customCss}</option>
+              </Select>
+            </div>
+            <div className={styles.styleActions}>
+              <button type="button" onClick={() => setStyleOpen(true)}>{text.stylePreview}</button>
+              <button type="button" onClick={() => void handleCopyTemplate()}>
+                {templateCopied ? messages.requestLog.copyDone : text.copyTemplate}
+              </button>
+              <button type="button" onClick={handleDownloadTemplate}>{text.downloadTemplate}</button>
+              <button type="button" onClick={() => cssFileInputRef.current?.click()}>{text.importCss}</button>
+              <button
+                type="button"
+                onClick={() => setDraft((prev) => ({ ...prev, styleId: "custom", customCss: styleTemplate }))}
               >
                 {text.resetTemplate}
-              </Button>
+              </button>
             </div>
             <input
               ref={cssFileInputRef}
@@ -1046,137 +756,187 @@ export function TxtToEpubPage() {
                 event.currentTarget.value = "";
               }}
             />
-            <textarea
-              className={styles.cssEditor}
-              value={draft.customCss}
-              onFocus={() => setDraft((prev) => ({ ...prev, styleId: "custom" }))}
-              onChange={(event) =>
-                setDraft((prev) => ({ ...prev, customCss: event.target.value }))
-              }
-              spellCheck={false}
-            />
-            {validateCss(draft.styleId === "custom" ? draft.customCss : "", text) ? (
-              <div className={styles.actionError}>
-                {validateCss(
-                  draft.styleId === "custom" ? draft.customCss : "",
-                  text,
+          </OptionGroup>
+          {artifacts ? (
+            <ToolResults
+              text={{
+                artifactsLabel: text.output,
+                openOutputFolder: text.openOutputFolder,
+                copyOutputPaths: text.copyPath,
+                copyOutputPathsDone: text.copiedPath,
+              }}
+              folder={artifacts.output_folder}
+              files={artifacts.output_files}
+            >
+              <div className={styles.outputFiles}>
+                {artifacts.output_files.length > 0 ? (
+                  <OutputFiles files={artifacts.output_files} />
+                ) : (
+                  text.noOutput
                 )}
               </div>
-            ) : null}
-          </div>
-          <iframe
-            className={styles.stylePreview}
-            title={text.stylePreviewTitle}
-            srcDoc={previewDocument(activeCss, text)}
+            </ToolResults>
+          ) : null}
+        </>
+      }
+      actions={
+        <>
+          <Button variant="quiet" onClick={handleStop} disabled={!isRunning}>
+            {text.stop}
+          </Button>
+          <Button variant="quiet" onClick={handleScan} disabled={isRunning}>
+            {text.scanToc}
+          </Button>
+          <Button onClick={handleExecute} disabled={isRunning || !inputPath.trim()}>
+            {isRunning ? text.generating : text.generate}
+          </Button>
+        </>
+      }
+    >
+      <div className={styles.toolbar}>
+        <label className={styles.addToc}>
+          <span>{text.addTocText}</span>
+          <input
+            type="text"
+            value={manualTocText}
+            onChange={(event) => setManualTocText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void handleAddTocEntry();
+              }
+            }}
           />
-        </div>
-      </EpubToolAdvancedSettings>
-
-      {activeTaskId || artifacts || report ? (
-      <Panel label={text.generate}>
-        {activeTaskId ? (
-          <div className={styles.progressBlock}>
-            <div className={styles.progressTrack}>
-              <div className={styles.progressFill} style={{ width: `${percent}%` }} />
-            </div>
-            <span className={styles.hint}>
-              {snapshot.status} · {settled}/{snapshot.progress.total || 1}
-            </span>
-          </div>
+        </label>
+        <LevelSelect label={text.level} value={manualTocLevel} onChange={setManualTocLevel} />
+        <Button variant="quiet" icon={<Plus size={16} />} onClick={() => void handleAddTocEntry()}>
+          {text.addToc}
+        </Button>
+        {scanInfo ? (
+          <span className={styles.summary}>
+            {text.scanSummary
+              .replace("{candidates}", NUM.format(tocEntries.length))
+              .replace("{selected}", NUM.format(selectedCount))
+              .replace("{lines}", NUM.format(scanInfo.lineCount))}
+          </span>
         ) : null}
-        {artifacts ? (
-          <div className={styles.artifacts}>
-            <strong>{text.output}</strong>
-            {artifacts.output_files.length > 0 ? (
-              <div className={styles.artifactList}>
-                {artifacts.output_files.map((path) => (
-                  <CompactPath
-                    key={path}
-                    value={path}
-                    copyLabel={messages.common.copyPath}
+      </div>
+      {isRunning ? <ToolProgress percent={percent} /> : null}
+      {tocEntries.length === 0 ? (
+        <ToolEmpty>{text.noToc}</ToolEmpty>
+      ) : (
+        <div className={`${toolStyles.tableWrap} ${selectedTocCount > 0 ? styles.underBar : ""}`.trim()}>
+          <table className={toolStyles.table}>
+            <thead>
+              <tr>
+                <th className={toolStyles.check}>
+                  <input
+                    type="checkbox"
+                    checked={allTocSelected}
+                    onChange={(event) => toggleAllEntries(event.target.checked)}
+                    aria-label={text.selectAll}
                   />
-                ))}
-              </div>
-            ) : (
-              <span className={styles.hint}>{text.noOutput}</span>
-            )}
-            <div className={styles.actionRow}>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  void dialogsBridge.openDirectory(artifacts.output_folder);
-                }}
-              >
-                {text.openOutputFolder}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  void navigator.clipboard.writeText(artifacts.output_files.join("\n"));
-                  setArtifactFeedback(text.copiedPath);
-                }}
-              >
-                {text.copyPath}
-              </Button>
-              {artifactFeedback ? <span className={styles.hint}>{artifactFeedback}</span> : null}
-            </div>
-          </div>
-        ) : null}
-        {report ? (
-          <div className={styles.report}>
-            {text.reportSummary
-              .replace("{chapters}", NUM.format(report.totals.chapters_written))
-              .replace("{toc}", NUM.format(report.totals.toc_entries))
-              .replace("{characters}", NUM.format(report.totals.characters_written))}
-          </div>
-        ) : null}
-      </Panel>
+                </th>
+                <th>{text.enabled}</th>
+                <th>{text.level}</th>
+                <th className={styles.titleCell}>{text.headingTitle}</th>
+                <th>{text.lineNumber}</th>
+                <th>{text.confidence}</th>
+                <th className={styles.previewCell}>{text.sourcePreview}</th>
+                <th aria-label={text.deleteRow} />
+              </tr>
+            </thead>
+            <tbody>
+              {tocEntries.map((entry) => (
+                <tr
+                  key={entry.id}
+                  className={[
+                    selectedTocIdSet.has(entry.id) ? toolStyles.selected : "",
+                    entry.enabled ? "" : styles.off,
+                  ].join(" ").trim() || undefined}
+                >
+                  <td className={toolStyles.check}>
+                    <input
+                      type="checkbox"
+                      checked={selectedTocIdSet.has(entry.id)}
+                      onChange={(event) => toggleEntrySelection(entry.id, event.target.checked)}
+                      aria-label={text.selectAll}
+                    />
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      role="switch"
+                      className={styles.enabled}
+                      aria-checked={entry.enabled}
+                      aria-label={text.enabled}
+                      title={text.enabled}
+                      onClick={() => patchEntry(entry.id, { enabled: !entry.enabled })}
+                    >
+                      {entry.enabled ? <Check size={16} aria-hidden /> : <Minus size={16} aria-hidden />}
+                    </button>
+                  </td>
+                  <td>
+                    <LevelSelect
+                      label={text.level}
+                      bare
+                      value={entry.level}
+                      onChange={(level) => patchEntry(entry.id, { level })}
+                    />
+                  </td>
+                  <td className={styles.titleCell} style={{ paddingLeft: (entry.level - 1) * 18 }}>
+                    <input
+                      type="text"
+                      className={`${styles.title} ${entry.level === 1 ? styles.titleTop : ""}`.trim()}
+                      aria-label={text.headingTitle}
+                      value={entry.title}
+                      onChange={(event) => patchEntry(entry.id, { title: event.target.value })}
+                    />
+                  </td>
+                  <td className={toolStyles.number}>{entry.startLine}</td>
+                  <td className={confidenceClass(entry.confidence)}>{confidenceLabel(entry.confidence)}</td>
+                  <td className={styles.previewCell} title={entry.sourcePreview}>{entry.sourcePreview}</td>
+                  <td>
+                    <IconButton label={text.deleteRow} onClick={() => deleteEntries([entry.id])}>
+                      <Trash2 size={16} />
+                    </IconButton>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {styleOpen ? (
+        <TxtToEpubStyleDialog
+          css={draft.customCss}
+          activeCss={activeCss}
+          error={cssError}
+          onEdit={(customCss) => setDraft((prev) => ({ ...prev, styleId: "custom", customCss }))}
+          onFocus={() => setDraft((prev) => ({ ...prev, styleId: "custom" }))}
+          onClose={() => setStyleOpen(false)}
+        />
       ) : null}
-      </EpubToolStage>
-
-      <EpubToolActionDock
-        statusLabel={text.generate}
-        status={
-          isRunning
-            ? `${snapshot.status} · ${percent}%`
-            : artifacts
-              ? text.output
-              : scanInfo
-                ? text.scanSummary
-                    .replace("{candidates}", NUM.format(tocEntries.length))
-                    .replace("{selected}", NUM.format(selectedCount))
-                    .replace("{lines}", NUM.format(scanInfo.lineCount))
-                : text.noToc
-        }
-        actions={
-          <>
-            <Button variant="ghost" onClick={handleScan} disabled={isRunning}>
-              {text.scanToc}
-            </Button>
-            <Button onClick={handleExecute} disabled={isRunning || !inputPath.trim()}>
-              {isRunning ? text.generating : text.generate}
-            </Button>
-            <Button variant="ghost" onClick={handleStop} disabled={!isRunning}>
-              {text.stop}
-            </Button>
-          </>
-        }
-        error={actionError ? (
-          <div className={styles.actionError}>{actionError.message}</div>
-        ) : undefined}
-      />
-    </EpubToolWorkspace>
+    </ToolLayout>
   );
 }
 
-function validateCss(css: string, text: ReturnType<typeof useMessages>["txtToEpubTool"]): string {
-  const lowered = css.toLowerCase();
-  if (!css.trim()) return "";
-  if (lowered.includes("@import")) return text.cssImportBlocked;
-  if (/url\(\s*['"]?\s*(https?:|file:|\/)/.test(lowered)) {
-    return text.cssUrlBlocked;
-  }
-  return "";
+function LevelSelect({ label, value, onChange, bare = false }: {
+  label: string;
+  value: number;
+  onChange: (level: number) => void;
+  bare?: boolean;
+}) {
+  return (
+    <Select
+      label={bare ? undefined : label}
+      aria-label={label}
+      value={value}
+      onChange={(event) => onChange(Number(event.target.value))}
+    >
+      {SIMPLE_RULE_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
+    </Select>
+  );
 }
 
 function displayPreset(
@@ -1222,55 +982,4 @@ function mergeChinesePresets(presets: TxtToEpubPreset[]): TxtToEpubPreset[] {
     next.push(preset);
   }
   return next;
-}
-
-function displayStyle(
-  style: TxtToEpubStyle,
-  englishUi: boolean,
-): { label: string; groupLabel: string } {
-  const [, key = style.id] = style.id.split(":");
-  if (!englishUi) {
-    return {
-      label: ZH_STYLE_LABELS[key] ?? style.label,
-      groupLabel: style.id.startsWith("enhanced:")
-        ? "增强样式"
-        : "通用兼容样式",
-    };
-  }
-  return {
-    label: EN_STYLE_LABELS[key] ?? style.label,
-    groupLabel: style.id.startsWith("enhanced:")
-      ? "Enhanced style"
-      : "Compatible style",
-  };
-}
-
-function previewDocument(
-  css: string,
-  text: ReturnType<typeof useMessages>["txtToEpubTool"],
-): string {
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<style>${css}</style>
-<style>body{padding:24px;max-width:520px;margin:0 auto;background:#fffaf3;color:#2a2620}</style>
-</head>
-<body>
-  <h1>${escapeHtml(text.previewHeading1)}</h1>
-  <h2>${escapeHtml(text.previewHeading2)}</h2>
-  <h3>${escapeHtml(text.previewHeading3)}</h3>
-  <h4>${escapeHtml(text.previewHeading4)}</h4>
-  <p>${escapeHtml(text.previewParagraph1)}</p>
-  <p>${escapeHtml(text.previewParagraph2)}</p>
-</body>
-</html>`;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }

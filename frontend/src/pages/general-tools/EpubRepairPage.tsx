@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
 import {
   BridgeError,
@@ -7,17 +7,13 @@ import {
   type EpubRepairPreview,
   type EpubRepairResult,
 } from "@/bridge";
-import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
 import { CompactPath } from "@/components/CompactPath";
 import { useMessages } from "@/locales";
 import { useLocalState } from "@/utils/localState";
-import {
-  EpubToolActionDock,
-  EpubToolStage,
-  EpubToolWorkspace,
-} from "./EpubToolWorkflow";
-import styles from "./EpubMetadataPage.module.css";
+import { FolderOpen } from "lucide-react";
+import { OptionGroup } from "@/components/Options";
+import { FileField, Outcome, ToolEmpty, ToolLayout, ToolStats, toolStyles } from "./ToolLayout";
 
 const INPUT_LOCAL_KEY = "transoria.generalTools.epubRepair.inputPath";
 const OUTPUT_FOLDER_LOCAL_KEY = "transoria.generalTools.epubRepair.outputFolder";
@@ -47,6 +43,7 @@ function repairedFilename(inputPath: string): string {
 export function EpubRepairPage() {
   const messages = useMessages();
   const text = messages.epubRepairTool;
+  const sections = messages.generalTools.sections;
   const [inputPath, setInputPath] = useLocalState(INPUT_LOCAL_KEY, "");
   const [outputFolderPath, setOutputFolderPath] = useLocalState(
     OUTPUT_FOLDER_LOCAL_KEY,
@@ -149,188 +146,103 @@ export function EpubRepairPage() {
   };
 
   return (
-    <EpubToolWorkspace>
-      <Panel
-        title={text.title}
-        subtitle={text.sub}
-      >
-        <div className={styles.pathGridSingle}>
-          <label className={styles.field}>
-            <span>{text.inputFile}</span>
-            <div className={styles.fileRow}>
-              <input
-                value={inputPath}
-                onChange={(event) => {
-                  setInputPath(event.target.value);
-                  setPreview(null);
-                  setResult(null);
-                }}
-                placeholder={text.inputPlaceholder}
+    <ToolLayout
+      title={text.title}
+      help={text.sub}
+      error={actionError}
+      status={loading ? messages.status.running : feedback}
+      options={
+        <>
+          <OptionGroup title={sections.source} fields>
+            <FileField
+              label={text.inputFile}
+              value={inputPath}
+              onChange={(path) => {
+                setInputPath(path);
+                setPreview(null);
+                setResult(null);
+              }}
+              chooseLabel={text.chooseEpub}
+              onChoose={() => void handleChooseInput()}
+              disabled={loading}
+            />
+          </OptionGroup>
+          <OptionGroup title={sections.output} fields>
+            <FileField
+              label={text.outputFolder}
+              value={outputFolderPath}
+              onChange={(path) => {
+                setOutputFolderPath(path);
+                setPreview(null);
+                setResult(null);
+              }}
+              chooseLabel={text.chooseOutputFolder}
+              onChoose={() => void handleChooseOutputFolder()}
+              icon={<FolderOpen size={16} />}
+              disabled={loading}
+              fallback={defaultOutputFolder(inputPath)}
+            />
+            <div className={toolStyles.outputPath}>
+              <span>{text.generatedOutput}</span>
+              <CompactPath
+                value={inputPath.trim() ? result?.output_path ?? resolvedOutputPath : ""}
+                copyLabel={messages.common.copyPath}
               />
-              <Button variant="ghost" onClick={handleChooseInput} disabled={loading}>
-                {text.chooseEpub}
-              </Button>
             </div>
-          </label>
-          <label className={styles.field}>
-            <span>{text.outputFolder}</span>
-            <div className={styles.fileRow}>
-              <input
-                value={outputFolderPath}
-                onChange={(event) => {
-                  setOutputFolderPath(event.target.value);
-                  setPreview(null);
-                  setResult(null);
-                }}
-                placeholder={defaultOutputFolder(inputPath)}
-              />
-              <Button
-                variant="ghost"
-                onClick={handleChooseOutputFolder}
-                disabled={loading}
-              >
-                {text.chooseOutputFolder}
-              </Button>
-            </div>
-          </label>
-        </div>
-
-        <div className={styles.generatedOutput}>
-          <span>{text.generatedOutput}</span>
-          <CompactPath
-            value={resolvedOutputPath}
-            copyLabel={messages.common.copyPath}
-            className={styles.generatedPath}
-            emptyLabel="-"
-          />
-        </div>
-      </Panel>
-
-      <EpubToolStage>
-        {!result ? (
-          <Panel
-            label={text.previewLabel}
+          </OptionGroup>
+        </>
+      }
+      actions={
+        <>
+          <Button variant="quiet" onClick={handleRevealOutput} disabled={!result}>
+            {text.openOutput}
+          </Button>
+          <Button variant="quiet" onClick={handlePreview} disabled={!inputPath || loading}>
+            {text.preview}
+          </Button>
+          <Button
+            onClick={handleRepair}
+            disabled={!preview || preview.output_path !== resolvedOutputPath || loading}
           >
-            {preview ? (
-              <div className={styles.summaryGrid}>
-                <Stat label={text.scanned} value={String(preview.documents_scanned)} />
-                <Stat label={text.toRepair} value={String(preview.documents_to_repair)} />
-                <Stat
-                  label={text.structure}
-                  value={outcomeLabel(preview.structure_check.status, text)}
-                />
-                <Stat
-                  label={text.currentOutput}
-                  value={
-                    <CompactPath
-                      value={preview.output_path}
-                      copyLabel={messages.common.copyPath}
-                    />
-                  }
-                />
-              </div>
-            ) : (
-              <div className={styles.empty}>{text.noResult}</div>
-            )}
-          </Panel>
-        ) : null}
-
-        {result ? (
-          <Panel label={text.currentLabel}>
-            <div className={styles.summaryGrid}>
-              <Stat label={text.currentLabel} value={outcomeLabel(result.outcome, text)} />
-              <Stat label={text.scanned} value={String(result.documents_scanned)} />
-              <Stat label={text.repairedFiles} value={String(result.documents_repaired)} />
-              <Stat label={text.htmlScanned} value={String(result.html_files_scanned)} />
-              <Stat label={text.xmlRepaired} value={String(result.xml_files_repaired)} />
-              <Stat
-                label={text.voidContainers}
-                value={String(result.void_containers_repaired)}
-              />
-              <Stat
-                label={text.wrappersAdded}
-                value={String(result.document_wrappers_added)}
-              />
-              <Stat
-                label={text.currentOutput}
-                value={
-                  <CompactPath
-                    value={result.output_path}
-                    copyLabel={messages.common.copyPath}
-                  />
-                }
-              />
+            {text.repair}
+          </Button>
+        </>
+      }
+    >
+      {result ? (
+        <>
+          <ToolStats
+            items={[
+              { label: text.scanned, value: String(result.documents_scanned) },
+              { label: text.repairedFiles, value: String(result.documents_repaired) },
+            ]}
+          />
+          <dl className={toolStyles.facts}>
+            <div><dt>{text.htmlScanned}</dt><dd>{result.html_files_scanned}</dd></div>
+            <div><dt>{text.xmlRepaired}</dt><dd>{result.xml_files_repaired}</dd></div>
+            <div><dt>{text.voidContainers}</dt><dd>{result.void_containers_repaired}</dd></div>
+            <div><dt>{text.wrappersAdded}</dt><dd>{result.document_wrappers_added}</dd></div>
+            <div><dt>{text.currentLabel}</dt><dd><Outcome status={result.outcome} text={text} /></dd></div>
+          </dl>
+        </>
+      ) : preview ? (
+        <>
+          <ToolStats
+            items={[
+              { label: text.scanned, value: String(preview.documents_scanned) },
+              { label: text.toRepair, value: String(preview.documents_to_repair) },
+            ]}
+          />
+          <dl className={toolStyles.facts}>
+            <div>
+              <dt>{text.structure}</dt>
+              <dd><Outcome status={preview.structure_check.status} text={text} /></dd>
             </div>
-          </Panel>
-        ) : null}
-      </EpubToolStage>
-
-      <EpubToolActionDock
-        statusLabel={text.currentLabel}
-        status={
-          loading
-            ? text.repair
-            : result
-              ? outcomeLabel(result.outcome, text)
-              : preview
-                ? `${text.toRepair} ${preview.documents_to_repair}`
-                : text.previewLabel
-        }
-        actions={
-          <>
-            <Button variant="ghost" onClick={handlePreview} disabled={!inputPath || loading}>
-              {text.preview}
-            </Button>
-            <Button
-              onClick={handleRepair}
-              disabled={!preview || preview.output_path !== resolvedOutputPath || loading}
-            >
-              {text.repair}
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={handleRevealOutput}
-              disabled={!result}
-            >
-              {text.openOutput}
-            </Button>
-          </>
-        }
-        error={
-          actionError ? (
-            <span className={styles.actionError}>
-              <code>{actionError.code}</code> {actionError.message}
-            </span>
-          ) : feedback ? (
-            <span className={styles.feedback}>{feedback}</span>
-          ) : undefined
-        }
-      />
-    </EpubToolWorkspace>
-  );
-}
-
-function outcomeLabel(
-  status: string,
-  text: { success: string; successWithWarnings: string; failed: string },
-): string {
-  if (status === "ok" || status === "success") return text.success;
-  if (status === "warning" || status === "success_with_warnings") {
-    return text.successWithWarnings;
-  }
-  return text.failed;
-}
-
-interface StatProps {
-  label: string;
-  value: ReactNode;
-}
-
-function Stat({ label, value }: StatProps) {
-  return (
-    <div className={styles.stat}>
-      <span className={styles.statLabel}>{label}</span>
-      <span className={styles.statValue}>{value}</span>
-    </div>
+          </dl>
+        </>
+      ) : (
+        <ToolEmpty>{text.noResult}</ToolEmpty>
+      )}
+    </ToolLayout>
   );
 }

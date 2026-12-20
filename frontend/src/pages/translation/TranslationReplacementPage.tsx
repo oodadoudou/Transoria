@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { Trash2 } from "lucide-react";
 import { format, useMessages } from "@/locales";
 import { useModuleSettings } from "@/store/useSettingsStore";
 import {
@@ -12,6 +13,7 @@ import {
 import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
 import { TextField } from "@/components/TextField";
+import { RuleToolbar } from "@/components/RuleToolbar";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import {
   EMPTY_SELECTION,
@@ -20,7 +22,6 @@ import {
   type RuleTableSelection,
   ruleTableStyles,
 } from "@/components/RuleTable";
-import { useSearchShortcut } from "@/components/useSearchShortcut";
 import {
   RuleExportModal,
   type RuleExportFormat,
@@ -73,12 +74,10 @@ export function TranslationReplacementPage({
   const [selection, setSelection] =
     useState<RuleTableSelection>(EMPTY_SELECTION);
   const selectedIndex = selection.last;
-  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
-  useSearchShortcut(() => setSearchOpen(true));
 
   const ruleKind: TranslationRuleKind =
     group === "pre" ? "pre_replacement" : "post_replacement";
@@ -88,7 +87,7 @@ export function TranslationReplacementPage({
     EMPTY_RULES) as PersistedTranslationReplacementRule[];
   const rules = (() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!searchOpen || !q) return allRules;
+    if (!q) return allRules;
     return allRules.filter((r) =>
       [r.src, r.dst, r.note].some((field) => field.toLowerCase().includes(q)),
     );
@@ -104,6 +103,7 @@ export function TranslationReplacementPage({
   // Operations resolve the filtered index to the actual rule by
   // reference so search-active state doesn't misalign bulk actions.
   const addRule = () => {
+    setSearchQuery("");
     const next = [...allRules, emptyRule()];
     setRules(next);
     const newIndex = next.length - 1;
@@ -201,7 +201,7 @@ export function TranslationReplacementPage({
       label: m.columns.src,
       width: "1.4fr",
       render: (rule) => (
-        <span style={{ fontFamily: "var(--font-mono)" }}>{rule.src}</span>
+        <span className={ruleTableStyles.cellMono}>{rule.src}</span>
       ),
       edit: {
         getValue: (rule) => rule.src,
@@ -213,7 +213,7 @@ export function TranslationReplacementPage({
       label: m.columns.dst,
       width: "1.4fr",
       render: (rule) => (
-        <span style={{ fontFamily: "var(--font-mono)" }}>{rule.dst}</span>
+        <span className={ruleTableStyles.cellMono}>{rule.dst}</span>
       ),
       edit: {
         getValue: (rule) => rule.dst,
@@ -226,15 +226,15 @@ export function TranslationReplacementPage({
       width: "84px",
       align: "right",
       render: (rule) => (
-        <span className={ruleTableStyles.ruleChipGroup}>
+        <span className={ruleTableStyles.flags}>
           <span
-            className={`${ruleTableStyles.ruleChip} ${rule.regex ? ruleTableStyles.ruleChipOn : ""}`.trim()}
+            className={`${ruleTableStyles.flag} ${rule.regex ? ruleTableStyles.flagOn : ""}`.trim()}
             title={m.regexLabel}
           >
             .*
           </span>
           <span
-            className={`${ruleTableStyles.ruleChip} ${rule.case_sensitive ? ruleTableStyles.ruleChipOn : ""}`.trim()}
+            className={`${ruleTableStyles.flag} ${rule.case_sensitive ? ruleTableStyles.flagOn : ""}`.trim()}
             title={m.caseSensitiveLabel}
           >
             Aa
@@ -256,33 +256,25 @@ export function TranslationReplacementPage({
     <>
       <Panel title={pageTitle} subtitle={pageHint} />
 
-      <Panel
-        label={format(m.stats.total, { n: allRules.length })}
-        labelExtra={
-          <span>
-            {group === "pre" ? m.preHint : m.postHint} ·{" "}
-            {format(m.stats.enabled, { n: enabledCount })}
-          </span>
-        }
+      <RuleToolbar
+        query={searchQuery}
+        onQueryChange={setSearchQuery}
+        summary={`${format(m.stats.total, { n: allRules.length })} · ${format(m.stats.enabled, { n: enabledCount })}`}
+        addLabel={m.actions.add}
+        onAdd={addRule}
       >
-        {searchOpen ? (
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            autoFocus
-            style={{
-              width: "100%",
-              marginTop: 8,
-              padding: "8px 12px",
-              border: "1px solid var(--hairline-strong)",
-              borderRadius: 8,
-              font: "inherit",
-              fontSize: 13,
-              background: "var(--panel)",
-            }}
-          />
-        ) : null}
+        <Button variant="ghost" onClick={() => setStatsOpen(true)}>
+          {m.actions.statistics}
+        </Button>
+        <Button variant="ghost" onClick={() => void handleImport()}>
+          {m.actions.import}
+        </Button>
+        <Button variant="ghost" onClick={() => setExportOpen(true)}>
+          {m.actions.export}
+        </Button>
+      </RuleToolbar>
+
+      <Panel>
         <RuleTable
           rules={rules}
           selection={selection}
@@ -297,9 +289,10 @@ export function TranslationReplacementPage({
           }}
           isEnabled={(rule) => rule.enabled}
           columns={columns}
-          emptyMessage={m.empty}
+          emptyMessage={allRules.length ? messages.ruleTable.noMatch : m.empty}
           editor={
-            selected !== null && selectedIndex !== null ? (
+            allRules.length === 0 ? null : selected !== null &&
+              selectedIndex !== null ? (
               <RuleEditor
                 rule={selected}
                 labels={m}
@@ -307,22 +300,14 @@ export function TranslationReplacementPage({
                 onDelete={() => deleteRule(selectedIndex)}
               />
             ) : (
-              <div className={ruleTableStyles.editorEmpty}>{m.editorEmpty}</div>
+              <div className={ruleTableStyles.editorEmpty}>
+                {messages.ruleTable.noSelection}
+              </div>
             )
           }
-          toolbar={[
-            { label: m.actions.add, onClick: addRule, primary: true },
-            { label: m.actions.import, onClick: () => void handleImport() },
-            { label: m.actions.export, onClick: () => setExportOpen(true) },
-            {
-              label: m.actions.search,
-              onClick: () => setSearchOpen((v) => !v),
-            },
-            { label: m.actions.statistics, onClick: () => setStatsOpen(true) },
-          ]}
         />
         {importError ? (
-          <div style={{ marginTop: 12, fontSize: 12, color: "#b04038" }}>
+          <div className={ruleTableStyles.error} role="alert">
             {importError}
           </div>
         ) : null}
@@ -365,7 +350,6 @@ function RuleEditor({
         label={labels.srcLabel}
         value={rule.src}
         onChange={(v) => onChange({ src: v })}
-        placeholder={labels.srcPlaceholder}
         mono
       />
       <TextField
@@ -373,7 +357,6 @@ function RuleEditor({
         label={labels.dstLabel}
         value={rule.dst}
         onChange={(v) => onChange({ dst: v })}
-        placeholder={labels.dstPlaceholder}
         mono
       />
       <ToggleSwitch
@@ -398,7 +381,11 @@ function RuleEditor({
         onChange={(next) => onChange({ enabled: next })}
       />
       <div className={ruleTableStyles.editorActions}>
-        <Button variant="danger" onClick={onDelete}>
+        <Button
+          variant="danger"
+          icon={<Trash2 size={16} />}
+          onClick={onDelete}
+        >
           {labels.deleteAction}
         </Button>
       </div>

@@ -1,0 +1,72 @@
+/* Layered: every composing module re-emits these rules, so a page's own override must win whatever the load order. */
+@layer base {
+  .overlay {
+    z-index: 100;
+    display: flex;
+    padding: 24px;
+    background: var(--overlay);
+  }
+
+  .surface {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 480px;
+    max-height: calc(100dvh - 48px);
+    overflow: hidden;
+    border-radius: var(--radius-lg);
+    background: var(--panel);
+    color: var(--ink);
+    box-shadow: var(--shadow-dialog);
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex: none;
+    min-height: 60px;
+    padding: 14px 14px 10px 24px;
+  }
+
+  .title {
+    min-width: 0;
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .close {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--control-height);
+    height: var(--control-height);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .close:hover {
+    background: var(--hover-wash);
+    color: var(--ink);
+  }
+
+  .close:active {
+    background: var(--active-wash);
+  }
+
+  .footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: none;
+    padding: 12px 24px 20px;
+  }
+}

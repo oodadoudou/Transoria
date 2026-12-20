@@ -1,9 +1,9 @@
+import './theme/tokens.css';
+import './theme/global.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { EpubEditorWindow } from './pages/general-tools/EpubEditorWindow';
-import './theme/tokens.css';
-import './theme/global.css';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

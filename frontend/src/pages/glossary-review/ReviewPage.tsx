@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { Trash2 } from "lucide-react";
 import { BridgeError, glossaryReviewBridge, type GlossaryReviewFinalRow, type GlossaryReviewFinalSheet, type TaskHeader } from "@/bridge";
 import { format, useMessages } from "@/locales";
 import { useTaskStore } from "@/store/useTaskStore";
 import { useToastStore } from "@/store/useToastStore";
 import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
+import { Field } from "@/components/Field";
+import { RuleToolbar } from "@/components/RuleToolbar";
+import { Select } from "@/components/Select";
 import { GuidedEmptyState } from "@/components/GuidedEmptyState";
 import styles from "./ReviewPage.module.css";
 import { ImportFinalGlossaryConfirmModal } from "./ImportFinalGlossaryConfirmModal";
@@ -391,7 +395,6 @@ export function ReviewPage() {
     return (
       <Panel title={labels.title} subtitle={labels.sub}>
         <GuidedEmptyState
-          label={labels.emptyState.label}
           title={labels.emptyState.noTasksTitle}
           body={labels.emptyState.noTasksBody}
           actionLabel={labels.emptyState.noTasksAction}
@@ -404,38 +407,43 @@ export function ReviewPage() {
   }
 
   return (
-    <Panel title={labels.title} subtitle={labels.sub}>
-      <div className={styles.headerRow}>
-        <select
-          className={styles.taskSelect}
-          value={activeTaskId ?? ""}
-          onChange={(event) => setActiveTaskId(event.target.value || null)}
-          aria-label={labels.taskPicker}
-        >
-          {(tasks ?? []).map((task) => (
-            <option key={task.id} value={task.id}>
-              {task.id} · {task.status}
-            </option>
-          ))}
-        </select>
-        <span className={styles.hint} title={sheet?.path ?? undefined}>
-          {sheet ? format(labels.pathHint, { path: sheet.path }) : null}
-        </span>
-        <Button
-          disabled={!sheet || importingFinal || saving}
-          onClick={() => void handleImportFinal()}
-        >
-          {importingFinal
-            ? runLabels.importingFinal
-            : runLabels.importFinalToTranslation}
-        </Button>
-      </div>
-
-      <input
-        className={styles.searchInput}
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        placeholder={labels.searchPlaceholder}
+    <>
+      <Panel
+        title={labels.title}
+        subtitle={labels.sub}
+        titleExtra={
+          <>
+            <Select
+              value={activeTaskId ?? ""}
+              onChange={(event) => setActiveTaskId(event.target.value || null)}
+              aria-label={labels.taskPicker}
+              title={labels.taskPicker}
+            >
+              {(tasks ?? []).map((task) => (
+                <option key={task.id} value={task.id}>
+                  {task.id} · {messages.status[task.status]}
+                </option>
+              ))}
+            </Select>
+            <Button
+              disabled={!sheet || importingFinal || saving}
+              onClick={() => void handleImportFinal()}
+            >
+              {importingFinal
+                ? runLabels.importingFinal
+                : runLabels.importFinalToTranslation}
+            </Button>
+          </>
+        }
+      />
+      <RuleToolbar
+        query={query}
+        onQueryChange={setQuery}
+        summary={
+          <span className={styles.path} title={sheet?.path}>
+            {sheet ? <bdi dir="ltr">{sheet.path}</bdi> : null}
+          </span>
+        }
       />
 
       <div className={styles.layout}>
@@ -447,11 +455,7 @@ export function ReviewPage() {
           {loading ? (
             <div className={styles.empty}>{labels.loading}</div>
           ) : rows.length === 0 ? (
-            <GuidedEmptyState
-              label={labels.emptyState.label}
-              title={labels.emptyState.noRowsTitle}
-              body={labels.emptyState.noRowsBody}
-            />
+            <div className={styles.empty}>{messages.ruleTable.noMatch}</div>
           ) : (
             <table className={styles.table}>
               <thead>
@@ -503,6 +507,10 @@ export function ReviewPage() {
                     className={`${selectedRowIndices.has(row.row_index) ? styles.selectedRow : ""} ${
                       row.row_index === selectedRowIndex ? styles.activeRow : ""
                     }`.trim()}
+                    onMouseDown={(event) => {
+                      // A Shift range selects rows, not the text between them.
+                      if (event.shiftKey) event.preventDefault();
+                    }}
                     onClick={(event) => handleRowClick(event, row, index)}
                   >
                     <td className={styles.selectColumn}>
@@ -516,11 +524,11 @@ export function ReviewPage() {
                         }}
                       />
                     </td>
-                    <td className={styles.mono}>{row.row_index}</td>
+                    <td className={styles.number}>{row.row_index}</td>
                     <td className={styles.truncate}>{row.src}</td>
                     <td className={styles.truncate}>{row.dst}</td>
-                    <td className={styles.truncate}>{row.info}</td>
-                    <td className={styles.mono}>{row.frequency || "—"}</td>
+                    <td className={`${styles.truncate} ${styles.muted}`}>{row.info}</td>
+                    <td className={styles.number}>{row.frequency || ""}</td>
                   </tr>
                 ))}
               </tbody>
@@ -529,72 +537,70 @@ export function ReviewPage() {
         </div>
 
         {selected ? (
-          <div className={styles.editor}>
-            <div>
-              <div className={styles.label}>{labels.srcLabel}</div>
+          <aside className={styles.editor}>
+            <Field label={labels.srcLabel}>
               <textarea
-                className={styles.textarea}
+                rows={3}
                 value={draft.src}
                 onChange={(event) =>
                   setDraft((current) => ({ ...current, src: event.target.value }))
                 }
               />
-            </div>
-            <div>
-              <div className={styles.label}>{labels.dstLabel}</div>
+            </Field>
+            <Field label={labels.dstLabel}>
               <textarea
-                className={styles.textarea}
+                rows={3}
                 value={draft.dst}
                 onChange={(event) =>
                   setDraft((current) => ({ ...current, dst: event.target.value }))
                 }
               />
-            </div>
-            <div>
-              <div className={styles.label}>{labels.infoLabel}</div>
+            </Field>
+            <Field label={labels.infoLabel}>
               <input
-                className={styles.field}
                 value={draft.info}
                 onChange={(event) =>
                   setDraft((current) => ({ ...current, info: event.target.value }))
                 }
               />
-            </div>
+            </Field>
+            <span className={styles.state}>
+              {dirty
+                ? labels.dirty
+                : selectedCount > 1
+                  ? format(labels.selectedCount, { n: selectedCount })
+                  : ""}
+            </span>
             <div className={styles.actions}>
-              <span className={styles.dirty}>
-                {dirty
-                  ? labels.dirty
-                  : selectedCount > 1
-                    ? format(labels.selectedCount, { n: selectedCount })
-                    : ""}
-              </span>
-              <span style={{ display: "flex", gap: 8 }}>
-                <Button
-                  variant="ghost"
-                  disabled={saving || selectedCount === 0}
-                  onClick={() => void deleteSelectedRows()}
-                >
-                  {selectedCount > 1 ? labels.deleteSelected : labels.delete}
-                </Button>
-                <Button
-                  disabled={saving || !dirty}
-                  onClick={() => void save(false)}
-                >
-                  {labels.save}
-                </Button>
-              </span>
+              <Button
+                variant="danger"
+                icon={<Trash2 size={16} />}
+                disabled={saving || selectedCount === 0}
+                onClick={() => void deleteSelectedRows()}
+              >
+                {selectedCount > 1 ? labels.deleteSelected : labels.delete}
+              </Button>
+              <Button
+                disabled={saving || !dirty}
+                onClick={() => void save(false)}
+              >
+                {labels.save}
+              </Button>
             </div>
-          </div>
-        ) : (
-          <div className={styles.empty}>{labels.editorEmpty}</div>
-        )}
+          </aside>
+        ) : rows.length > 0 ? (
+          <aside className={styles.editor}>
+            <span className={styles.state}>
+              {messages.ruleTable.noSelection}
+            </span>
+          </aside>
+        ) : null}
       </div>
 
       {feedback ? (
         <div
-          className={`${styles.banner} ${
-            feedback.kind === "error" ? styles.error : styles.success
-          }`}
+          className={feedback.kind === "error" ? styles.error : styles.success}
+          role="status"
         >
           {feedback.text}
         </div>
@@ -621,7 +627,7 @@ export function ReviewPage() {
           onCancel={() => setImportDecision(null)}
         />
       ) : null}
-    </Panel>
+    </>
   );
 }
 

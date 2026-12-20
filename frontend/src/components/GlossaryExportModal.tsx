@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useMessages } from "@/locales";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
@@ -34,7 +35,7 @@ export function GlossaryExportModal({
             onClick={onClose}
             aria-label={labels.cancel}
           >
-            ×
+            <X size={16} aria-hidden />
           </button>
         </div>
         <div className={styles.body}>

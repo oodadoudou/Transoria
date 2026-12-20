@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { format } from "@/locales";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
@@ -50,11 +51,11 @@ export function ImportFinalGlossaryConfirmModal({
             onClick={onCancel}
             aria-label={labels.cancelAction}
           >
-            x
+            <X size={16} aria-hidden />
           </button>
         </div>
         <div className={styles.body}>
-          <p className={styles.hint}>
+          <p>
             {format(labels.body, { n: existingCount })}
           </p>
           <div className={styles.choices}>

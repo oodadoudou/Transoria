@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSettingsStore } from "@/store/useSettingsStore";
 import { interactivePreview, PreviewCommands, type ReadingLocation } from "./epubPreview";
 import { fixedPageSize, previewRendition } from "./epubRendition";
 
@@ -14,6 +15,7 @@ export function EpubPreviewFrame({ html, title, zoom, mode = "continuous", locat
   onWarning?: (reason: string) => void;
   onReady?: (ready: boolean) => void;
 }) {
+  const dark = useSettingsStore((state) => state.app.draft?.color_theme === "dark");
   const frame = useRef<HTMLIFrameElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const rendition = useMemo(() => previewRendition(html), [html]);
@@ -24,7 +26,7 @@ export function EpubPreviewFrame({ html, title, zoom, mode = "continuous", locat
     observer.observe(surface.current);
     return () => observer.disconnect();
   }, [rendition.layout]);
-  const token = useMemo(() => crypto.randomUUID().replace(/-/g, ""), [html]);
+  const token = useMemo(() => crypto.randomUUID().replace(/-/g, ""), [html, dark]);
   const commands = useRef(new PreviewCommands(token));
   const previousStep = useRef(step);
   if (commands.current.token !== token) {
@@ -79,6 +81,6 @@ export function EpubPreviewFrame({ html, title, zoom, mode = "continuous", locat
   }, [step]);
   const fixed = rendition.layout === "pre-paginated";
   const pageSize = fixedPageSize(rendition, size, zoom);
-  const iframe = <iframe ref={frame} srcDoc={interactivePreview(html, token)} title={title} sandbox="allow-scripts" style={fixed ? { position: "absolute", left: (pageSize.stageWidth - pageSize.width * pageSize.scale) / 2, top: (pageSize.stageHeight - pageSize.height * pageSize.scale) / 2, width: pageSize.width, height: pageSize.height, transform: `scale(${pageSize.scale})`, transformOrigin: "top left" } : { width: `${10000 / zoom}%`, height: `${10000 / zoom}%`, transform: `scale(${zoom / 100})` }} />;
+  const iframe = <iframe ref={frame} srcDoc={interactivePreview(html, token, dark)} title={title} sandbox="allow-scripts" style={fixed ? { position: "absolute", left: (pageSize.stageWidth - pageSize.width * pageSize.scale) / 2, top: (pageSize.stageHeight - pageSize.height * pageSize.scale) / 2, width: pageSize.width, height: pageSize.height, transform: `scale(${pageSize.scale})`, transformOrigin: "top left" } : { position: "absolute", left: 0, top: 0, width: `${10000 / zoom}%`, height: `${10000 / zoom}%`, transform: `scale(${zoom / 100})`, transformOrigin: "top left" }} />;
   return fixed ? <div ref={surface} style={{ width: "100%", height: "100%", overflow: "auto" }}><div style={{ position: "relative", width: pageSize.stageWidth, height: pageSize.stageHeight }}>{iframe}</div></div> : iframe;
 }

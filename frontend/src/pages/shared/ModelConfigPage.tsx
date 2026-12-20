@@ -1,12 +1,12 @@
 import { useState } from "react";
+import { Plus } from "lucide-react";
 import { useMessages } from "@/locales";
 import { useModelProfiles } from "@/store/useModelProfilesStore";
 import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
-import { ChevronDownIcon } from "@/components/Icon";
 import { ModelProfileModal } from "@/components/ModelProfileModal";
-import { OverflowMenu } from "@/components/OverflowMenu";
-import type { ModelProfile } from "@/bridge";
+import { ErrorNotice } from "@/components/ErrorNotice";
+import { ItemList, ItemRow } from "@/components/ItemRow";
 import styles from "./ModelConfigPage.module.css";
 
 type ModalState =
@@ -25,118 +25,79 @@ export function ModelConfigPage() {
       ? (store.profiles.find((p) => p.id === modalState.profileId) ?? null)
       : null;
 
+  const edit = (profileId: string) => setModalState({ mode: "edit", profileId });
+  const seeded = store.profiles.filter((p) => p.id.startsWith("preset-"));
+  const configured = store.profiles.filter((p) => !p.id.startsWith("preset-"));
+
   return (
     <>
-      <Panel title={m.pageTitle} subtitle={m.pageSub} />
+      <Panel
+        title={m.pageTitle}
+        subtitle={m.pageSub}
+        titleExtra={
+          <Button
+            icon={<Plus size={16} />}
+            onClick={() => setModalState({ mode: "create" })}
+          >
+            {modelExtra.addCustom}
+          </Button>
+        }
+      />
 
       {store.loadError ? (
-        <Panel label={messages.errors.loadFailureTitle}>
-          <div className={styles.errorRow}>
-            <code className={styles.errorCode}>{store.loadError.code}</code>
-            <span className={styles.errorMessage}>
-              {store.loadError.message}
-            </span>
-            <button
-              type="button"
-              className={styles.errorDismiss}
-              onClick={() => void store.refresh()}
-            >
-              {messages.errors.retry}
-            </button>
-          </div>
-        </Panel>
+        <ErrorNotice
+          error={store.loadError}
+          action={messages.errors.retry}
+          onAction={() => void store.refresh()}
+        />
       ) : null}
 
       {store.mutationError ? (
-        <Panel label={messages.errors.runFailureTitle}>
-          <div className={styles.errorRow}>
-            <code className={styles.errorCode}>{store.mutationError.code}</code>
-            <span className={styles.errorMessage}>
-              {store.mutationError.message}
-            </span>
-            <button
-              type="button"
-              className={styles.errorDismiss}
-              onClick={() => store.clearMutationError()}
-            >
-              {messages.errors.dismiss}
-            </button>
-          </div>
+        <ErrorNotice
+          error={store.mutationError}
+          action={messages.errors.dismiss}
+          onAction={() => store.clearMutationError()}
+        />
+      ) : null}
+
+      {seeded.length > 0 ? (
+        <Panel
+          label={m.sections.preset.title}
+          labelHelp={m.sections.preset.sub}
+        >
+          <ItemList>
+            {seeded.map((profile) => (
+              <ItemRow
+                key={profile.id}
+                name={profile.display_name}
+                meta={`${profile.provider_format} · ${profile.model_id}`}
+                onEdit={() => edit(profile.id)}
+              />
+            ))}
+          </ItemList>
         </Panel>
       ) : null}
 
-      {(() => {
-        const seeded = store.profiles.filter((p) => p.id.startsWith("preset-"));
-        const configured = store.profiles.filter(
-          (p) => !p.id.startsWith("preset-"),
-        );
-        const cfg = m.sections.configured;
-        return (
-          <>
-            {seeded.length > 0 ? (
-              <Panel
-                label={m.sections.preset.title}
-                labelHelp={m.sections.preset.sub}
-              >
-                <div className={styles.chipGrid}>
-                  {seeded.map((profile) => (
-                    <ModelChip
-                      key={profile.id}
-                      profile={profile}
-                      editing={
-                        modalState?.mode === "edit" &&
-                        modalState.profileId === profile.id
-                      }
-                      onEdit={() =>
-                        setModalState({ mode: "edit", profileId: profile.id })
-                      }
-                    />
-                  ))}
-                </div>
-              </Panel>
-            ) : null}
-
-            <Panel
-              label={cfg.title}
-              labelHelp={cfg.sub}
-              labelExtra={
-                <div className={styles.presetActions}>
-                  <Button
-                    variant="ghost"
-                    onClick={() => setModalState({ mode: "create" })}
-                  >
-                    + {modelExtra.addCustom}
-                  </Button>
-                </div>
-              }
-            >
-              {configured.length === 0 ? (
-                <div className={styles.empty}>{cfg.empty}</div>
-              ) : (
-                <div className={styles.configuredList}>
-                  {configured.map((profile) => (
-                    <ConfiguredModelRow
-                      key={profile.id}
-                      profile={profile}
-                      menu={messages.rowMenu}
-                      onEdit={() =>
-                        setModalState({ mode: "edit", profileId: profile.id })
-                      }
-                      onDuplicate={async () => {
-                        const copy = await store.duplicateProfile(profile.id);
-                        if (copy) {
-                          setModalState({ mode: "edit", profileId: copy.id });
-                        }
-                      }}
-                      onDelete={() => void store.deleteProfile(profile.id)}
-                    />
-                  ))}
-                </div>
-              )}
-            </Panel>
-          </>
-        );
-      })()}
+      {configured.length === 0 ? (
+        <div className={styles.empty}>{m.sections.configured.empty}</div>
+      ) : (
+        <ItemList>
+          {configured.map((profile) => (
+            <ItemRow
+              key={profile.id}
+              name={profile.display_name}
+              meta={`${profile.provider_format} · ${profile.model_id}`}
+              onEdit={() => edit(profile.id)}
+              onDuplicate={() => {
+                void store.duplicateProfile(profile.id).then((copy) => {
+                  if (copy) edit(copy.id);
+                });
+              }}
+              onDelete={() => void store.deleteProfile(profile.id)}
+            />
+          ))}
+        </ItemList>
+      )}
 
       {modalState ? (
         <ModelProfileModal
@@ -158,73 +119,5 @@ export function ModelConfigPage() {
         />
       ) : null}
     </>
-  );
-}
-
-interface ModelChipProps {
-  profile: ModelProfile;
-  editing: boolean;
-  onEdit: () => void;
-}
-
-function ModelChip({ profile, editing, onEdit }: ModelChipProps) {
-  const className = [styles.chip, editing ? styles.chipEditing : ""]
-    .filter(Boolean)
-    .join(" ");
-  return (
-    <button type="button" className={className} onClick={onEdit}>
-      <span className={styles.chipName}>{profile.display_name}</span>
-      <ChevronDownIcon size={14} />
-    </button>
-  );
-}
-
-interface ConfiguredModelRowProps {
-  profile: ModelProfile;
-  menu: {
-    triggerLabel: string;
-    edit: string;
-    duplicate: string;
-    delete: string;
-  };
-  onEdit: () => void;
-  onDuplicate: () => void;
-  onDelete: () => void;
-}
-
-function ConfiguredModelRow({
-  profile,
-  menu,
-  onEdit,
-  onDuplicate,
-  onDelete,
-}: ConfiguredModelRowProps) {
-  const profileMeta = `${profile.provider_format} · ${profile.model_id}`;
-  return (
-    <div className={styles.configuredRow} onDoubleClick={onEdit}>
-      <div className={styles.configuredText}>
-        <span className={styles.configuredName} title={profile.display_name}>
-          {profile.display_name}
-        </span>
-        <span className={styles.configuredMeta} title={profileMeta}>
-          {profileMeta}
-        </span>
-      </div>
-      <div className={styles.configuredActions}>
-        <OverflowMenu
-          ariaLabel={menu.triggerLabel}
-          items={[
-            { key: "edit", label: menu.edit, onSelect: onEdit },
-            { key: "duplicate", label: menu.duplicate, onSelect: onDuplicate },
-            {
-              key: "delete",
-              label: menu.delete,
-              onSelect: onDelete,
-              variant: "danger",
-            },
-          ]}
-        />
-      </div>
-    </div>
   );
 }

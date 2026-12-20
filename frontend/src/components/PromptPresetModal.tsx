@@ -1,3 +1,5 @@
+import { askConfirm } from "./confirm";
+import { X } from "lucide-react";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEffect, useRef, useState } from "react";
 import { useMessages } from "@/locales";
@@ -103,19 +105,14 @@ export function PromptPresetModal({
   // is consistent.
   const isDirty = !readOnlyDraftEquals(draft, baselineRef.current);
 
-  const handleCancel = () => {
+  const handleCancel = async () => {
     if (saving) return;
     if (isDirty) {
-      // ``window.confirm`` is intentionally synchronous and native —
-      // the modal already blocks app interaction, and a custom dialog-
-      // inside-dialog would visually clash. Returning false drops
-      // out and keeps the modal open with the user's edits intact.
-      const confirmed = window.confirm(m.unsavedChangesConfirm);
-      if (!confirmed) return;
+      if (!(await askConfirm(m.unsavedChangesConfirm))) return;
     }
     onCancel();
   };
-  useEscapeKey(handleCancel, !saving);
+  useEscapeKey(() => void handleCancel(), !saving);
 
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
@@ -272,7 +269,7 @@ export function PromptPresetModal({
             onClick={handleCancel}
             aria-label={readOnly ? m.closeAction : m.cancelAction}
           >
-            ×
+            <X size={16} aria-hidden />
           </button>
         </div>
 

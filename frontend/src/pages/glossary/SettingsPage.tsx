@@ -5,20 +5,16 @@ import { useModuleSettings } from "@/store/useSettingsStore";
 import type { Language } from "@/bridge";
 import { Panel } from "@/components/Panel";
 import { NumberField } from "@/components/NumberField";
-import { Segmented } from "@/components/Segmented";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { LanguageSelect } from "@/components/LanguageSelect";
 import { SettingsToolbar } from "@/components/SettingsToolbar";
 import { FolderPickerRow } from "@/components/FolderPickerRow";
 import { TextField } from "@/components/TextField";
-import { CheckboxRow } from "@/components/CheckboxRow";
 import {
   SettingsField,
   SettingsFieldFrame,
   SettingsFieldStack,
 } from "@/components/SettingsField";
-import styles from "./SettingsPage.module.css";
-
-type Toggle = "on" | "off";
 
 const BACKGROUND_READ_DELAY_MS = 500;
 
@@ -67,17 +63,50 @@ export function SettingsPage() {
 
   return (
     <>
-      <Panel title={settings.title} subtitle={settings.sub}>
-        <div className={styles.fieldGrid}>
+      <Panel
+        title={settings.title}
+        subtitle={settings.sub}
+        titleExtra={
+          <SettingsToolbar
+            saveState={moduleSettings.saveState}
+            lastError={moduleSettings.lastError}
+            onSave={() => {
+              void moduleSettings.saveNow({ explicit: true });
+              void reviewSettings.saveNow({ explicit: true });
+            }}
+            onReset={() => {
+              void moduleSettings.reset();
+              void reviewSettings.reset();
+            }}
+          />
+        }
+      />
+
+      <Panel label={messages.settingsGroups.files}>
+        <SettingsFieldStack>
           <FolderPickerRow
+            row
             label={settings.inputFolder}
             value={draft.input_folder}
             variant="input"
             onChange={changeInputFolder}
             historyKey="glossary:input_folder"
           />
+          <SettingsField label={settings.sameAsInput}>
+            <ToggleSwitch
+              bare
+              label={settings.sameAsInput}
+              checked={sameFolder}
+              onChange={(checked) => {
+                setSameFolderChoice(checked);
+                // A blank output folder means "write next to the input" on the backend.
+                if (checked) moduleSettings.update("output_folder", "");
+              }}
+            />
+          </SettingsField>
           {sameFolder ? null : (
             <FolderPickerRow
+            row
               label={settings.outputFolder}
               value={draft.output_folder}
               variant="output"
@@ -85,19 +114,24 @@ export function SettingsPage() {
               historyKey="glossary:output_folder"
             />
           )}
-        </div>
-        <CheckboxRow
-          label={settings.sameAsInput}
-          checked={sameFolder}
-          onChange={(checked) => {
-            setSameFolderChoice(checked);
-            // A blank output folder means "write next to the input" on the backend.
-            if (checked) moduleSettings.update("output_folder", "");
-          }}
-        />
+          <SettingsField
+            label={settings.openOutputOnComplete}
+            hint={settings.openOutputOnCompleteHint}
+          >
+            <ToggleSwitch
+              bare
+              label={settings.openOutputOnComplete}
+              checked={draft.auto_open_output_folder}
+              onChange={(on) => {
+                moduleSettings.update("auto_open_output_folder", on);
+                reviewSettings.update("auto_open_output_folder", on);
+              }}
+            />
+          </SettingsField>
+        </SettingsFieldStack>
       </Panel>
 
-      <Panel>
+      <Panel label={messages.settingsGroups.languages}>
         <SettingsFieldStack>
           <SettingsField label={messages.language.sourceLabel}>
             <LanguageSelect
@@ -122,7 +156,7 @@ export function SettingsPage() {
         </SettingsFieldStack>
       </Panel>
 
-      <Panel>
+      <Panel label={messages.settingsGroups.terms}>
         <SettingsFieldStack>
           <SettingsFieldFrame>
             <TextField
@@ -135,24 +169,16 @@ export function SettingsPage() {
               multiline
             />
           </SettingsFieldFrame>
-        </SettingsFieldStack>
-      </Panel>
-
-      <Panel>
-        <SettingsFieldStack>
           <SettingsField
             label={settings.combineFolderGlossary}
             hint={settings.combineFolderGlossaryHint}
           >
-            <Segmented<Toggle>
-              ariaLabel={settings.combineFolderGlossary}
-              options={[
-                { id: "on", label: settings.on },
-                { id: "off", label: settings.off },
-              ]}
-              value={draft.merge_folder_glossary ? "on" : "off"}
-              onChange={(v) =>
-                moduleSettings.update("merge_folder_glossary", v === "on")
+            <ToggleSwitch
+              bare
+              label={settings.combineFolderGlossary}
+              checked={draft.merge_folder_glossary}
+              onChange={(on) =>
+                moduleSettings.update("merge_folder_glossary", on)
               }
             />
           </SettingsField>
@@ -160,48 +186,25 @@ export function SettingsPage() {
             label={settings.allowSrcEqDst}
             hint={settings.allowSrcEqDstHint}
           >
-            <Segmented<Toggle>
-              ariaLabel={settings.allowSrcEqDst}
-              options={[
-                { id: "on", label: settings.on },
-                { id: "off", label: settings.off },
-              ]}
-              value={draft.keep_identical_src_dst ? "on" : "off"}
-              onChange={(v) =>
-                moduleSettings.update("keep_identical_src_dst", v === "on")
+            <ToggleSwitch
+              bare
+              label={settings.allowSrcEqDst}
+              checked={draft.keep_identical_src_dst}
+              onChange={(on) =>
+                moduleSettings.update("keep_identical_src_dst", on)
               }
-            />
-          </SettingsField>
-          <SettingsField
-            label={settings.openOutputOnComplete}
-            hint={settings.openOutputOnCompleteHint}
-          >
-            <Segmented<Toggle>
-              ariaLabel={settings.openOutputOnComplete}
-              options={[
-                { id: "on", label: settings.on },
-                { id: "off", label: settings.off },
-              ]}
-              value={draft.auto_open_output_folder ? "on" : "off"}
-              onChange={(v) => {
-                moduleSettings.update("auto_open_output_folder", v === "on");
-                reviewSettings.update("auto_open_output_folder", v === "on");
-              }}
             />
           </SettingsField>
           <SettingsField
             label={settings.normalizeWidths}
             hint={settings.normalizeWidthsHint}
           >
-            <Segmented<Toggle>
-              ariaLabel={settings.normalizeWidths}
-              options={[
-                { id: "on", label: settings.on },
-                { id: "off", label: settings.off },
-              ]}
-              value={draft.normalize_widths ? "on" : "off"}
-              onChange={(v) =>
-                moduleSettings.update("normalize_widths", v === "on")
+            <ToggleSwitch
+              bare
+              label={settings.normalizeWidths}
+              checked={draft.normalize_widths}
+              onChange={(on) =>
+                moduleSettings.update("normalize_widths", on)
               }
             />
           </SettingsField>
@@ -238,6 +241,11 @@ export function SettingsPage() {
               max={128}
             />
           </SettingsFieldFrame>
+        </SettingsFieldStack>
+      </Panel>
+
+      <Panel label={messages.settingsGroups.requests}>
+        <SettingsFieldStack>
           <SettingsFieldFrame>
             <NumberField
               label={settings.timeoutSeconds}
@@ -315,19 +323,6 @@ export function SettingsPage() {
           </SettingsFieldStack>
         </Panel>
       ) : null}
-
-      <SettingsToolbar
-        saveState={moduleSettings.saveState}
-        lastError={moduleSettings.lastError}
-        onSave={() => {
-          void moduleSettings.saveNow({ explicit: true });
-          void reviewSettings.saveNow({ explicit: true });
-        }}
-        onReset={() => {
-          void moduleSettings.reset();
-          void reviewSettings.reset();
-        }}
-      />
     </>
   );
 }

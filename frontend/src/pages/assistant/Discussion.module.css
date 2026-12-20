@@ -1,60 +1,149 @@
 .dialog[open] {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin: auto;
-  width: min(540px, 92vw);
+  gap: 12px;
+  width: min(560px, calc(100vw - 48px));
   max-height: 84vh;
-  padding: 14px 18px;
-  border: 1px solid var(--hairline);
-  border-radius: 14px;
+  margin: auto;
+  padding: 14px 24px 20px;
+  border: 0;
+  border-radius: var(--radius-lg);
   background: var(--panel);
   color: var(--ink);
-  box-shadow: 0 16px 70px #0002;
-  font-size: 13px;
+  box-shadow: var(--shadow-dialog);
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
-.dialog::backdrop { background: rgb(0 0 0 / 15%); }
-.dialog header, .dialog footer { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.dialog footer { justify-content: flex-end; }
-.dialog header strong, .dialog footer span { margin-right: auto; }
-.dialog footer span, .log > span { color: var(--muted); font-size: 12px; }
-.dialog button {
-  display: inline-flex;
+
+.dialog::backdrop {
+  background: var(--overlay);
+}
+
+.dialog header,
+.dialog footer {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  color: inherit;
-  background: transparent;
-  cursor: pointer;
-  padding: 7px 9px;
-  border: none;
-  border-radius: 8px;
-  font: inherit;
+  gap: 8px;
 }
-.dialog button:hover { background: var(--hover-wash); }
-.dialog button:disabled { opacity: .46; cursor: default; }
-.dialog button.primary { color: var(--action-fg); background: var(--action); }
-.dialog button.primary:hover { background: var(--action-hover); }
-.dialog input, .dialog textarea {
-  width: 100%;
+
+.dialog header {
+  margin: 0 -10px 0 0;
+}
+
+.dialog header strong {
+  margin-right: auto;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.dialog header > button:first-child {
+  margin-left: -10px;
+}
+
+.dialog footer {
+  justify-content: flex-end;
+}
+
+.dialog footer > :is(span, strong) {
+  margin-right: auto;
+}
+
+.dialog footer > span,
+.log > span,
+.revision > span {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.dialog textarea {
   flex: none;
-  padding: 10px;
-  background: var(--field-bg);
-  color: inherit;
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
-  font: inherit;
-  line-height: 1.55;
-  resize: vertical;
+  width: 100%;
   max-height: 30vh;
+  resize: vertical;
 }
-.dialog [role="alert"] { flex: none; color: var(--danger); max-height: 15vh; overflow: auto; }
-.log { min-height: 44px; overflow-y: auto; overscroll-behavior: contain; line-height: 1.65; }
-.log > strong { display: block; color: var(--muted); font-weight: 500; }
-.user { margin-left: auto; padding: 8px 12px; border-radius: 12px; width: fit-content; max-width: 90%; background: var(--surface-quiet); white-space: pre-wrap; }
-.dialog .topic { display: block; width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.revision { padding: 8px 0; }
-.revision + .revision { border-top: 1px solid var(--hairline); }
-.revision > span { color: var(--muted); font-size: 12px; }
-.revision > footer { margin-top: 6px; }
-.log summary { cursor: pointer; }
-.log ol { padding-left: 22px; }
+
+.dialog [role="alert"] {
+  flex: none;
+  max-height: 15vh;
+  overflow: auto;
+  color: var(--danger);
+}
+
+.log {
+  display: grid;
+  gap: 12px;
+  min-height: 44px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.65;
+}
+
+.log > strong {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.log summary {
+  cursor: pointer;
+}
+
+.log ol {
+  margin: 4px 0 0;
+  padding-left: 22px;
+}
+
+.user {
+  width: fit-content;
+  max-width: 90%;
+  margin: 0 0 0 auto;
+  padding: 8px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--panel-soft);
+  white-space: pre-wrap;
+}
+
+.topic {
+  display: block;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .topic:hover {
+    background: var(--hover-wash);
+  }
+}
+
+.topic:active {
+  background: var(--active-wash);
+}
+
+.log:has(> .topic) {
+  gap: 0;
+  margin: 0 -8px;
+}
+
+.revision {
+  display: grid;
+  gap: 8px;
+}
+
+.send {
+  composes: iconButton from '../../components/controls.module.css';
+  background: var(--action);
+  color: var(--action-fg);
+}
+
+@media (hover: hover) {
+  .send:hover:not(:disabled) {
+    background: var(--action-hover);
+    color: var(--action-fg);
+  }
+}

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Play, RotateCw, Square } from "lucide-react";
 import { useMessages } from "@/locales";
-import { useEscapeKey } from "@/hooks/useEscapeKey";
-import { ModalOverlay } from "@/components/ModalOverlay";
 import {
   BridgeError,
   glossaryBridge,
@@ -14,6 +13,8 @@ import {
   useRuntimeStore,
   type RunKind,
 } from "@/store/useRuntimeStore";
+import { Button } from "./Button";
+import { ConfirmDialog } from "./ConfirmDialog";
 import styles from "./RunControls.module.css";
 
 interface RunControlsProps {
@@ -22,10 +23,6 @@ interface RunControlsProps {
 }
 
 type ControlAction = "start" | "continue" | "stop";
-
-const ICON_PLAY = "▶";
-const ICON_STOP = "■";
-const ICON_CONTINUE = "↻";
 
 const NEEDS_CONFIRM: ReadonlySet<string> = new Set([
   "running",
@@ -304,7 +301,9 @@ export function RunControls({ kind, children }: RunControlsProps) {
       : labels.starting
     : labels.start;
   const continueTitle = canContinue
-    ? undefined
+    ? labels.continueHint
+        .replace("{failed}", String(probe.failed))
+        .replace("{pending}", String(probe.pending))
     : isInFlight
       ? labels.continueDisabledRunning
       : probe.task_id
@@ -319,48 +318,42 @@ export function RunControls({ kind, children }: RunControlsProps) {
         <div className={styles.bar} role="group" aria-label={labels.taskControls}>
           <div className={styles.primaryActions}>
             <Button
-              kind="primary"
-              icon={ICON_PLAY}
-              label={startLabel}
-              disabled={false}
-              inactive={startActive}
+              className={`${styles.start} ${startActive ? styles.inactive : ""}`.trim()}
+              icon={<Play size={13} fill="currentColor" aria-hidden />}
               title={startTitle}
               onClick={handleStartClick}
-            />
+            >
+              {startLabel}
+            </Button>
             <Button
-              kind="ghost"
-              icon={ICON_CONTINUE}
-              label={labels.continue}
+              variant="ghost"
+              icon={<RotateCw size={14} aria-hidden />}
               disabled={!canContinue}
               title={continueTitle}
               onClick={handleContinue}
-            />
+            >
+              {labels.continue}
+            </Button>
             <Button
-              kind="warn"
-              icon={ICON_STOP}
-              label={stopLabel}
+              variant="danger"
+              icon={<Square size={11} fill="currentColor" aria-hidden />}
               disabled={!canStop}
               title={stopTitle}
               onClick={handleStop}
-            />
+            >
+              {stopLabel}
+            </Button>
           </div>
-          {children ? <div className={styles.secondaryActions}>{children}</div> : null}
+          {children}
         </div>
         {restartClicks > 0 && restartRemaining > 0 ? (
           <p className={styles.hint} role="status" aria-live="polite">
             {labels.restartHint.replace("{count}", String(restartRemaining))}
           </p>
         ) : null}
-        {canContinue ? (
-          <p className={styles.hint} role="status">
-            {labels.continueHint
-              .replace("{failed}", String(probe.failed))
-              .replace("{pending}", String(probe.pending))}
-          </p>
-        ) : null}
       </div>
       {confirmOpen ? (
-        <ConfirmStartDialog
+        <ConfirmDialog
           title={labels.confirmStartTitle}
           body={labels.confirmStartBody}
           confirm={labels.confirmStartConfirm}
@@ -370,100 +363,5 @@ export function RunControls({ kind, children }: RunControlsProps) {
         />
       ) : null}
     </>
-  );
-}
-
-interface ButtonProps {
-  kind: "primary" | "ghost" | "warn";
-  icon: string;
-  label: string;
-  disabled: boolean;
-  title?: string;
-  inactive?: boolean;
-  onClick: () => void;
-}
-
-function Button({
-  kind,
-  icon,
-  label,
-  disabled,
-  title,
-  inactive,
-  onClick,
-}: ButtonProps) {
-  const className = [
-    styles.button,
-    styles[kind],
-    inactive ? styles.inactive : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return (
-    <button
-      type="button"
-      className={className}
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-    >
-      <span className={styles.icon} aria-hidden>
-        {icon}
-      </span>
-      <span className={styles.label}>{label}</span>
-    </button>
-  );
-}
-
-interface ConfirmStartDialogProps {
-  title: string;
-  body: string;
-  confirm: string;
-  cancel: string;
-  onConfirm: () => void;
-  onCancel: () => void;
-}
-
-function ConfirmStartDialog({
-  title,
-  body,
-  confirm,
-  cancel,
-  onConfirm,
-  onCancel,
-}: ConfirmStartDialogProps) {
-  useEscapeKey(onCancel);
-
-  return (
-    <ModalOverlay
-      className={styles.dialogOverlay}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="run-controls-confirm-title"
-      onClick={onCancel}
-    >
-      <div className={styles.dialog} onClick={(e) => e.stopPropagation()}>
-        <h2 id="run-controls-confirm-title" className={styles.dialogTitle}>
-          {title}
-        </h2>
-        <p className={styles.dialogBody}>{body}</p>
-        <div className={styles.dialogActions}>
-          <button
-            type="button"
-            className={`${styles.button} ${styles.ghost}`}
-            onClick={onCancel}
-          >
-            <span className={styles.label}>{cancel}</span>
-          </button>
-          <button
-            type="button"
-            className={`${styles.button} ${styles.warn}`}
-            onClick={onConfirm}
-          >
-            <span className={styles.label}>{confirm}</span>
-          </button>
-        </div>
-      </div>
-    </ModalOverlay>
   );
 }

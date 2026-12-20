@@ -1,3 +1,7 @@
+import { ChevronRight, Copy, X } from "lucide-react";
+import { Button } from "./Button";
+import { IconButton } from "./IconButton";
+import { SearchField } from "./SearchField";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { format, useMessages } from "@/locales";
@@ -106,14 +110,7 @@ export function BatchReplacementReportModal({
       <div className={styles.modal} onClick={(event) => event.stopPropagation()}>
         <div className={styles.header}>
           <h2 className={styles.title}>{labels.title}</h2>
-          <button
-            type="button"
-            className={styles.close}
-            aria-label={labels.close}
-            onClick={onClose}
-          >
-            ×
-          </button>
+          <IconButton label={labels.close} onClick={onClose}><X size={16} /></IconButton>
         </div>
 
         <div className={styles.summary}>
@@ -136,22 +133,15 @@ export function BatchReplacementReportModal({
         </div>
 
         <div className={styles.toolbar}>
-          <input
-            type="search"
+          <SearchField
             className={styles.search}
+            label={labels.searchPlaceholder}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={labels.searchPlaceholder}
-            aria-label={labels.searchPlaceholder}
+            onChange={setQuery}
           />
-          <button
-            type="button"
-            className={styles.expandToggle}
-            onClick={toggleAll}
-            disabled={filteredRules.length === 0}
-          >
+          <Button variant="quiet" onClick={toggleAll} disabled={filteredRules.length === 0}>
             {allExpanded ? labels.collapseAll : labels.expandAll}
-          </button>
+          </Button>
           {copyFeedback ? (
             <span className={styles.copyFeedback}>{copyFeedback}</span>
           ) : null}
@@ -192,8 +182,8 @@ interface StatProps {
 function Stat({ label, value }: StatProps) {
   return (
     <div className={styles.summaryStat}>
-      <span className={styles.summaryValue}>{value}</span>
       <span className={styles.summaryLabel}>{label}</span>
+      <span className={styles.summaryValue}>{value}</span>
     </div>
   );
 }
@@ -231,19 +221,18 @@ const RuleGroup = memo(function RuleGroup({
   }, [rule.occurrences, query]);
 
   return (
-    <div className={styles.ruleGroup}>
+    <div>
       <button
         type="button"
         className={styles.ruleHeader}
         onClick={() => onToggle(rule.rule_index)}
         aria-expanded={expanded}
       >
-        <span
+        <ChevronRight
+          size={14}
           className={`${styles.chevron} ${expanded ? styles.chevronOpen : ""}`.trim()}
           aria-hidden
-        >
-          ›
-        </span>
+        />
         <span className={styles.rulePhrase}>{rule.src}</span>
         <span className={styles.ruleArrow} aria-hidden>
           →
@@ -304,13 +293,9 @@ function Snippet({ occurrence, labels, onCopyPath }: SnippetProps) {
         <span className={styles.snippetPath} title={occurrence.file_path}>
           {labels.fileLabel}: {basename(occurrence.file_path)}
         </span>
-        <button
-          type="button"
-          className={styles.snippetCopy}
-          onClick={() => onCopyPath(occurrence.file_path)}
-        >
-          {labels.copyPath}
-        </button>
+        <IconButton size="sm" label={labels.copyPath} onClick={() => onCopyPath(occurrence.file_path)}>
+          <Copy size={14} />
+        </IconButton>
       </div>
       <div className={styles.snippetLine}>
         <span>{occurrence.before_context}</span>

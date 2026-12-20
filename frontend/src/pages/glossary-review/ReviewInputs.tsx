@@ -10,7 +10,7 @@ import { useModuleSettings } from "@/store/useSettingsStore";
 import { Panel } from "@/components/Panel";
 import { RunConfigBar, type RunConfigBarItem } from "@/components/RunConfigBar";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
-import styles from "../glossary/RunPage.module.css";
+import styles from "../shared/run.module.css";
 
 type Picker = "xlsx" | "references";
 
@@ -140,7 +140,7 @@ export function ReviewInputs({ label, presetItem }: { label: string; presetItem:
   ];
 
   return (
-    <Panel label={label}>
+    <Panel aria-label={label}>
       <RunConfigBar items={items} />
       {scanError ? <div className={styles.inputError}>{scanError}</div> : null}
       {picker === "xlsx" ? (

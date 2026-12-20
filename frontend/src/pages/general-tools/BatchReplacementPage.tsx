@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Download, Files, TriangleAlert } from "lucide-react";
 import { format, useMessages } from "@/locales";
 import {
   BridgeError,
@@ -26,7 +27,7 @@ import {
   useRuntimeStore,
 } from "@/store/useRuntimeStore";
 import { useToastStore } from "@/store/useToastStore";
-import { Panel } from "@/components/Panel";
+import { OptionGroup, OptionRow } from "@/components/Options";
 import { Button } from "@/components/Button";
 import { CompactPath } from "@/components/CompactPath";
 import { FolderPickerRow } from "@/components/FolderPickerRow";
@@ -37,16 +38,13 @@ import {
   type RuleTableColumn,
   type RuleTableSelection,
 } from "@/components/RuleTable";
-import { useSearchShortcut } from "@/components/useSearchShortcut";
+import { RuleToolbar } from "@/components/RuleToolbar";
 import { tableRowKey, uniqueRows } from "@/utils/tableDedupe";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
-import {
-  EpubToolActionDock,
-  EpubToolStage,
-  EpubToolWorkspace,
-} from "./EpubToolWorkflow";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { FileField, ToolEmpty, ToolLayout, ToolProgress, toolStyles } from "./ToolLayout";
+import { ToolResults } from "./ToolResults";
 import styles from "./BatchReplacementPage.module.css";
 
 const NUM = new Intl.NumberFormat("en");
@@ -89,6 +87,7 @@ function normalizeRuleFilePath(path: string): string {
 
 export function BatchReplacementPage() {
   const messages = useMessages();
+  const text = messages.batchReplacement;
   const moduleSettings = useModuleSettings("replacement");
   const draft = moduleSettings.draft;
   const [inputFolder, setInputFolder] = useSessionState(INPUT_LOCAL_KEY, "");
@@ -105,10 +104,8 @@ export function BatchReplacementPage() {
   );
   const [ruleSelection, setRuleSelection] =
     useState<RuleTableSelection>(EMPTY_SELECTION);
-  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  useSearchShortcut(() => setSearchOpen(true));
-  const deferredQuery = useDeferredValue(searchOpen ? searchQuery : "");
+  const deferredQuery = useDeferredValue(searchQuery);
   const visibleRules = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
     if (!q) return rules;
@@ -166,7 +163,8 @@ export function BatchReplacementPage() {
   const [issues, setIssues] = useState<ReplacementValidationIssue[]>([]);
   const [actionError, setActionError] = useState<BridgeError | null>(null);
   const [artifacts, setArtifacts] = useState<ReplacementArtifacts | null>(null);
-  const [artifactFeedback, setArtifactFeedback] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
   // Loaded once after a task settles into a terminal state and held in
   // memory so the user can re-open the modal without another fetch.
   // Cleared on Execute (next run) and on app restart (component unmount).
@@ -306,14 +304,7 @@ export function BatchReplacementPage() {
     };
   }, [activeTaskId, snapshot.status]);
 
-  if (!draft) {
-    return (
-      <Panel
-        title={messages.batchReplacement.title}
-        subtitle={messages.batchReplacement.sub}
-      />
-    );
-  }
+  if (!draft) return null;
 
   const importRulesFromPath = async (rawPath: string) => {
     const path = normalizeRuleFilePath(rawPath);
@@ -357,7 +348,7 @@ export function BatchReplacementPage() {
   const handleExecute = async () => {
     setActionError(null);
     setArtifacts(null);
-    setArtifactFeedback(null);
+    setNotice(null);
     // Drop the previous report so the modal trigger disappears until
     // the new run completes — matches the spec ("cleared on next
     // replacement").
@@ -404,11 +395,10 @@ export function BatchReplacementPage() {
   };
 
   const copyArtifactPath = (path: string): void => {
-    void copyOutputPaths(
-      [path],
-      messages.common.copyPathDone,
-      setArtifactFeedback,
-    );
+    void navigator.clipboard
+      .writeText(path)
+      .then(() => setNotice(messages.common.copyPathDone))
+      .catch((error) => setNotice(String(error)));
   };
 
   // ``snapshot.status`` falls back to ``"pending"`` when no task has
@@ -442,287 +432,178 @@ export function BatchReplacementPage() {
 
   return (
     <>
-      <EpubToolWorkspace>
-        <Panel
-          title={messages.batchReplacement.title}
-          subtitle={messages.batchReplacement.sub}
-        >
-          <div
-            className={`${styles.pickerStack} ${replaceOriginals ? styles.pickerSingle : ""}`}
-          >
-            <FolderPickerRow
-              label={messages.batchReplacement.inputFolder}
-              value={inputFolder}
-              variant="input"
-              onChange={setInputFolder}
-              historyKey="general_tools:batch_replacement:input_folder"
-            />
-            {replaceOriginals ? null : (
+      <ToolLayout
+        title={text.title}
+        help={text.sub}
+        error={actionError ?? reportError}
+        status={
+          notice ??
+          (activeTaskId && !isRunning ? messages.status[snapshot.status] : null)
+        }
+        options={
+          <>
+            <OptionGroup title={messages.generalTools.sections.files} fields>
               <FolderPickerRow
-                label={messages.batchReplacement.outputFolder}
-                value={outputFolder}
-                variant="output"
-                onChange={setOutputFolder}
-                historyKey="general_tools:batch_replacement:output_folder"
-                help={messages.batchReplacement.outputFolderHelp}
+                label={text.inputFolder}
+                value={inputFolder}
+                variant="input"
+                onChange={setInputFolder}
+                historyKey="general_tools:batch_replacement:input_folder"
               />
-            )}
+              {replaceOriginals ? null : (
+                <FolderPickerRow
+                  label={text.outputFolder}
+                  value={outputFolder}
+                  variant="output"
+                  onChange={setOutputFolder}
+                  historyKey="general_tools:batch_replacement:output_folder"
+                  help={text.outputFolderHelp}
+                />
+              )}
+              <ToggleSwitch
+                label={text.replaceOriginals}
+                checked={replaceOriginals}
+                onChange={setReplaceOriginals}
+                help={text.replaceOriginalsHelp}
+              />
+            </OptionGroup>
+            <OptionGroup title={text.rulesLabel} help={text.ruleFormats} fields>
+              <FileField
+                label={text.ruleFile}
+                value={ruleFilePath}
+                onChange={setRuleFilePath}
+                chooseLabel={text.chooseRuleFile}
+                onChoose={() => void handleChooseRuleFile()}
+              />
+              <OptionRow
+                icon={<Download size={16} />}
+                label={text.importRules}
+                disabled={!normalizeRuleFilePath(ruleFilePath)}
+                onClick={() => void importRulesFromPath(ruleFilePath)}
+              />
+            </OptionGroup>
+            {activeTaskId ? (
+              <ToolResults
+                text={text}
+                folder={artifacts?.output_folder ?? ""}
+                files={artifacts?.output_files ?? []}
+                report={report ? { label: text.viewReport, onClick: () => setReportOpen(true) } : undefined}
+              >
+                <div className={toolStyles.fact}>
+                  <span>{text.processedFiles}</span>
+                  <span>{NUM.format(completed)} / {NUM.format(total)}</span>
+                </div>
+                {failed > 0 || snapshot.failures.length > 0 ? (
+                  <div className={toolStyles.fact}>
+                    <span>{text.failedFiles}</span>
+                    <span className={toolStyles.bad}>{NUM.format(failed)}</span>
+                  </div>
+                ) : null}
+                {snapshot.failures.length > 0 ? (
+                  <OptionRow
+                    icon={<TriangleAlert size={16} />}
+                    label={`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
+                    opens
+                    onClick={() => setFailedModalOpen(true)}
+                  />
+                ) : null}
+                {artifacts ? (
+                  <>
+                    <div className={toolStyles.fact}>
+                      <span>{text.totalReplacements}</span>
+                      <span>{NUM.format(artifacts.total_replacements)}</span>
+                    </div>
+                    <OptionRow
+                      icon={<Files size={16} />}
+                      label={text.outputFiles}
+                      value={NUM.format(artifacts.output_files.length)}
+                      expanded={filesOpen}
+                      onClick={() => setFilesOpen((open) => !open)}
+                    />
+                    {filesOpen ? (
+                      <ul className={styles.fileList}>
+                        {artifacts.output_files.map((path) => (
+                          <li key={path}>
+                            <CompactPath
+                              value={path}
+                              displayMode="filename"
+                              copyLabel={messages.common.copyPath}
+                              onCopy={copyArtifactPath}
+                            />
+                          </li>
+                        ))}
+                        {artifacts.statistics_json_path ? (
+                          <li>
+                            {text.statisticsFile}{" "}
+                            <CompactPath
+                              value={artifacts.statistics_json_path}
+                              displayMode="filename"
+                              copyLabel={messages.common.copyPath}
+                              onCopy={copyArtifactPath}
+                            />
+                          </li>
+                        ) : null}
+                      </ul>
+                    ) : null}
+                  </>
+                ) : null}
+              </ToolResults>
+            ) : null}
+          </>
+        }
+        actions={
+          <>
+            <Button variant="quiet" onClick={handleStop} disabled={!isRunning || !activeTaskId}>
+              {text.stop}
+            </Button>
+            <Button onClick={handleExecute} disabled={isRunning || rules.length === 0 || !inputFolder}>
+              {text.execute}
+            </Button>
+          </>
+        }
+      >
+        {isRunning ? (
+          <div className={styles.running}>
+            <ToolProgress percent={overallPercent} />
+            {ruleProgress ? (
+              <div className={styles.currentRule}>
+                <span>
+                  {format(text.currentRule, {
+                    file: NUM.format(ruleProgress.file_index),
+                    files: NUM.format(ruleProgress.file_total),
+                  })}
+                </span>
+                <span className={styles.currentRuleText}>{ruleProgress.src} → {ruleProgress.dst}</span>
+                <span>{NUM.format(ruleProgress.rule_position)} / {NUM.format(ruleProgress.rule_total)}</span>
+              </div>
+            ) : null}
           </div>
-          <div className={styles.replaceOriginals}>
-            <ToggleSwitch
-              label={messages.batchReplacement.replaceOriginals}
-              checked={replaceOriginals}
-              onChange={setReplaceOriginals}
-              help={messages.batchReplacement.replaceOriginalsHelp}
-            />
-          </div>
-        </Panel>
-
-        <EpubToolStage>
-          <Panel
-            label={messages.batchReplacement.rulesLabel}
-          >
-        <div className={styles.ruleImportRow}>
-          <label className={styles.ruleField}>
-            <span>{messages.batchReplacement.ruleFile}</span>
-            <input
-              value={ruleFilePath}
-              onChange={(event) => setRuleFilePath(event.target.value)}
-              placeholder={messages.batchReplacement.ruleFilePlaceholder}
-              spellCheck={false}
-            />
-          </label>
-          <Button variant="ghost" onClick={handleChooseRuleFile}>
-            {messages.batchReplacement.chooseRuleFile}
-          </Button>
-          <Button
-            onClick={() => void importRulesFromPath(ruleFilePath)}
-            disabled={!normalizeRuleFilePath(ruleFilePath)}
-          >
-            {messages.batchReplacement.importRules}
-          </Button>
-        </div>
+        ) : null}
         {rules.length === 0 ? (
-          <div className={styles.empty}>
-            {messages.batchReplacement.noRules}
-          </div>
+          <ToolEmpty>{text.noRules}</ToolEmpty>
         ) : (
           <>
-            {searchOpen ? (
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                autoFocus
-                style={{
-                  width: "100%",
-                  marginTop: 8,
-                  padding: "8px 12px",
-                  border: "1px solid var(--hairline-strong)",
-                  borderRadius: 8,
-                  font: "inherit",
-                  fontSize: 13,
-                  background: "var(--panel)",
-                }}
-              />
+            <RuleToolbar
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+              summary={format(text.ruleCount, { n: NUM.format(rules.length) })}
+            />
+            {warnings.length > 0 || issues.length > 0 ? (
+              <div className={styles.problems}>
+                {warnings.slice(0, MESSAGE_LIST_LIMIT).map((w, i) => (
+                  <div key={i}>line {w.line_number}: {w.message}</div>
+                ))}
+                {issues.slice(0, MESSAGE_LIST_LIMIT).map((issue, i) => (
+                  <div key={`issue-${i}`} className={toolStyles.warning}>
+                    <code>{issue.code}</code> · rule #{issue.rule_index}: {issue.message}
+                  </div>
+                ))}
+              </div>
             ) : null}
-            {ruleTable}
+            <div className={styles.rules}>{ruleTable}</div>
           </>
         )}
-        {warnings.length > 0 ? (
-          <div className={styles.warnings}>
-            {warnings.slice(0, MESSAGE_LIST_LIMIT).map((w, i) => (
-              <div key={i}>
-                line {w.line_number}: {w.message}
-              </div>
-            ))}
-          </div>
-        ) : null}
-        {issues.length > 0 ? (
-          <div className={styles.issues}>
-            {issues.slice(0, MESSAGE_LIST_LIMIT).map((issue, i) => (
-              <div key={i}>
-                <code>{issue.code}</code> · rule #{issue.rule_index}:{" "}
-                {issue.message}
-              </div>
-            ))}
-          </div>
-        ) : null}
-          </Panel>
-
-      {activeTaskId ? (
-        <Panel label={messages.batchReplacement.progressLabel}>
-          <div className={styles.progressGrid}>
-            <Stat
-              label={messages.batchReplacement.statusLabel}
-              value={snapshot.status}
-            />
-            <Stat
-              label={messages.batchReplacement.processedFiles}
-              value={`${NUM.format(completed)} / ${NUM.format(total)} (${percent}%)`}
-            />
-            <Stat
-              label={messages.batchReplacement.failedFiles}
-              value={NUM.format(failed)}
-            />
-          </div>
-          <div className={styles.progressBlock}>
-            <div
-              className={styles.progressTrack}
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={overallPercent}
-            >
-              <div className={styles.progressFill} style={{ width: `${overallPercent}%` }} />
-            </div>
-            <span className={styles.progressPercent}>{overallPercent}%</span>
-          </div>
-          {ruleProgress ? (
-            <div className={styles.currentRule}>
-              <span className={styles.currentRuleLabel}>
-                {format(messages.batchReplacement.currentRule, {
-                  file: NUM.format(ruleProgress.file_index),
-                  files: NUM.format(ruleProgress.file_total),
-                })}
-              </span>
-              <span className={styles.currentRuleText}>
-                {ruleProgress.src} → {ruleProgress.dst}
-              </span>
-              <span className={styles.currentRuleCount}>
-                {NUM.format(ruleProgress.rule_position)} / {NUM.format(ruleProgress.rule_total)}
-              </span>
-            </div>
-          ) : null}
-          {snapshot.failures.length > 0 ? (
-            <div className={styles.failures}>
-              <Button
-                variant="ghost"
-                onClick={() => setFailedModalOpen(true)}
-              >
-                {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
-              </Button>
-            </div>
-          ) : null}
-        </Panel>
-      ) : null}
-
-      {artifacts ? (
-        <Panel label={messages.batchReplacement.artifactsLabel}>
-          <div className={styles.artifactSummary}>
-            <Stat
-              label={messages.batchReplacement.totalReplacements}
-              value={NUM.format(artifacts.total_replacements)}
-            />
-            <Stat
-              label={messages.batchReplacement.outputFiles}
-              value={NUM.format(artifacts.output_files.length)}
-            />
-          </div>
-          <div className={styles.artifactActions}>
-            <Button
-              variant="ghost"
-              onClick={() =>
-                void openOutputFolder(artifacts.output_folder, setArtifactFeedback)
-              }
-            >
-              {messages.batchReplacement.openOutputFolder}
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={() =>
-                void copyOutputPaths(
-                  artifacts.output_files,
-                  messages.batchReplacement.copyOutputPathsDone,
-                  setArtifactFeedback,
-                )
-              }
-              disabled={artifacts.output_files.length === 0}
-            >
-              {messages.batchReplacement.copyOutputPaths}
-            </Button>
-            {artifactFeedback ? (
-              <span className={styles.artifactFeedback}>{artifactFeedback}</span>
-            ) : null}
-          </div>
-          {artifacts.output_files.length > 0 ? (
-            <ul className={styles.artifactList}>
-              {artifacts.output_files.map((path) => (
-                <li key={path}>
-                  <CompactPath
-                    value={path}
-                    asCode
-                    copyLabel={messages.common.copyPath}
-                    onCopy={copyArtifactPath}
-                  />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className={styles.empty}>
-              {messages.batchReplacement.noArtifacts}
-            </div>
-          )}
-          {artifacts.statistics_json_path ? (
-            <div className={styles.statsLine}>
-              <span>{messages.batchReplacement.statisticsFile}:</span>
-              <CompactPath
-                value={artifacts.statistics_json_path}
-                asCode
-                copyLabel={messages.common.copyPath}
-                onCopy={copyArtifactPath}
-              />
-            </div>
-          ) : null}
-          {reportError ? (
-            <div className={styles.statsLine}>
-              <code>{reportError.code}</code> {reportError.message}
-            </div>
-          ) : null}
-        </Panel>
-      ) : null}
-        </EpubToolStage>
-
-        <EpubToolActionDock
-          statusLabel={messages.batchReplacement.statusLabel}
-          status={
-            <strong className={styles.dockStatus}>
-              {activeTaskId
-                ? `${snapshot.status} · ${NUM.format(completed)} / ${NUM.format(total)}`
-                : `${NUM.format(rules.length)} · ${messages.batchReplacement.rulesLabel}`}
-              {report ? (
-                <Button size="sm" variant="ghost" onClick={() => setReportOpen(true)}>
-                  {messages.batchReplacement.viewReport}
-                </Button>
-              ) : null}
-            </strong>
-          }
-          actions={
-            <>
-              <Button
-                onClick={handleExecute}
-                disabled={isRunning || rules.length === 0 || !inputFolder}
-              >
-                {messages.batchReplacement.execute}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={handleStop}
-                disabled={!isRunning || !activeTaskId}
-              >
-                {messages.batchReplacement.stop}
-              </Button>
-            </>
-          }
-          error={
-            actionError ? (
-              <span className={styles.actionError}>
-                <code>{actionError.code}</code> {actionError.message}
-              </span>
-            ) : null
-          }
-        />
-      </EpubToolWorkspace>
+      </ToolLayout>
 
       {failedModalOpen ? (
         <FailedSubtasksModal
@@ -738,53 +619,6 @@ export function BatchReplacementPage() {
         />
       ) : null}
     </>
-  );
-}
-
-async function openOutputFolder(
-  folder: string,
-  setFeedback: (message: string | null) => void,
-) {
-  try {
-    await dialogsBridge.openDirectory(folder);
-    setFeedback(null);
-  } catch (error) {
-    setFeedback(
-      BridgeError.isBridgeError(error)
-        ? `${error.code}: ${error.message}`
-        : String(error),
-    );
-  }
-}
-
-async function copyOutputPaths(
-  paths: string[],
-  successMessage: string,
-  setFeedback: (message: string | null) => void,
-) {
-  try {
-    await navigator.clipboard.writeText(paths.join("\n"));
-    setFeedback(successMessage);
-  } catch (error) {
-    setFeedback(
-      BridgeError.isBridgeError(error)
-        ? `${error.code}: ${error.message}`
-        : String(error),
-    );
-  }
-}
-
-interface StatProps {
-  label: string;
-  value: string;
-}
-
-function Stat({ label, value }: StatProps) {
-  return (
-    <div className={styles.stat}>
-      <span className={styles.statLabel}>{label}</span>
-      <span className={styles.statValue}>{value}</span>
-    </div>
   );
 }
 
@@ -817,32 +651,55 @@ function replacementColumns(
     {
       key: "regex",
       label: labels.regex,
-      width: "0.6fr",
+      width: "56px",
       align: "center",
       render: (rule, index) => (
-        <input
-          type="checkbox"
-          checked={rule.regex}
-          onChange={() => updateRule(index, { regex: !rule.regex })}
-          onClick={(e) => e.stopPropagation()}
-        />
+        <RuleFlag
+          label={labels.regex}
+          on={rule.regex}
+          onToggle={() => updateRule(index, { regex: !rule.regex })}
+        >
+          .*
+        </RuleFlag>
       ),
     },
     {
       key: "case_sensitive",
       label: labels.caseSensitive,
-      width: "0.7fr",
+      width: "88px",
       align: "center",
       render: (rule, index) => (
-        <input
-          type="checkbox"
-          checked={rule.case_sensitive}
-          onChange={() =>
-            updateRule(index, { case_sensitive: !rule.case_sensitive })
-          }
-          onClick={(e) => e.stopPropagation()}
-        />
+        <RuleFlag
+          label={labels.caseSensitive}
+          on={rule.case_sensitive}
+          onToggle={() => updateRule(index, { case_sensitive: !rule.case_sensitive })}
+        >
+          Aa
+        </RuleFlag>
       ),
     },
   ];
+}
+
+function RuleFlag({ label, on, onToggle, children }: {
+  label: string;
+  on: boolean;
+  onToggle: () => void;
+  children: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={`${styles.flag} ${on ? styles.flagOn : ""}`.trim()}
+      title={label}
+      aria-label={label}
+      aria-pressed={on}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+    >
+      {children}
+    </button>
+  );
 }

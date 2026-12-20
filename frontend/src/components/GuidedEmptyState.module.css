@@ -2,53 +2,39 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  padding: 12px 14px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-inset);
-  background: var(--panel-soft);
-  color: var(--ink);
+  gap: 24px;
+  padding: 16px 0;
 }
 
 .copy {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
 .label {
   color: var(--muted);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-size: var(--text-xs);
 }
 
 .copy h3 {
   margin: 0;
   color: var(--ink);
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
-  letter-spacing: 0;
 }
 
 .copy p {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.55;
 }
 
-.extra {
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
-@media (max-width: 760px) {
-  .root {
-    align-items: flex-start;
-    flex-direction: column;
-  }
+.actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
 }

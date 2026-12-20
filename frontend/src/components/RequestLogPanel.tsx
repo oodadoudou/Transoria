@@ -1,3 +1,4 @@
+import { List, RefreshCw, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   glossaryBridge,
@@ -12,6 +13,7 @@ import type {
 } from "@/bridge/types";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useMessages } from "@/locales";
+import { IconButton } from "@/components/IconButton";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { classifyFailure } from "./failureType";
@@ -85,12 +87,12 @@ export function RequestLogPanel({
   kind,
   taskId,
   taskStatus,
-  launcherVariant = "default",
+  launcher = "switch",
 }: {
   kind: RequestLogKind;
   taskId: string | null;
   taskStatus?: TaskStatus | null;
-  launcherVariant?: "default" | "bare";
+  launcher?: "switch" | "icon";
 }) {
   const messages = useMessages();
   const copy = messages.requestLog;
@@ -243,18 +245,17 @@ export function RequestLogPanel({
 
   return (
     <>
-      <section
-        className={`${styles.launcher} ${
-          launcherVariant === "bare" ? styles.launcherBare : ""
-        }`.trim()}
-        aria-label={copy.title}
-      >
+      {launcher === "icon" ? (
+        <IconButton label={copy.title} onClick={() => handleToggle(true)}>
+          <List size={16} />
+        </IconButton>
+      ) : (
         <ToggleSwitch
           label={copy.toggle}
           checked={visible}
           onChange={handleToggle}
         />
-      </section>
+      )}
 
       {visible ? (
         <ModalOverlay
@@ -270,21 +271,19 @@ export function RequestLogPanel({
                 <h2>{copy.title}</h2>
               </div>
               <div className={styles.actions}>
-                <button
-                  type="button"
-                  className={styles.refresh}
+                <IconButton
+                  label={loading ? copy.loading : copy.refresh}
                   onClick={() => void loadEvents()}
                   disabled={loading}
                 >
-                  {loading ? copy.loading : copy.refresh}
-                </button>
-                <button
-                  type="button"
-                  className={styles.closeButton}
+                  <RefreshCw size={16} />
+                </IconButton>
+                <IconButton
+                  label={copy.close}
                   onClick={() => setVisible(false)}
                 >
-                  {copy.close}
-                </button>
+                  <X size={16} />
+                </IconButton>
               </div>
             </div>
 
@@ -470,7 +469,7 @@ export function RequestLogPanel({
                                 <td>
                                   <button
                                     type="button"
-                                    className={styles.responseButton}
+                                    className={styles.copyButton}
                                     onClick={() =>
                                       setExpanded((current) => ({
                                         ...current,

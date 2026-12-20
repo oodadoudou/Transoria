@@ -1,3 +1,6 @@
+import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { askConfirm } from "@/components/confirm";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   assistantBridge,
@@ -9,8 +12,24 @@ import {
   type AssistantUncertainty,
   type TextProposal,
 } from "@/bridge";
-import { Check, Logs, MessageCircleQuestion } from "lucide-react";
-import { EditIcon, PlusIcon } from "@/components/Icon";
+import {
+  BookOpen,
+  Check,
+  ClipboardList,
+  Gauge,
+  History,
+  MessageCircleQuestion,
+  PanelRight,
+  PencilLine,
+  Plus,
+  SlidersHorizontal,
+  UserRound,
+  CircleHelp,
+} from "lucide-react";
+import { Button } from "@/components/Button";
+import { HelpTip } from "@/components/HelpTip";
+import { IconButton } from "@/components/IconButton";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { format, useMessages } from "@/locales";
 import { useModelProfiles, useModelProfilesStore } from "@/store/useModelProfilesStore";
@@ -23,9 +42,11 @@ import { Chat } from "./Chat";
 import { RequestHistory } from "./RequestHistory";
 import { ProgressPlan } from "./ProgressPlan";
 import { Composer } from "./Composer";
+import { JobStatus } from "./JobStatus";
+import { OptionControl, OptionGroup, OptionRow } from "@/components/Options";
 import { BackupDialog, CheckpointDialog, ChangesDialog, RefusalsDialog, ContextDialog, compactNumber } from "./Dialogs";
 import { localId } from "./ProposalCard";
-import { Proposals } from "./Proposals";
+import { Proposals, type ReviewOutline } from "./Proposals";
 import { Sessions } from "./Sessions";
 import { Sources, parsePathsInput } from "./Sources";
 import { TextModal } from "./TextModal";
@@ -34,13 +55,14 @@ import { mergePrompts, reviewMode } from "./reviewMode";
 import { proposalCounts, reviewLabel, readReviewView, saveReviewView, type ReviewTab } from "./reviewView";
 import styles from "./AssistantPage.module.css";
 
-type Dialog = "requests" | "refusals" | "proposals" | "changes" | "context" | "instructions" | "identity" | null;
+type Dialog = "requests" | "refusals" | "changes" | "context" | "instructions" | "identity" | null;
 type Pending =
   | { sessionId: string; action: "questions"; rows: AssistantUncertainty[] }
   | { sessionId: string; action: "accept"; ids: string[]; dst?: string; expectedDst?: string }
   | { sessionId: string; action: "edit"; uid: string; dst: string };
 
-const SLOW_REPLY_SECONDS = 120;
+const OPTIONS_KEY = "transoria.assistant.options";
+const OPTIONS_MIN_WIDTH = 1120;
 
 function saveAssistant<K extends keyof AssistantSettings>(key: K, value: AssistantSettings[K]) {
   const store = useSettingsStore.getState();
@@ -53,15 +75,14 @@ async function reloadTranslationSettings() {
   useSettingsStore.getState().applyModuleFromBridge("translation", all.translation);
 }
 
-function ContextRing({ share }: { share: number }) {
-  const radius = 7;
-  const length = 2 * Math.PI * radius;
-  return (
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" className={styles.ring}>
-      <circle cx="9" cy="9" r={radius} />
-      <circle cx="9" cy="9" r={radius} data-fill="true" strokeDasharray={`${length * share} ${length}`} />
-    </svg>
-  );
+function storedOptionsOpen(): boolean {
+  try {
+    const saved = localStorage.getItem(OPTIONS_KEY);
+    if (saved) return saved === "open";
+  } catch {
+    // Without storage the window width decides.
+  }
+  return typeof window === "undefined" || window.innerWidth >= OPTIONS_MIN_WIDTH;
 }
 
 export function TermPrompt({ item, busy, onConfirm, onLater }: {
@@ -80,33 +101,31 @@ export function TermPrompt({ item, busy, onConfirm, onLater }: {
       event.preventDefault();
       if (!busy && value.trim()) onConfirm(value.trim());
     }}>
-      <header>
-        <strong aria-live="polite">{item.question}</strong>
-        <span title={item.work || item.source_label}>{item.work || item.source_label}</span>
-        <AskButton threadKey={"question:" + item.id + ":" + item.segment_id} />
-      </header>
-      {item.reason && <p>{item.reason}</p>}
-      <div className={styles.termOptions}>
-        {options.map(({ text = "", count, src, dst, before, after }) => (
-          <button type="button" key={text} aria-pressed={text === value} onClick={() => setValue(text)}>
-            <strong>{text}{!!count && <span>{format(m.opCount, { n: count })}</span>}</strong>
-            {src && <span>{src}</span>}
-            {dst && <span>
-              {text === value && before && <small>{before}</small>}
-              {dst.split(text).map((part, index) => <Fragment key={index}>{index > 0 && <mark>{text}</mark>}{part}</Fragment>)}
-              {text === value && after && <small>{after}</small>}
-            </span>}
-          </button>
-        ))}
-      </div>
-      <div className={styles.termChoices}>
-        <div className={styles.termActions}>
-          <input aria-label={m.termDst} value={value} onChange={event => setValue(event.target.value)} />
-          <button type="button" disabled={busy} onClick={onLater}>{m.termLater}</button>
-          <button type="submit" disabled={busy || !value.trim()}>
-            <span><Check size={15} aria-hidden="true" />{m.decideTerm}</span>
-          </button>
+      <div className={styles.termEvidence}>
+        <header>
+          <strong aria-live="polite">{item.question}</strong>
+          <span title={item.work || item.source_label}>{item.work || item.source_label}</span>
+          <AskButton threadKey={"question:" + item.id + ":" + item.segment_id} />
+        </header>
+        {item.reason && <p>{item.reason}</p>}
+        <div className={styles.termOptions}>
+          {options.map(({ text = "", count, src, dst, before, after }) => (
+            <button type="button" key={text} aria-pressed={text === value} onClick={() => setValue(text)}>
+              <strong>{text}{!!count && <span>{format(m.opCount, { n: count })}</span>}</strong>
+              {src && <span>{src}</span>}
+              {dst && <span>
+                {text === value && before && <small>{before}</small>}
+                {dst.split(text).map((part, index) => <Fragment key={index}>{index > 0 && <mark>{text}</mark>}{part}</Fragment>)}
+                {text === value && after && <small>{after}</small>}
+              </span>}
+            </button>
+          ))}
         </div>
+      </div>
+      <div className={styles.termActions}>
+          <input aria-label={m.termDst} value={value} onChange={event => setValue(event.target.value)} />
+          <Button variant="ghost" disabled={busy} onClick={onLater}>{m.termLater}</Button>
+          <Button type="submit" icon={<Check size={16} />} disabled={busy || !value.trim()}>{m.decideTerm}</Button>
       </div>
     </form>
   );
@@ -140,11 +159,17 @@ export function AssistantPage() {
   }, []);
   const [wholeBook, setWholeBook] = useState(false);
   const [taskBudget, setTaskBudget] = useState("");
-  const [resumeBudget, setResumeBudget] = useState("");
   const [discussion, setDiscussion] = useState<{ owner: string; key: string; initial: string } | null>(null);
   const discussionDrafts = useRef(new Map<string, string>());
   const [draft, setDraft] = useState("");
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [outline, setOutline] = useState<ReviewOutline>([]);
+  const narrow = useMediaQuery("(max-width: 1080px)");
+  const [pinned, setPinned] = useState(storedOptionsOpen);
+  const [flyout, setFlyout] = useState(false);
+  const optionsOpen = narrow ? flyout : pinned;
+  useEscapeKey(() => setFlyout(false), narrow && flyout);
   const [picker, setPicker] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [version, setVersion] = useState(0);
@@ -206,7 +231,8 @@ export function AssistantPage() {
     setNotice(null);
     const view = session.sessionId ? readReviewView(session.sessionId) : null;
     setReviewTab(view?.tab ?? "proposals");
-    setDialog((current) => current === "identity" ? current : view?.open ? "proposals" : null);
+    setReviewOpen(view?.open ?? false);
+    setDialog((current) => current === "identity" ? current : null);
     void loadProposals();
     void loadUncertainties();
   }, [session.sessionId, loadProposals, loadUncertainties]);
@@ -323,9 +349,9 @@ export function AssistantPage() {
     if (id) void act(() => assistantBridge.undo(id, { change_ids: changeIds })).then(session.catchUp);
   };
 
-  const rewind = (seq: number) => {
+  const rewind = async (seq: number) => {
     const id = session.sessionId;
-    if (!id || !window.confirm(m.confirmRewind)) return;
+    if (!id || !(await askConfirm(m.confirmRewind))) return;
     void act(() => assistantBridge.undo(id, { after_seq: seq })).then(session.catchUp);
   };
 
@@ -404,7 +430,8 @@ export function AssistantPage() {
     else if (!counts.accepted) filter = "rejected";
     saveReviewView(session.sessionId, { open: true, tab: next, ...(next === "proposals" && { filter }) });
     setReviewTab(next);
-    setDialog("proposals");
+    setFlyout(false);
+    setReviewOpen(true);
   };
 
   const addDroppedPaths = useCallback(
@@ -474,21 +501,75 @@ export function AssistantPage() {
   const refusals = job?.refusals;
   const ownsJob = !!job && session.activity?.kind === "job" && session.activity.job_id === job.id;
   const chatStart = session.activity?.kind === "chat" ? session.activity.from_seq : undefined;
-  const silence = session.doing.silent_seconds ?? 0;
-  let jobStatusLabel = job
-    ? {
-        running: messages.status.running,
-        paused: messages.status.paused,
-        completed: messages.status.completed,
-        partial: m.jobPartial,
-        pending_confirm: m.jobPendingConfirm,
-        cancelled: m.jobCancelled,
-      }[job.status]
-    : "";
-  if (session.running && ownsJob && (session.stopping || job.pause_reason === "term_confirmation")) jobStatusLabel = messages.status.pausing;
-  else if (ownsJob && job.status === "paused" && session.doing.what === "loading") jobStatusLabel = m.loading;
-  else if (ownsJob && job.status === "running" && silence >= SLOW_REPLY_SECONDS)
-    jobStatusLabel = format(m.awaitingMinutes, { n: Math.floor(silence / 60) });
+  // A floating panel must not cover an incoming decision or change the wide layout.
+  useEffect(() => setFlyout(false), [narrow, termPrompt?.id, session.sessionId]);
+  const toggleOptions = () => {
+    if (narrow) {
+      setFlyout(open => !open);
+      return;
+    }
+    setPinned(!optionsOpen);
+    try {
+      localStorage.setItem(OPTIONS_KEY, optionsOpen ? "closed" : "open");
+    } catch {
+      // Only the remembered position is lost.
+    }
+  };
+  const closeReview = () => {
+    if (session.sessionId) saveReviewView(session.sessionId, { open: false });
+    setReviewOpen(false);
+  };
+  const showSection = (key: string) => {
+    setFlyout(false);
+    document.querySelector(`[data-review-list] [data-section="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "start" });
+  };
+  const reviewing = reviewOpen && !!session.sessionId;
+  const planned = chatStart !== undefined || (!!job && (!session.running || ownsJob) && job.units.length > 0);
+  const headerActions = (
+    <div className={styles.headerActions}>
+      {session.sessionId ? (
+        <IconButton label={m.askAgain} onClick={() => openDiscussion("")}>
+          <MessageCircleQuestion size={16} />
+        </IconButton>
+      ) : null}
+      <Sessions
+        sessions={session.sessions}
+        activeId={session.sessionId}
+        activeRunning={session.running}
+        onSelect={session.selectSession}
+        onRename={(id, value) => void session.rename(id, value)}
+        onDelete={(ids) => void session.remove(ids)}
+      />
+      <IconButton label={m.newSession} disabled={!session.sessionId} onClick={session.newSession}>
+        <Plus size={16} />
+      </IconButton>
+      <IconButton
+        label={optionsOpen ? m.options.hide : m.options.show}
+        data-options-toggle
+        aria-expanded={optionsOpen}
+        className={!optionsOpen && reviewTotal > 0 ? styles.waiting : undefined}
+        onClick={toggleOptions}
+      >
+        <PanelRight size={16} />
+      </IconButton>
+    </div>
+  );
+
+  const jobStatus = (onExpand?: () => void) => job ? (
+    <JobStatus
+      key={job.id}
+      job={job}
+      owned={ownsJob}
+      running={session.running}
+      stopping={session.stopping}
+      doing={session.doing}
+      waitingForTerms={termQuestions.length > 0}
+      onAction={(action, extra) => void session.runJobAction(action, extra)}
+      onRefusals={() => setDialog("refusals")}
+      onContinueDeep={deepReview && model && !busy ? () => void send(deepReview.text) : undefined}
+      onExpand={onExpand}
+    />
+  ) : null;
 
   return (
     <div
@@ -503,178 +584,20 @@ export function AssistantPage() {
       onDrop={(event) => void handleDrop(event)}
     >
       <DiscussionContext.Provider value={openDiscussion}>
-      <section className={styles.chat} data-confirming={termQuestions.length > 0 || undefined}>
+      <div className={styles.main} onPointerDown={event => {
+        if (flyout && !(event.target as Element).closest("[data-options-toggle]")) setFlyout(false);
+      }}>
+      <section
+        className={styles.chat}
+        data-confirming={termQuestions.length > 0 || undefined}
+        {...(reviewing ? { inert: "" } : {})}
+      >
         <header className={styles.header}>
-          <h2 className={styles.title} title={title}>
+          <h1 className={styles.title} title={title}>
             {title}
-          </h2>
-          <span className={styles.headerActions}>
-            {session.sessionId ? (
-              <>
-                <button
-                  type="button"
-                  className={styles.headerButton}
-                  title={`${m.contextWindow} ${compactNumber(session.context.tokens)} / ${compactNumber(session.context.window)}`}
-                  aria-label={m.contextWindow}
-                  onClick={() => setDialog("context")}
-                >
-                  <ContextRing share={share} />
-                  <span>{Math.round(share * 100)}%</span>
-                </button>
-                <button type="button" className={styles.headerButton} title={m.askAgain} aria-label={m.askAgain}
-                  onClick={() => openDiscussion("")}><MessageCircleQuestion size={16} /></button>
-                <button type="button" className={styles.headerButton} onClick={() => setDialog("requests")}
-                  aria-label={messages.requestLog.title} title={messages.requestLog.title}><Logs size={16} /></button>
-                <button type="button" className={styles.headerButton} onClick={() => setDialog("changes")}>
-                  {m.changes}
-                </button>
-              </>
-            ) : null}
-            <button
-              type="button"
-              className={`${styles.headerButton} ${reviewTotal > 0 ? styles.headerButtonActive : ""}`.trim()}
-              disabled={!session.sessionId}
-              onClick={() => openReview()}
-            >
-              {openUncertainties ? (pendingCount ? m.reviewHub : m.uncertainties) : pendingCount ? m.proposals : reviewTitle}
-              {reviewTotal > 0 ? <span className={styles.badge}>{reviewTotal}</span> : null}
-            </button>
-            <span className={styles.headerDivider} aria-hidden="true" />
-            <button
-              type="button"
-              className={`${styles.headerButton} ${identity ? styles.headerButtonActive : ""}`.trim()}
-              aria-label={m.identity}
-              title={m.identity}
-              disabled={identity === null}
-              onClick={() => {
-                setIdentityError(null);
-                setDialog("identity");
-              }}
-            >
-              <EditIcon size={15} />
-            </button>
-            <Sessions
-              sessions={session.sessions}
-              activeId={session.sessionId}
-              activeRunning={session.running}
-              onSelect={session.selectSession}
-              onRename={(id, value) => void session.rename(id, value)}
-              onDelete={(ids) => void session.remove(ids)}
-            />
-            <button
-              type="button"
-              className={styles.headerButton}
-              aria-label={m.newSession}
-              title={m.newSession}
-              disabled={!session.sessionId}
-              onClick={session.newSession}
-            >
-              <PlusIcon size={15} />
-            </button>
-          </span>
+          </h1>
+          {headerActions}
         </header>
-        <Sources
-          sources={session.sources}
-          ambiguousWorks={session.ambiguousWorks}
-          disabled={session.running}
-          onRelations={session.sessionId ? async (original, next) => {
-            await session.changeRelations(original, next);
-            void loadProposals();
-            void loadUncertainties();
-          } : undefined}
-          onChange={(next, ambiguous) => {
-            void session.changeSources(next).then(loadProposals);
-            if (!session.sessionId && ambiguous) session.setAmbiguousWorks(ambiguous);
-          }}
-          onRelocate={(sourceId, path, confirmVersionChange) =>
-            session.relocateSource(sourceId, path, confirmVersionChange)
-          }
-          onError={setNotice}
-        />
-        {job ? (
-          <div className={styles.jobStrip}>
-            <div className={styles.jobStripMain}>
-              <span className={styles.jobStatus}>{job.sampling ? m.sampleJob : m.wholeBookJob} · {jobStatusLabel}</span>
-              <span className={styles.jobProgress}>
-                {format(m.jobUnits, { done: job.counts.done, total: job.counts.total })}
-                {job.counts.failed > 0 && " · " + format(m.jobIncompleteRanges, { n: job.counts.failed })}
-              </span>
-              {job.status === "paused" && job.pause_reason !== "user_paused" && job.pause_reason !== "term_confirmation" && job.recovery_hint && (
-                <span className={styles.jobCurrent}>{job.pause_reason === "output_limit" ? m.jobOutputPaused : job.recovery_hint}</span>
-              )}
-              <span className={styles.jobCoverage}>
-                {[
-                  !!job.coverage.scanned_books.length && format(m.coverageScanned, { n: job.coverage.scanned_books.length }),
-                  !!job.coverage.read_total && format(m.coverageRead, { n: job.coverage.read_total }),
-                  job.sampling?.rate && format(m.sampleRate, { rate: job.sampling.rate }),
-                  job.sampling ? format(m.sampleProgress, {
-                    done: job.sampling.reviewed, planned: job.sampling.planned, checked: job.sampling.checked, total: job.sampling.total,
-                  }) : format(m.coverageReviewed, { n: [job.coverage.reviewed_total, job.units.reduce((n, unit) => n + unit.segment_count, 0)].join("/") }),
-                  !!job.inherited && format(m.sampleReused, { n: job.inherited }),
-                  !!refusals?.edited && format(m.refusedEdited, { n: refusals.edited }),
-                  !!refusals?.skipped && format(m.refusedSkipped, { n: refusals.skipped }),
-                ].filter(Boolean).join(" · ")}
-              </span>
-            </div>
-            <span className={styles.jobStripActions}>
-              {refusals && (refusals.open + refusals.edited + refusals.skipped > 0) && (
-                <button type="button" className={styles.jobBtn} onClick={() => setDialog("refusals")}>
-                  {refusals.open ? format(m.refusedOpen, { n: refusals.open }) : m.refusedHandled}
-                </button>
-              )}
-              {ownsJob && job.status === "running" && !session.stopping ? (
-                <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("pause")}>
-                  {m.jobPause}
-                </button>
-              ) : null}
-              {!session.running && !termQuestions.length && job.status === "paused" && job.pause_reason === "target_changed" ? (
-                <button
-                  type="button"
-                  className={styles.jobBtnPrimary}
-                  onClick={() => void session.runJobAction("confirm_version_change")}
-                >
-                  {m.confirmVersionChange}
-                </button>
-              ) : !session.running && !termQuestions.length && job.pause_reason === "budget_exceeded" ? (
-                <>
-                  <label>{m.jobBudget}
-                  <input type="number" min={job.tokens_used + 1} value={resumeBudget}
-                    onChange={(event) => setResumeBudget(event.target.value)} /></label>
-                  <button type="button" className={styles.jobBtnPrimary}
-                    disabled={!Number.isSafeInteger(Number(resumeBudget)) || Number(resumeBudget) <= job.tokens_used}
-                    onClick={() => void session.runJobAction("resume", { budget_tokens: Number(resumeBudget) })}>
-                    {m.jobResume}
-                  </button>
-                </>
-              ) : !session.running && !termQuestions.length && job.status === "paused" && (job.counts.pending > 0 || job.pause_reason === "term_confirmation" || job.pause_reason === "checkpoint_write") ? (
-                <button type="button" className={styles.jobBtnPrimary} onClick={() => void session.runJobAction("resume")}>
-                  {m.jobResume}
-                </button>
-              ) : null}
-              {!session.running && !termQuestions.length && job.retryable !== false && job.counts.failed > 0 && (job.status === "partial" || (job.status === "paused" && !job.counts.pending && job.pause_reason === "user_paused")) ? (
-                <button type="button" className={styles.jobBtn} onClick={() => void session.runJobAction("retry_failed")}>
-                  {m.jobRetryFailed}
-                </button>
-              ) : null}
-              {!session.running && !termQuestions.length && deepReview && job.sampling && job.sampling.reviewed > 0 &&
-                job.sampling.reviewed < job.sampling.total && ["paused", "partial", "completed"].includes(job.status) && (
-                <button type="button" className={styles.jobBtn} disabled={!model || busy}
-                  onClick={() => void send(deepReview.text)}>{m.sampleContinue}</button>
-              )}
-              {!session.running && reviewTotal > 0 ? (
-                <button type="button" className={styles.jobBtn} onClick={() => openReview(pendingCount ? "proposals" : "uncertainties")}>
-                  {m.openReview}
-                </button>
-              ) : null}
-            </span>
-          </div>
-        ) : null}
-        {chatStart !== undefined ? (
-          <ProgressPlan key={`chat-${session.sessionId}-${chatStart}`} events={session.events}
-            chatStart={chatStart} doing={session.doing} stopping={session.stopping} />
-        ) : job && (!session.running || ownsJob) && job.units.length > 0 ? (
-          <ProgressPlan key={`${job.id}-${ownsJob}`} job={job} active={ownsJob} />
-        ) : null}
         <div className={styles.scroll} ref={scrollRef}>
           <Chat
             events={session.events}
@@ -701,6 +624,7 @@ export function AssistantPage() {
           />
         </div>
         <div className={styles.composerWrap}>
+          {!optionsOpen && job && (refusals?.open || !["completed", "cancelled"].includes(job.status)) ? jobStatus(toggleOptions) : null}
           {message && <p role={success ? "status" : "alert"} className={success ? styles.successNotice : styles.error}>{message}</p>}
           <Composer
             confirmation={termPrompt ? (
@@ -710,15 +634,11 @@ export function AssistantPage() {
                 })}
                 onLater={() => setDeferredTerms(current => [...current, termPrompt.id])} />
             ) : termQuestions.length > 0 && (
-              <button type="button" className={styles.termReopen} onClick={() => setDeferredTerms([])}>
+              <Button variant="ghost" className={styles.termReopen} onClick={() => setDeferredTerms([])}>
                 {m.decideTerm} ({termQuestions.length})
-              </button>
+              </Button>
             )}
             draft={draft}
-            wholeBook={wholeBook}
-            onWholeBook={setWholeBook}
-            budget={taskBudget}
-            onBudget={setTaskBudget}
             onDraft={setDraft}
             onSubmit={() => {
               if (!draft.trim()) return;
@@ -742,26 +662,97 @@ export function AssistantPage() {
           />
         </div>
       </section>
-      {dialog === "proposals" && session.sessionId ? (
+      {reviewing && session.sessionId ? (
         <Proposals
           key={session.sessionId}
+          tab={reviewTab}
+          onTab={setReviewTab}
           sessionId={session.sessionId}
           rejected={rejected}
           notice={notice}
-          blocked={!!pending || discussion?.owner === session.sessionId}
+          blocked={!!pending || dialog !== null || discussion?.owner === session.sessionId}
+          headerActions={headerActions}
+          onOutline={setOutline}
           proposals={proposals}
           uncertainties={uncertainties}
-          initialTab={reviewTab}
           busy={busy}
           onResolve={resolve}
           onAcceptQuestions={rows => void acceptQuestions(rows)}
           onResolveUncertainty={(uid, action, extra) => void resolveUncertainty(uid, action, extra)}
           locateFor={locateFor}
-          onClose={() => {
-            if (session.sessionId) saveReviewView(session.sessionId, { open: false });
-            setDialog(null);
-          }}
+          onClose={closeReview}
         />
+      ) : null}
+      </div>
+      {optionsOpen ? (
+        <aside className={styles.panel}>
+          <OptionGroup title={m.options.books}>
+            <Sources
+              sources={session.sources}
+              ambiguousWorks={session.ambiguousWorks}
+              disabled={session.running}
+              onRelations={session.sessionId ? async (original, next) => {
+                await session.changeRelations(original, next);
+                void loadProposals();
+                void loadUncertainties();
+              } : undefined}
+              onChange={(next, ambiguous) => {
+                void session.changeSources(next).then(loadProposals);
+                if (!session.sessionId && ambiguous) session.setAmbiguousWorks(ambiguous);
+              }}
+              onRelocate={(sourceId, path, confirmVersionChange) =>
+                session.relocateSource(sourceId, path, confirmVersionChange)
+              }
+              onError={setNotice}
+            />
+          </OptionGroup>
+          {job || planned ? (
+            <OptionGroup title={m.options.review}>
+              {jobStatus()}
+              {chatStart !== undefined ? (
+                <ProgressPlan key={`chat-${session.sessionId}-${chatStart}`} events={session.events}
+                  chatStart={chatStart} doing={session.doing} stopping={session.stopping} />
+              ) : job && planned ? (
+                <ProgressPlan key={`${job.id}-${ownsJob}`} job={job} active={ownsJob} />
+              ) : null}
+            </OptionGroup>
+          ) : null}
+          {session.sessionId ? (
+            <OptionGroup title={m.options.audit}>
+              <OptionRow icon={<PencilLine size={16} />} label={m.proposals} value={pendingCount || undefined}
+                active={reviewing && reviewTab === "proposals"} onClick={() => openReview("proposals")} />
+              {reviewing && reviewTab === "proposals" ? outline.map((section) => (
+                <OptionRow key={section.key} label={section.title} title={section.title} value={section.count}
+                  onClick={() => showSection(section.key)} />
+              )) : null}
+              <OptionRow icon={<CircleHelp size={16} />} label={m.uncertainties} value={openUncertainties || undefined}
+                active={reviewing && reviewTab === "uncertainties"} onClick={() => openReview("uncertainties")} />
+              <OptionRow icon={<History size={16} />} label={m.changes} onClick={() => setDialog("changes")} />
+            </OptionGroup>
+          ) : null}
+          <OptionGroup title={m.options.session}>
+            {session.sessionId ? (
+              <>
+                <OptionRow icon={<Gauge size={16} />} label={m.context} value={`${Math.round(share * 100)}%`}
+                  title={`${m.contextWindow} ${compactNumber(session.context.tokens)} / ${compactNumber(session.context.window)}`}
+                  onClick={() => setDialog("context")} />
+                <OptionRow icon={<ClipboardList size={16} />} label={messages.requestLog.title} onClick={() => setDialog("requests")} />
+              </>
+            ) : null}
+            <OptionRow icon={<UserRound size={16} />} label={m.identity} disabled={identity === null} opens
+              onClick={() => {
+                setIdentityError(null);
+                setDialog("identity");
+              }} />
+            <OptionControl icon={<BookOpen size={16} />} label={m.reviewByChapter} help={<HelpTip>{m.reviewByChapterHelp}</HelpTip>}>
+              <ToggleSwitch bare label={m.reviewByChapter} checked={wholeBook} onChange={setWholeBook} />
+            </OptionControl>
+            <OptionControl icon={<SlidersHorizontal size={16} />} label={m.jobBudget}>
+              <input type="number" min="0" step="1" aria-label={m.jobBudget} value={taskBudget}
+                onChange={(event) => setTaskBudget(event.target.value)} />
+            </OptionControl>
+          </OptionGroup>
+        </aside>
       ) : null}
       {dialog === "refusals" && job && session.sessionId && (
         <RefusalsDialog key={job.id} sessionId={session.sessionId} jobId={job.id}

@@ -87,7 +87,6 @@ export async function importFinalGlossaryToTranslation(
   );
 
   useTaskStore.getState().importTranslationGlossaryEntries(nextEntries);
-  useTaskStore.getState().setTranslationGlossaryEnabled(true);
   currentSettings.updateField(
     "translation",
     "translation_glossary",

@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import { useMessages } from "@/locales";
-import { Button } from "./Button";
 import styles from "./RuleTable.module.css";
 
 export interface RuleTableColumnEdit<T> {
@@ -42,14 +41,6 @@ export interface SortState {
   direction: SortDirection;
 }
 
-export interface RuleTableAction {
-  label: string;
-  onClick: () => void;
-  primary?: boolean;
-  danger?: boolean;
-  disabled?: boolean;
-}
-
 export interface RuleTableSelection {
   indices: number[];
   last: number | null;
@@ -65,8 +56,6 @@ interface RuleTableProps<T> {
   columns: RuleTableColumn<T>[];
   emptyMessage: ReactNode;
   editor?: ReactNode;
-  toolbar?: RuleTableAction[];
-  toolbarHint?: ReactNode;
   /** Right-click → "Delete N rules"; called with the rows the user
    *  acted on. When omitted, the context menu is suppressed. */
   onBulkDelete?: (indices: number[]) => void;
@@ -84,7 +73,6 @@ interface RuleTableProps<T> {
   /** Fired when a sortable header is clicked. ``next`` is ``null``
    * when the user clicks through to clear the sort. */
   onSortChange?: (next: SortState | null) => void;
-  getRowClassName?: (rule: T, index: number) => string | undefined;
   /** Render large tables incrementally as the viewport approaches the end. */
   renderBatchSize?: number;
 }
@@ -111,6 +99,11 @@ function rangeOf(a: number, b: number): number[] {
   return out;
 }
 
+function alignClass(align: RuleTableColumn<unknown>["align"]): string {
+  if (align === "right") return styles.colRight;
+  return align === "center" ? styles.colCenter : "";
+}
+
 function isModifierClick(event: ReactMouseEvent): boolean {
   return event.metaKey || event.ctrlKey;
 }
@@ -123,19 +116,16 @@ export function RuleTable<T>({
   columns,
   emptyMessage,
   editor,
-  toolbar = [],
-  toolbarHint,
   onBulkDelete,
   onBulkDuplicate,
   contextMenuLabels,
   sortState,
   onSortChange,
-  getRowClassName,
   renderBatchSize,
 }: RuleTableProps<T>) {
   const messages = useMessages();
   const gridTemplate = [
-    "28px",
+    "24px",
     "36px",
     ...columns.map((c) =>
       FLEX_WIDTH.test(c.width) ? `minmax(${FLEX_MIN_WIDTH}, ${c.width})` : c.width,
@@ -357,10 +347,8 @@ export function RuleTable<T>({
     );
   };
 
-  const hasSidebar = toolbar.length > 0 || editor != null;
-
   return (
-    <div className={styles.editorGrid}>
+    <div className={`${styles.grid} ${editor ? styles.withEditor : ""}`.trim()}>
       <div ref={tableRef} className={styles.tableWrap} tabIndex={0} role="grid">
         <div
           className={styles.tableHeader}
@@ -370,7 +358,6 @@ export function RuleTable<T>({
             <input
               ref={headerCheckboxRef}
               type="checkbox"
-              className={styles.checkbox}
               checked={allChecked}
               onChange={toggleAll}
               disabled={rules.length === 0}
@@ -386,7 +373,7 @@ export function RuleTable<T>({
                 ? " ↑"
                 : " ↓";
             const headerClass = [
-              col.align === "right" ? styles.colRight : "",
+              alignClass(col.align),
               col.sortable ? styles.headerSortable : "",
               isSorted ? styles.headerSortActive : "",
             ]
@@ -417,10 +404,9 @@ export function RuleTable<T>({
             const enabled = isEnabled(rule);
             const rowClass = [
               styles.row,
-              isPrimary ? styles.rowActive : "",
-              inSelection && !isPrimary ? styles.rowMultiSelected : "",
+              inSelection ? styles.selected : "",
+              isPrimary ? styles.primary : "",
               enabled ? "" : styles.rowDisabled,
-              getRowClassName?.(rule, index) ?? "",
             ]
               .filter(Boolean)
               .join(" ");
@@ -431,6 +417,10 @@ export function RuleTable<T>({
                 aria-selected={inSelection}
                 className={rowClass}
                 style={{ gridTemplateColumns: gridTemplate }}
+                onMouseDown={(event) => {
+                  // A Shift range selects rows, not the text between them.
+                  if (event.shiftKey) event.preventDefault();
+                }}
                 onClick={(event) => handleRowClick(event, index)}
                 onContextMenu={(event) => handleRowContextMenu(event, index)}
               >
@@ -440,7 +430,6 @@ export function RuleTable<T>({
                 >
                   <input
                     type="checkbox"
-                    className={styles.checkbox}
                     checked={inSelection}
                     onChange={() => toggleRow(index)}
                     aria-label={`select row ${index + 1}`}
@@ -453,8 +442,7 @@ export function RuleTable<T>({
                     editing?.rowIndex === index && editing?.colKey === col.key;
                   const cellClass = [
                     styles.cell,
-                    col.align === "right" ? styles.colRight : "",
-                    editable && !isEditing ? styles.cellEditable : "",
+                    alignClass(col.align),
                   ]
                     .filter(Boolean)
                     .join(" ");
@@ -490,30 +478,7 @@ export function RuleTable<T>({
         ) : null}
       </div>
 
-      {hasSidebar ? (
-        <aside className={styles.sidebar}>
-          <div className={styles.toolbar}>
-            {toolbar.map((action) => (
-              <Button
-                key={action.label}
-                size="sm"
-                variant={
-                  action.primary ? "primary" : action.danger ? "danger" : "ghost"
-                }
-                onClick={action.onClick}
-                disabled={action.disabled}
-              >
-                {action.primary ? "+ " : ""}
-                {action.label}
-              </Button>
-            ))}
-            {toolbarHint ? (
-              <p className={styles.toolbarHint}>{toolbarHint}</p>
-            ) : null}
-          </div>
-          <div className={styles.editorBlock}>{editor}</div>
-        </aside>
-      ) : null}
+      {editor ? <aside className={styles.editorPanel}>{editor}</aside> : null}
 
       {contextMenu ? (
         <div
@@ -535,7 +500,7 @@ export function RuleTable<T>({
           ) : null}
           <button
             type="button"
-            className={styles.contextMenuItem}
+            className={`${styles.contextMenuItem} ${styles.contextMenuDanger}`}
             onClick={handleBulkDelete}
           >
             {contextMenuLabels?.deleteSelected(

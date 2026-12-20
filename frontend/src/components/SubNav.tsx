@@ -1,36 +1,16 @@
 import { useI18n, useMessages, type Locale } from "@/locales";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import type { Route } from "@/store/useTaskStore";
-import { Button } from "./Button";
-import { MoonIcon, PlayIcon, StopIcon, SunIcon } from "./Icon";
+import { MoonIcon, SunIcon } from "./Icon";
 import { useTypewriter } from "./useTypewriter";
 import styles from "./SubNav.module.css";
 
 interface SubNavProps {
-  route: Route;
   category: string;
   pageLabel: string;
-  showRunActions: boolean;
-  primaryLabel?: string;
-  primaryDisabled?: boolean;
-  onStop?: () => void;
-  onStart?: () => void;
 }
 
-/**
- * Single-row top bar. Flat — no border, no card. Brand wordmark on the left,
- * breadcrumb in the middle, run controls (only on Run pages) on the right.
- * Sits on the cream canvas without a visual container of its own.
- */
-export function SubNav({
-  category,
-  pageLabel,
-  showRunActions,
-  primaryLabel,
-  primaryDisabled,
-  onStop,
-  onStart,
-}: SubNavProps) {
+export function SubNav({ category, pageLabel }: SubNavProps) {
   const messages = useMessages();
   const locale = useI18n((state) => state.locale);
   const setLocale = useI18n((state) => state.setLocale);
@@ -121,52 +101,31 @@ export function SubNav({
       </nav>
 
       <div className={styles.actions}>
-        {showRunActions ? (
-          <>
-            <Button
-              variant="ghost"
-              icon={<StopIcon size={12} />}
-              onClick={onStop}
-            >
-              {messages.topbar.stop}
-            </Button>
-            <Button
-              icon={<PlayIcon size={12} />}
-              disabled={primaryDisabled}
-              onClick={onStart}
-            >
-              {primaryLabel ?? messages.topbar.start.translation}
-            </Button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              className={styles.localeLink}
-              onClick={() => {
-                void handleLocaleChange();
-              }}
-              aria-label={messages.appSettings.interfaceLanguage}
-            >
-              {altLabel}
-            </button>
-            <button
-              type="button"
-              className={styles.themeToggle}
-              onClick={() => {
-                void handleThemeChange();
-              }}
-              aria-label={`${messages.appSettingsExtra.colorTheme}: ${nextThemeLabel}`}
-              title={`${messages.appSettingsExtra.colorTheme}: ${nextThemeLabel}`}
-            >
-              {colorTheme === "dark" ? (
-                <SunIcon size={15} aria-hidden />
-              ) : (
-                <MoonIcon size={15} aria-hidden />
-              )}
-            </button>
-          </>
-        )}
+        <button
+          type="button"
+          className={styles.localeLink}
+          onClick={() => {
+            void handleLocaleChange();
+          }}
+          aria-label={messages.appSettings.interfaceLanguage}
+        >
+          {altLabel}
+        </button>
+        <button
+          type="button"
+          className={styles.themeToggle}
+          onClick={() => {
+            void handleThemeChange();
+          }}
+          aria-label={`${messages.appSettingsExtra.colorTheme}: ${nextThemeLabel}`}
+          title={`${messages.appSettingsExtra.colorTheme}: ${nextThemeLabel}`}
+        >
+          {colorTheme === "dark" ? (
+            <SunIcon size={16} aria-hidden />
+          ) : (
+            <MoonIcon size={16} aria-hidden />
+          )}
+        </button>
       </div>
     </header>
   );
@@ -208,13 +167,4 @@ export function crumbFor(
         page: messages.pages.appSettings[route.page],
       };
   }
-}
-
-export function primaryLabelFor(
-  route: Route,
-  messages: ReturnType<typeof useMessages>,
-): string | undefined {
-  if (route.module === "translation") return messages.topbar.start.translation;
-  if (route.module === "glossary") return messages.topbar.start.extraction;
-  return undefined;
 }

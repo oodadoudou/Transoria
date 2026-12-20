@@ -1,3 +1,5 @@
+import { askConfirm } from "@/components/confirm";
+import { Plus, X } from "lucide-react";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -12,7 +14,11 @@ import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
 import { TextField } from "@/components/TextField";
 import { LanguageSelect } from "@/components/LanguageSelect";
-import { OverflowMenu } from "@/components/OverflowMenu";
+import { ErrorNotice } from "@/components/ErrorNotice";
+import { ItemList, ItemRow } from "@/components/ItemRow";
+import { Select } from "@/components/Select";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { IconButton } from "@/components/IconButton";
 import styles from "./WorkflowPresetsPage.module.css";
 
 interface WorkflowPresetsPageProps {
@@ -244,145 +250,67 @@ export function WorkflowPresetsPage({ owner }: WorkflowPresetsPageProps) {
 
   return (
     <>
-      <Panel title={labels.pageTitle} subtitle={labels.pageSub} />
+      <Panel
+        title={labels.pageTitle}
+        subtitle={labels.pageSub}
+        titleExtra={
+          <Button icon={<Plus size={16} />} onClick={beginCreate}>
+            {labels.addAction}
+          </Button>
+        }
+      />
 
       {workflowSlice.loadError ? (
-        <Panel label={messages.errors.loadFailureTitle}>
-          <div className={styles.errorRow}>
-            <code className={styles.errorCode}>{workflowSlice.loadError.code}</code>
-            <span className={styles.errorMessage}>
-              {workflowSlice.loadError.message}
-            </span>
-            <button
-              type="button"
-              className={styles.errorDismiss}
-              onClick={() => void workflow.refresh(owner)}
-            >
-              {messages.errors.retry}
-            </button>
-          </div>
-        </Panel>
+        <ErrorNotice
+          error={workflowSlice.loadError}
+          action={messages.errors.retry}
+          onAction={() => void workflow.refresh(owner)}
+        />
       ) : null}
 
       {workflow.mutationError ? (
-        <Panel label={messages.errors.runFailureTitle}>
-          <div className={styles.errorRow}>
-            <code className={styles.errorCode}>{workflow.mutationError.code}</code>
-            <span className={styles.errorMessage}>
-              {workflow.mutationError.message}
-            </span>
-            <button
-              type="button"
-              className={styles.errorDismiss}
-              onClick={() => workflow.clearMutationError()}
-            >
-              {messages.errors.dismiss}
-            </button>
-          </div>
-        </Panel>
+        <ErrorNotice
+          error={workflow.mutationError}
+          action={messages.errors.dismiss}
+          onAction={() => workflow.clearMutationError()}
+        />
       ) : null}
 
-      <Panel
-        label={labels.currentConfig}
-        labelHelp={labels.currentHint}
-      >
-        <div className={styles.activeRow}>
-          <div className={styles.av} aria-hidden />
-          <div className={styles.activeText}>
-            <b>{activePreset?.name ?? labels.customConfig}</b>
-            <span className={styles.activeMeta}>{activeSummary}</span>
-          </div>
-        </div>
-      </Panel>
-
-      <Panel
-        label={labels.available}
-        labelHelp={labels.availableHint}
-        labelExtra={
-          <div className={styles.headerActions}>
-            <Button variant="ghost" onClick={beginCreate}>
-              {labels.addAction}
-            </Button>
-          </div>
-        }
-      >
-        {workflowSlice.presets.length === 0 ? (
-          <div className={styles.empty}>
-            <b>{labels.emptyTitle}</b>
-            <span>{labels.emptyBody}</span>
-          </div>
-        ) : (
-          <div className={styles.list}>
-            {workflowSlice.presets.map((preset) => {
-              const model = modelById(preset.model_profile_id);
-              const prompt = promptById(preset.prompt_preset_id);
-              const isActive = preset.id === workflowSlice.matchedId;
-              const meta = [
-                `${languageLabels[preset.source_language]} → ${
-                  languageLabels[preset.target_language]
-                }`,
-                preset.advanced
-                  ? `${preset.routes.length} ${labels.routeCount}`
-                  : model?.display_name ?? preset.model_profile_id,
-                preset.advanced
-                  ? `${labels.groupConcurrency}: ${preset.group_concurrency}`
-                  : prompt?.name ?? preset.prompt_preset_id,
-                ...(preset.review ? [reviewSummary(preset.review)] : []),
-              ].join(" · ");
-              return (
-                <div
-                  key={preset.id}
-                  className={`${styles.row} ${isActive ? styles.rowActive : ""}`.trim()}
-                  onDoubleClick={() => beginEdit(preset)}
-                >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={isActive}
-                    className={styles.radioBtn}
-                    onClick={() => void workflow.applyPreset(owner, preset.id)}
-                  >
-                    <span
-                      className={`${styles.radio} ${isActive ? styles.radioActive : ""}`.trim()}
-                      aria-hidden
-                    />
-                    <span className={styles.rowText}>
-                      <span className={styles.rowName}>{preset.name}</span>
-                      <span className={styles.rowMeta} title={meta}>
-                        {meta}
-                      </span>
-                    </span>
-                    <span className={styles.rowBadge}>
-                      {isActive ? labels.activeBadge : labels.badgeCustom}
-                    </span>
-                  </button>
-                  <OverflowMenu
-                    ariaLabel={messages.rowMenu.triggerLabel}
-                    items={[
-                      {
-                        key: "edit",
-                        label: labels.editAction,
-                        onSelect: () => beginEdit(preset),
-                      },
-                      {
-                        key: "duplicate",
-                        label: labels.duplicateAction,
-                        onSelect: () => void duplicateForEdit(preset),
-                      },
-                      {
-                        key: "delete",
-                        label: labels.deleteAction,
-                        onSelect: () => void workflow.deletePreset(preset.id),
-                        variant: "danger",
-                      },
-                    ]}
-                  />
-                </div>
-              );
-            })}
-          </div>
+      <ItemList>
+        {activePreset ? null : (
+          <ItemRow selected name={labels.customConfig} meta={activeSummary} />
         )}
-      </Panel>
+        {workflowSlice.presets.map((preset) => {
+          const isActive = preset.id === workflowSlice.matchedId;
+          const model = modelById(preset.model_profile_id);
+          const prompt = promptById(preset.prompt_preset_id);
+          const meta = [
+            `${languageLabels[preset.source_language]} → ${
+              languageLabels[preset.target_language]
+            }`,
+            preset.advanced
+              ? `${preset.routes.length} ${labels.routeCount}`
+              : model?.display_name ?? preset.model_profile_id,
+            preset.advanced
+              ? `${labels.groupConcurrency}: ${preset.group_concurrency}`
+              : prompt?.name ?? preset.prompt_preset_id,
+            ...(preset.review ? [reviewSummary(preset.review)] : []),
+          ].join(" · ");
+          return (
+            <ItemRow
+              key={preset.id}
+              name={preset.name}
+              meta={meta}
+              badge={isActive ? labels.activeBadge : labels.badgeCustom}
+              selected={isActive}
+              onSelect={() => void workflow.applyPreset(owner, preset.id)}
+              onEdit={() => beginEdit(preset)}
+              onDuplicate={() => void duplicateForEdit(preset)}
+              onDelete={() => void workflow.deletePreset(preset.id)}
+            />
+          );
+        })}
+      </ItemList>
 
       {modal ? (
         <WorkflowPresetModal
@@ -500,14 +428,14 @@ function WorkflowPresetModal({
     baselineRef.current = seed;
   }, [seed]);
 
-  const handleCancel = () => {
-    if (isDirty && !window.confirm(messages.promptModal.unsavedChangesConfirm)) {
+  const handleCancel = async () => {
+    if (isDirty && !(await askConfirm(messages.promptModal.unsavedChangesConfirm))) {
       return;
     }
     onCancel();
   };
 
-  useEscapeKey(handleCancel);
+  useEscapeKey(() => void handleCancel());
 
   return (
     <ModalOverlay
@@ -524,14 +452,9 @@ function WorkflowPresetModal({
           <h2 className={styles.modalTitle}>
             {mode === "edit" ? labels.formTitleEdit : labels.formTitleCreate}
           </h2>
-          <button
-            type="button"
-            className={styles.closeButton}
-            onClick={handleCancel}
-            aria-label={labels.cancelAction}
-          >
-            ×
-          </button>
+          <IconButton label={labels.cancelAction} onClick={handleCancel}>
+            <X size={16} />
+          </IconButton>
         </div>
         <div className={styles.modalBody}>
           <TextField
@@ -540,37 +463,34 @@ function WorkflowPresetModal({
             onChange={(name) => setForm((current) => ({ ...current, name }))}
           />
           {owner === "translation" ? (
-            <label className={styles.toggleRow}>
-              <span>{labels.advanced}</span>
-              <input
-                type="checkbox"
-                checked={form.advanced}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    advanced: event.target.checked,
-                    routes:
-                      event.target.checked && current.routes.length === 0
-                        ? [{
-                            model_profile_id:
-                              current.model_profile_id || modelOptions[0]?.id || "",
-                            prompt_preset_id:
-                              current.prompt_preset_id || promptOptions[0]?.id || "",
-                            rpm_limit: modelRpm(
-                              modelOptions,
-                              current.model_profile_id || modelOptions[0]?.id || "",
-                            ),
-                          }]
-                        : current.routes,
-                  }))
-                }
-              />
-            </label>
+            <ToggleSwitch
+              label={labels.advanced}
+              checked={form.advanced}
+              onChange={(on) =>
+                setForm((current) => ({
+                  ...current,
+                  advanced: on,
+                  routes:
+                    on && current.routes.length === 0
+                      ? [{
+                          model_profile_id:
+                            current.model_profile_id || modelOptions[0]?.id || "",
+                          prompt_preset_id:
+                            current.prompt_preset_id || promptOptions[0]?.id || "",
+                          rpm_limit: modelRpm(
+                            modelOptions,
+                            current.model_profile_id || modelOptions[0]?.id || "",
+                          ),
+                        }]
+                      : current.routes,
+                }))
+              }
+            />
           ) : null}
           {form.advanced && owner === "translation" ? (
             <>
               <div className={styles.advancedHeading}>
-                <strong>{labels.normalRoutes}</strong>
+                <span className={styles.fieldLabel}>{labels.normalRoutes}</span>
                 <button
                   type="button"
                   className={styles.textAction}
@@ -686,39 +606,33 @@ function WorkflowPresetModal({
                   setForm((current) => ({ ...current, group_concurrency }))
                 }
               />
-              <label className={styles.toggleRow}>
-                <span>{labels.failedRetry}</span>
-                <input
-                  type="checkbox"
-                  checked={form.retry_failed}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, retry_failed: event.target.checked }))
-                  }
-                />
-              </label>
+              <ToggleSwitch
+                label={labels.failedRetry}
+                checked={form.retry_failed}
+                onChange={(on) =>
+                  setForm((current) => ({ ...current, retry_failed: on }))
+                }
+              />
               {form.retry_failed ? (
                 <>
-                  <label className={styles.toggleRow}>
-                    <span>{labels.fallbackRoute}</span>
-                    <input
-                      type="checkbox"
-                      checked={form.fallback_route !== null}
-                      onChange={(event) => setForm((current) => {
-                        const modelId = suggestedRouteModel(modelOptions, current.routes);
-                        return {
-                          ...current,
-                          fallback_route: event.target.checked
-                            ? {
-                                model_profile_id: modelId,
-                                prompt_preset_id:
-                                  current.routes[0]?.prompt_preset_id || promptOptions[0]?.id || "",
-                                rpm_limit: modelRpm(modelOptions, modelId),
-                              }
-                            : null,
-                        };
-                      })}
-                    />
-                  </label>
+                  <ToggleSwitch
+                    label={labels.fallbackRoute}
+                    checked={form.fallback_route !== null}
+                    onChange={(on) => setForm((current) => {
+                      const modelId = suggestedRouteModel(modelOptions, current.routes);
+                      return {
+                        ...current,
+                        fallback_route: on
+                          ? {
+                              model_profile_id: modelId,
+                              prompt_preset_id:
+                                current.routes[0]?.prompt_preset_id || promptOptions[0]?.id || "",
+                              rpm_limit: modelRpm(modelOptions, modelId),
+                            }
+                          : null,
+                      };
+                    })}
+                  />
                   {form.fallback_route ? (
                     <div className={styles.routeRow}>
                       <SelectField
@@ -796,16 +710,13 @@ function WorkflowPresetModal({
           )}
           {owner === "glossary" ? (
             <>
-              <label className={styles.toggleRow}>
-                <span>{labels.reviewAfterExtraction}</span>
-                <input
-                  type="checkbox"
-                  checked={form.review_enabled}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, review_enabled: event.target.checked }))
-                  }
-                />
-              </label>
+              <ToggleSwitch
+                label={labels.reviewAfterExtraction}
+                checked={form.review_enabled}
+                onChange={(on) =>
+                  setForm((current) => ({ ...current, review_enabled: on }))
+                }
+              />
               <SelectField
                 label={labels.reviewModelLabel}
                 value={form.review_model_profile_id}
@@ -828,10 +739,11 @@ function WorkflowPresetModal({
           ) : null}
           <div className={styles.languageGrid}>
             <div className={styles.field}>
-              <label className={styles.fieldLabel}>
+              <span className={styles.fieldLabel}>
                 {labels.sourceLanguageLabel}
-              </label>
+              </span>
               <LanguageSelect
+                variant="field"
                 ariaLabel={labels.sourceLanguageLabel}
                 value={form.source_language}
                 onChange={(source_language) =>
@@ -840,10 +752,11 @@ function WorkflowPresetModal({
               />
             </div>
             <div className={styles.field}>
-              <label className={styles.fieldLabel}>
+              <span className={styles.fieldLabel}>
                 {labels.targetLanguageLabel}
-              </label>
+              </span>
               <LanguageSelect
+                variant="field"
                 ariaLabel={labels.targetLanguageLabel}
                 value={form.target_language}
                 onChange={(target_language) =>
@@ -883,9 +796,10 @@ function SelectField({
 }: SelectFieldProps) {
   return (
     <div className={styles.field}>
-      <label className={styles.fieldLabel}>{label}</label>
-      <select
-        className={styles.select}
+      <span className={styles.fieldLabel}>{label}</span>
+      <Select
+        variant="field"
+        aria-label={label}
         value={value}
         onChange={(event) => onChange(event.target.value)}
       >
@@ -895,7 +809,7 @@ function SelectField({
             {option.label}
           </option>
         ))}
-      </select>
+      </Select>
     </div>
   );
 }
@@ -922,7 +836,6 @@ function NumberInput({
     <label className={styles.field}>
       <span className={styles.fieldLabel}>{label}</span>
       <input
-        className={styles.select}
         type="number"
         min={min}
         step={1}

@@ -1,13 +1,14 @@
+import { Check, ChevronDown, ChevronRight, PencilLine, Undo2, X } from "lucide-react";
 import { AskButton } from "./DiscussionContext";
 import { useState } from "react";
 import type { AmbiguousWork, AssistantEvent, AssistantJobSnapshot, AssistantPoll, AssistantProposal, PlanStep, TextProposal } from "@/bridge";
-import { CheckIcon, ChevronDownIcon, CloseIcon, UndoIcon } from "@/components/Icon";
+import { IconButton } from "@/components/IconButton";
 import { legacyReviewBatch, reviewFailureReason } from "@/components/failureType";
 import { format, useMessages } from "@/locales";
 import { compactNumber } from "./Dialogs";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { MiniMarkdown } from "./MiniMarkdown";
-import { InlineDiff, type Resolve } from "./ProposalCard";
+import { Action, InlineDiff, type Resolve } from "./ProposalCard";
 import styles from "./AssistantPage.module.css";
 
 type StepEvent = Extract<AssistantEvent, { kind: "thinking" | "tool" }>;
@@ -80,6 +81,17 @@ export function buildBlocks(events: AssistantEvent[]): Block[] {
   return blocks;
 }
 
+/** Plans shown elsewhere leave runs of steps behind; one run is one row. */
+function joinSteps(blocks: Block[]): Block[] {
+  const joined: Block[] = [];
+  for (const block of blocks) {
+    const last = joined[joined.length - 1];
+    if (last && "steps" in last && "steps" in block) joined[joined.length - 1] = { ...last, steps: last.steps.concat(block.steps) };
+    else joined.push(block);
+  }
+  return joined;
+}
+
 interface ChatProps {
   events: AssistantEvent[];
   running: boolean;
@@ -128,10 +140,10 @@ export function Chat({
   onRewind,
 }: ChatProps) {
   const m = useMessages().assistant;
-  const blocks = buildBlocks(events).filter((block) =>
+  const blocks = joinSteps(buildBlocks(events).filter((block) =>
     !("event" in block && block.event.kind === "plan" &&
       ((block.event.job_id && block.event.job_id === currentJob?.id) ||
-       (chatStart !== undefined && block.event.seq >= chatStart))));
+       (chatStart !== undefined && block.event.seq >= chatStart)))));
   const latestReview = blocks.filter(block => "review" in block || ("event" in block && block.event.kind === "job_summary")).at(-1);
   const latestSummary = events.filter((event) => event.kind === "job_summary").at(-1);
   const lastUser = blocks.map((block) => ("event" in block ? block.event.kind : "")).lastIndexOf("user");
@@ -146,7 +158,9 @@ export function Chat({
           if (block !== latestReview || !hasEdits) return null;
           return (
             <button key={block.key} type="button" className={styles.reviewLink} onClick={() => onOpenProposals("proposals")}>
+              <PencilLine size={16} aria-hidden />
               {reviewTitle}
+              <ChevronRight size={14} aria-hidden />
             </button>
           );
         }
@@ -182,26 +196,8 @@ export function Chat({
                 </span>
                 <span className={styles.inlineProposalActions}>
                   <AskButton threadKey={"proposal:" + item.id} />
-                  <button
-                    type="button"
-                    className={styles.inlineAction}
-                    aria-label={m.reject}
-                    title={m.reject}
-                    disabled={busy}
-                    onClick={() => onResolve("reject", [item.id])}
-                  >
-                    <CloseIcon size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.inlineActionPrimary}
-                    aria-label={m.accept}
-                    title={m.accept}
-                    disabled={busy}
-                    onClick={() => onResolve("accept", [item.id])}
-                  >
-                    <CheckIcon size={13} />
-                  </button>
+                  <Action label={m.reject} disabled={busy} onClick={() => onResolve("reject", [item.id])}><X size={16} /></Action>
+                  <Action label={m.accept} primary disabled={busy} onClick={() => onResolve("accept", [item.id])}><Check size={16} /></Action>
                 </span>
               </div>
               <InlineDiff before={item.original_dst} after={item.suggested_dst} hunks={item.hunks} />
@@ -278,16 +274,9 @@ function EventBlock({
     case "user":
       return (
         <div className={styles.userRow}>
-          <button
-            type="button"
-            className={styles.rewind}
-            aria-label={m.rewind}
-            title={m.rewind}
-            disabled={!canRewind}
-            onClick={() => onRewind(event.seq)}
-          >
-            <UndoIcon size={13} />
-          </button>
+          <IconButton size="sm" className={styles.rewind} label={m.rewind} disabled={!canRewind} onClick={() => onRewind(event.seq)}>
+            <Undo2 size={14} />
+          </IconButton>
           <CopyMessageButton text={event.text} label={m.copyInput} />
           <div className={styles.user}>{event.text}</div>
         </div>
@@ -548,7 +537,7 @@ function Plan({ steps }: { steps: PlanStep[] }) {
         {steps.map((step, index) => (
           <li key={index} className={styles.planStep} data-status={step.status}>
             <span className={styles.planMark} aria-hidden="true">
-              {step.status === "done" ? <CheckIcon size={11} /> : null}
+              {step.status === "done" ? <Check size={12} /> : null}
             </span>
             <span>{step.text}</span>
           </li>
@@ -574,7 +563,7 @@ function Steps({ steps }: { steps: StepEvent[] }) {
         <span>{label}</span>
         {partial > 0 && <span className={styles.toolFailed}>{format(m.partialSteps, { n: partial })}</span>}
         {failed > 0 ? <span className={styles.toolFailed}>{format(m.failedSteps, { n: failed })}</span> : null}
-        <ChevronDownIcon size={13} className={open ? styles.chevronOpen : styles.chevron} />
+        {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
       </button>
       {open ? (
         <ol className={styles.stepList}>

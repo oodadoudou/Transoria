@@ -1,214 +1,39 @@
-.folderGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+.orderCell {
+  width: 112px;
 }
 
-.fileRow {
-  display: grid;
-  grid-template-columns: max-content minmax(280px, 420px);
-  gap: 8px;
-  align-items: end;
-  margin-top: 12px;
-}
-
-.pathInput,
-.field input,
-.field select {
-  width: 100%;
-}
-
-.optionsGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px 14px;
-  margin-top: 10px;
-  align-items: center;
-}
-
-.option,
-.field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ink, #2a2620);
-  font-size: 13px;
-}
-
-.option {
-  min-height: 33px;
-}
-
-.field {
-  align-items: stretch;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.compactField {
-  max-width: 420px;
-}
-
-.field span {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.labelWithHelp {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  width: fit-content;
-}
-
-.actionError {
-  color: var(--text-warn, #6b3a1f);
-  font-size: 12.5px;
-}
-
-.summaryGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 8px;
-}
-
-.stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 4px 0;
-}
-
-.statLabel {
-  font-size: 10.5px;
-  color: var(--muted, #7a7166);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  font-weight: 600;
-}
-
-.statValue {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ink, #2a2620);
-  font-variant-numeric: tabular-nums;
-  word-break: break-all;
-}
-
-.empty {
-  color: var(--muted, #7a7166);
-  font-size: 12.5px;
-  font-style: italic;
-  padding: 6px 0;
-}
-
-.tableWrap {
-  margin-top: 10px;
-  overflow-x: auto;
-}
-
-.table {
-  width: 100%;
-  min-width: 860px;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-
-.table th,
-.table td {
-  text-align: left;
-  vertical-align: top;
-  padding: 7px 9px;
-  border-bottom: 1px solid var(--hairline, #ece8e2);
-}
-
-.table th {
-  color: var(--muted, #7a7166);
-  background: var(--panel-soft, #f5f0e9);
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-weight: 700;
-}
-
-.table tr:last-child td {
-  border-bottom: 0;
-}
-
-.tableHelp {
-  display: flex;
-  justify-content: flex-end;
-  padding: 7px 9px 0;
-}
-
-.orderInput {
-  width: 64px;
-  height: var(--control-height-sm);
-  text-align: center;
-}
-
-.orderInput:disabled {
-  opacity: 0.55;
-}
-
-.orderControls {
+.orderHead,
+.order {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
 .dragHandle {
-  width: 28px;
-  height: 34px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted, #7a7166);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
   cursor: grab;
-  font: inherit;
-  letter-spacing: -0.08em;
+}
+
+.dragHandle:active {
+  cursor: grabbing;
 }
 
 .dragHandle:disabled {
   cursor: default;
-  opacity: 0.45;
+  opacity: 0.42;
+}
+
+.orderInput {
+  width: 48px;
+  height: var(--control-height-sm);
+  text-align: center;
 }
 
 .dragging {
   opacity: 0.58;
-}
-
-.reportToggle {
-  margin-top: 10px;
-}
-
-.artifactActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  margin-top: 10px;
-}
-
-.artifactFeedback {
-  color: var(--muted, #7a7166);
-  font-size: 12px;
-}
-
-.artifactList {
-  display: grid;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-@media (max-width: 900px) {
-  .folderGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .fileRow {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
 }

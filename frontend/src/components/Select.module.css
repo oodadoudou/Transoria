@@ -1,0 +1,118 @@
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--control-height);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  text-align: left;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease;
+}
+
+.plain {
+  padding: 0 6px;
+  font-weight: 500;
+}
+
+.field {
+  justify-content: space-between;
+  width: 100%;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--field-border);
+  background: var(--field-bg);
+  font-weight: 400;
+}
+
+.icon {
+  flex: none;
+  justify-content: center;
+  width: var(--control-height);
+  padding: 0;
+  color: var(--muted);
+}
+
+.trigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+.trigger[aria-expanded='true']:not(.field) {
+  background: var(--active-wash);
+}
+
+.field[aria-expanded='true'] {
+  border-color: var(--action);
+}
+
+@media (hover: hover) {
+  .trigger:hover:not(:disabled, .field, [aria-expanded='true']) {
+    background: var(--hover-wash);
+  }
+
+  .field:hover:not(:disabled, [aria-expanded='true']) {
+    border-color: var(--muted);
+  }
+}
+
+.label {
+  color: var(--muted);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.value,
+.optionLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  flex: none;
+  color: var(--muted);
+}
+
+.menu {
+  position: fixed;
+  z-index: 1000;
+  max-width: min(480px, calc(100vw - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.cursor {
+  background: var(--hover-wash);
+}
+
+.option:active {
+  background: var(--active-wash);
+}
+
+.option[aria-disabled] {
+  cursor: not-allowed;
+  opacity: 0.42;
+}

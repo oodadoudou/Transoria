@@ -1,39 +1,19 @@
 .overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
+  composes: overlay from './modal.module.css';
   z-index: 110;
 }
 
 .modal {
-  background: var(--panel, #fff);
-  border-radius: 14px;
-  border: 1px solid var(--hairline, #ece8e2);
-  width: 100%;
+  composes: surface from './modal.module.css';
   max-width: 720px;
-  max-height: calc(100vh - 48px);
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
 }
 
 .header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px 8px;
+  composes: header from './modal.module.css';
 }
 
 .title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink, #2c2620);
+  composes: title from './modal.module.css';
 }
 
 .headerActions {
@@ -44,21 +24,12 @@
 }
 
 .copyButton {
-  border: 1px solid var(--hairline-strong, #d8d0c6);
-  border-radius: var(--control-radius);
-  background: var(--panel, #fff);
-  color: var(--muted, #7a7166);
-  cursor: pointer;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 650;
-  padding: 3px 8px;
-  white-space: nowrap;
+  composes: textButton from './controls.module.css';
 }
 
 .copyButton:hover:not(:disabled) {
-  border-color: var(--action, #6f5546);
-  color: var(--action, #6f5546);
+  border-color: var(--action);
+  color: var(--action);
 }
 
 .copyButton:disabled {
@@ -67,34 +38,32 @@
 }
 
 .copyFeedback {
-  color: var(--success, #2f7d57);
-  font-size: 11.5px;
+  color: var(--success);
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
 .countBadge {
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--text-warn, #6b3a1f);
-  background: var(--surface-warn, #fdf2ec);
-  border: 1px solid var(--surface-warn-border, #e0b0a0);
+  color: var(--warning);
+  background: var(--surface-warn);
   padding: 2px 10px;
-  border-radius: 6px;
-  letter-spacing: 0.02em;
+  border-radius: var(--radius-sm);
 }
 
 .body {
   padding: 4px 20px 12px;
   overflow-y: auto;
   flex: 1;
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.5;
-  color: var(--ink, #2c2620);
+  color: var(--ink);
 }
 
 .empty {
   font-style: italic;
-  color: var(--muted, #7a7166);
+  color: var(--muted);
   margin: 8px 0;
 }
 
@@ -108,9 +77,8 @@
 }
 
 .diagnosisCard {
-  border: 1px solid var(--hairline, #ece8e2);
-  border-radius: 10px;
-  background: var(--panel-soft, #fbf8f3);
+  border-radius: var(--radius-lg);
+  background: var(--panel-soft);
   padding: 12px;
   margin-bottom: 12px;
   display: flex;
@@ -119,36 +87,35 @@
 }
 
 .diagnosisTitle {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink, #2c2620);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .configLine {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 11.5px;
-  color: var(--muted, #7a7166);
+  font-size: var(--text-xs);
+  color: var(--muted);
 }
 
 .configLine strong {
-  color: var(--ink, #2c2620);
+  color: var(--ink);
   font-weight: 600;
 }
 
 .dominantLine {
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--ink, #2c2620);
+  color: var(--ink);
 }
 
 .recommendation {
-  font-size: 12.5px;
-  color: var(--text-warn, #6b3a1f);
-  background: var(--surface-warn, #fdf2ec);
-  border: 1px solid var(--surface-warn-border, #e0b0a0);
-  border-radius: 8px;
+  font-size: var(--text-sm);
+  color: var(--warning);
+  background: var(--surface-warn);
+  border-radius: var(--radius-md);
   padding: 8px 10px;
 }
 
@@ -159,18 +126,16 @@
 }
 
 .statChip {
-  font-size: 11px;
-  color: var(--muted, #7a7166);
-  border: 1px solid var(--hairline, #ece8e2);
-  border-radius: var(--control-radius);
+  font-size: var(--text-xs);
+  color: var(--muted);
+  border-radius: var(--radius-md);
   padding: 2px 7px;
-  background: var(--panel, #fff);
+  background: var(--panel);
 }
 
 .group {
-  border: 1px solid var(--hairline, #ece8e2);
-  border-radius: 8px;
-  background: var(--panel-soft, #fbf8f3);
+  border-radius: var(--radius-md);
+  background: var(--panel-soft);
   overflow: hidden;
 }
 
@@ -193,8 +158,8 @@
 }
 
 .groupCode {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   background: var(--code-bg);
   padding: 2px 6px;
   border-radius: 4px;
@@ -203,34 +168,33 @@
 }
 
 .groupType {
-  font-size: 11px;
-  color: var(--text-warn, #6b3a1f);
-  background: var(--surface-warn, #fdf2ec);
-  border: 1px solid var(--surface-warn-border, #e0b0a0);
+  font-size: var(--text-xs);
+  color: var(--warning);
+  background: var(--surface-warn);
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .groupMessage {
   flex: 1;
-  font-size: 12.5px;
-  color: var(--ink, #2c2620);
+  font-size: var(--text-sm);
+  color: var(--ink);
   word-break: break-word;
   min-width: 0;
 }
 
 .groupCount {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--text-warn, #6b3a1f);
+  color: var(--warning);
   flex-shrink: 0;
 }
 
 .chevron {
-  color: var(--muted, #7a7166);
-  font-size: 11px;
+  color: var(--muted);
+  font-size: var(--text-xs);
   flex-shrink: 0;
 }
 
@@ -239,7 +203,6 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-top: 1px solid var(--hairline, #ece8e2);
   padding-top: 10px;
 }
 
@@ -251,16 +214,14 @@
 }
 
 .fileLabel {
-  font-size: 11px;
-  color: var(--muted, #7a7166);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: var(--text-xs);
+  color: var(--muted);
 }
 
 .filePath {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 11.5px;
-  color: var(--ink, #2c2620);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink);
   word-break: break-all;
 }
 
@@ -272,26 +233,20 @@
 }
 
 .affectedLabel {
-  font-size: 11px;
-  color: var(--muted, #7a7166);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: var(--text-xs);
+  color: var(--muted);
   flex-shrink: 0;
 }
 
 .chunkIds {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 11.5px;
-  color: var(--ink, #2c2620);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink);
   word-break: break-all;
   flex: 1;
   min-width: 0;
 }
 
 .footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  padding: 12px 20px 16px;
-  border-top: 1px solid var(--hairline, #ece8e2);
+  composes: footer from './modal.module.css';
 }

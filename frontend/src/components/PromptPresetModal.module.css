@@ -1,64 +1,31 @@
 .overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  z-index: 100;
-  overflow-y: auto;
+  composes: overlay from './modal.module.css';
 }
 
 .modal {
-  background: var(--panel, #fff);
-  border-radius: 14px;
-  border: 1px solid var(--hairline, #ece8e2);
-  width: 100%;
+  composes: surface from './modal.module.css';
   max-width: 760px;
-  max-height: calc(100vh - 48px);
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
 }
 
 .header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 18px 22px;
-  border-bottom: 1px solid var(--hairline, #ece8e2);
+  composes: header from './modal.module.css';
 }
 
 .title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--ink, #2c2620);
+  composes: title from './modal.module.css';
 }
 
 .closeButton {
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 22px;
-  cursor: pointer;
-  color: var(--muted, #7a7166);
-  padding: 0 6px;
-  line-height: 1;
-}
-
-.closeButton:hover {
-  color: var(--ink, #2c2620);
+  composes: close from './modal.module.css';
 }
 
 .errorBanner {
   margin: 12px 22px 0;
   padding: 10px 12px;
-  background: var(--surface-warn, #fdf2ec);
-  color: var(--text-warn, #6b3a1f);
-  border-radius: 8px;
-  font-size: 12.5px;
+  background: var(--surface-warn);
+  color: var(--warning);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
   display: flex;
   gap: 10px;
   align-items: center;
@@ -72,19 +39,18 @@
 
 .sectionLabel {
   margin-top: 4px;
-  color: var(--ink, #2c2620);
-  font-size: 12.5px;
+  color: var(--ink);
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 
 .systemNotice {
   margin: 12px 22px 0;
   padding: 10px 12px;
-  background: var(--panel-soft, #f5f0e9);
-  border: 1px solid var(--hairline, #ece8e2);
-  border-radius: 8px;
-  color: var(--muted, #7a7166);
-  font-size: 12.5px;
+  background: var(--panel-soft);
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: var(--text-sm);
   line-height: 1.5;
 }
 
@@ -100,7 +66,6 @@
 .previewBlock {
   margin-top: 8px;
   padding-top: 14px;
-  border-top: 1px solid var(--hairline, #ece8e2);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -114,14 +79,14 @@
 }
 
 .previewSampleNote {
-  font-size: 11.5px;
-  color: var(--muted, #7a7166);
+  font-size: var(--text-xs);
+  color: var(--muted);
 }
 
 .previewPanel {
   padding: 10px 12px;
-  background: var(--panel-soft, #f5f0e9);
-  border-radius: 8px;
+  background: var(--panel-soft);
+  border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -129,29 +94,25 @@
 
 .clampedNotice {
   padding: 6px 10px;
-  background: var(--surface-warn, #fdf2ec);
-  color: var(--text-warn, #6b3a1f);
-  border-radius: 6px;
-  font-size: 12px;
+  background: var(--surface-warn);
+  color: var(--warning);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
 }
 
 .previewOutput {
   margin: 0;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--ink, #2c2620);
+  color: var(--ink);
 }
 
 .footer {
-  display: flex;
-  align-items: center;
+  composes: footer from './modal.module.css';
   justify-content: space-between;
-  padding: 14px 22px;
-  border-top: 1px solid var(--hairline, #ece8e2);
-  gap: 12px;
 }
 
 .footerRight {

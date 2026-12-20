@@ -1,5 +1,4 @@
-import { ModalOverlay } from "@/components/ModalOverlay";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
 import {
   BridgeError,
@@ -8,17 +7,16 @@ import {
   type EpubMetadataApplyResult,
   type EpubMetadataInfo,
 } from "@/bridge";
-import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
 import { CompactPath } from "@/components/CompactPath";
-import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useMessages } from "@/locales";
 import { useLocalState } from "@/utils/localState";
-import {
-  EpubToolActionDock,
-  EpubToolStage,
-  EpubToolWorkspace,
-} from "./EpubToolWorkflow";
+import { BookOpen, FolderOpen, Image } from "lucide-react";
+import { askConfirm } from "@/components/confirm";
+import { Field } from "@/components/Field";
+import { OptionGroup, OptionRow } from "@/components/Options";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { FileField, Outcome, ToolEmpty, ToolLayout, toolStyles } from "./ToolLayout";
 import styles from "./EpubMetadataPage.module.css";
 
 const INPUT_LOCAL_KEY = "transoria.generalTools.epubMetadata.inputPath";
@@ -83,6 +81,7 @@ function joinPath(dir: string, name: string): string {
 export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: string) => void } = {}) {
   const messages = useMessages();
   const text = messages.epubMetadataTool;
+  const sections = messages.generalTools.sections;
   const [inputPath, setInputPath] = useLocalState(INPUT_LOCAL_KEY, "");
   const [outputFolderPath, setOutputFolderPath] = useLocalState(
     OUTPUT_FOLDER_LOCAL_KEY,
@@ -101,8 +100,6 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
   const [actionError, setActionError] = useState<BridgeError | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [editorOpen, setEditorOpen] = useState(false);
-  const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
 
   const resolvedOutputFolder =
     outputFolderPath.trim() || defaultOutputFolder(inputPath);
@@ -133,7 +130,6 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
       if (resetOutputPath || !outputFolderPath.trim()) {
         setOutputFolderPath(defaultOutputFolder(path));
       }
-      setEditorOpen(true);
     } catch (error) {
       if (BridgeError.isBridgeError(error)) {
         setActionError(error);
@@ -178,13 +174,7 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
     }
   };
 
-  const handleOpenEditor = async () => {
-    if (!inputPath.trim()) return;
-    await loadMetadata(inputPath.trim(), false);
-  };
-
   const applyMetadata = async (overwrite: boolean, probe = false) => {
-    setConfirmOverwriteOpen(false);
     setActionError(null);
     setFeedback(null);
     setLoading(true);
@@ -201,7 +191,6 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
       );
       setResult(next);
       setFeedback(next.compressed ? text.savedCompressed : text.saved);
-      setEditorOpen(false);
       setInfo(await epubMetadataBridge.read(next.output_path));
     } catch (error) {
       if (BridgeError.isBridgeError(error)) {
@@ -210,7 +199,11 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
           !overwrite &&
           /confirm overwrite first/i.test(error.message)
         ) {
-          setConfirmOverwriteOpen(true);
+          setLoading(false);
+          const confirmed = await askConfirm(
+            messages.txtToEpubTool.overwriteConfirm.replace("{path}", resolvedOutputPath),
+          );
+          if (confirmed) await applyMetadata(true);
           return;
         }
         setActionError(error);
@@ -225,7 +218,9 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
   const handleApplyRequest = async () => {
     if (!inputPath.trim() || !resolvedOutputPath.trim()) return;
     if (isSamePath(inputPath, resolvedOutputPath)) {
-      setConfirmOverwriteOpen(true);
+      if (await askConfirm(text.overwriteOriginal.replace("{path}", resolvedOutputPath))) {
+        await applyMetadata(true);
+      }
       return;
     }
     await applyMetadata(false, true);
@@ -243,316 +238,151 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
       await dialogsBridge.openDirectory(folder);
     }
   };
-  useEscapeKey(
-    () => setConfirmOverwriteOpen(false),
-    confirmOverwriteOpen && !loading,
-  );
-  useEscapeKey(
-    () => setEditorOpen(false),
-    editorOpen && !confirmOverwriteOpen && !loading,
-  );
 
   return (
-    <EpubToolWorkspace>
-      <Panel
-        title={text.title}
-        subtitle={text.sub}
-      >
-        <div className={styles.pathGrid}>
-          <label className={styles.field}>
-            <span>{text.inputFile}</span>
-            <div className={styles.fileRow}>
-              <input
-                value={inputPath}
-                onChange={(event) => setInputPath(event.target.value)}
-                placeholder={text.inputPlaceholder}
+    <ToolLayout
+      title={text.title}
+      help={text.sub}
+      error={actionError}
+      status={loading ? messages.status.running : feedback}
+      options={
+        <>
+          <OptionGroup title={sections.files} fields>
+            <FileField
+              label={text.inputFile}
+              value={inputPath}
+              onChange={(path) => {
+                setInputPath(path);
+                setInfo(null);
+                setResult(null);
+                setFeedback(null);
+              }}
+              chooseLabel={text.chooseEpub}
+              onChoose={() => void handleChooseInput()}
+              disabled={loading}
+            />
+            {info ? (
+              <div className={toolStyles.line}>
+                <span>{text.structure}</span>
+                <Outcome status={result?.outcome ?? info.structure_check.status} text={text} />
+              </div>
+            ) : null}
+            {onEditContent ? (
+              <OptionRow
+                icon={<BookOpen size={16} />}
+                label={text.editContent}
+                opens
+                disabled={!inputPath || loading}
+                onClick={() => onEditContent(result?.output_path || inputPath.trim())}
               />
-              <Button variant="ghost" onClick={handleChooseInput} disabled={loading}>
-                {text.chooseEpub}
-              </Button>
-            </div>
-          </label>
-        </div>
-
-      </Panel>
-
-      <EpubToolStage>
-      <Panel
-        label={text.currentLabel}
-      >
-        {info ? (
-          <div className={styles.summaryGrid}>
-            <Stat label={text.currentTitle} value={info.title || "-"} />
-            <Stat
-              label={text.currentAuthors}
-              value={info.authors.length ? info.authors.join(", ") : "-"}
+            ) : null}
+          </OptionGroup>
+          <OptionGroup title={sections.output} fields>
+            <FileField
+              label={text.outputFolder}
+              value={outputFolderPath}
+              onChange={setOutputFolderPath}
+              chooseLabel={text.chooseOutputFolder}
+              onChoose={() => void handleChooseOutputFolder()}
+              icon={<FolderOpen size={16} />}
+              fallback={defaultOutputFolder(inputPath)}
             />
-            <div className={styles.descriptionStat}>
-              <span className={styles.statLabel}>{text.descriptionLabel}</span>
-              <p className={styles.descriptionPreview}>{info.description || text.noDescription}</p>
-            </div>
-            <Stat
-              label={text.currentCover}
-              value={info.has_cover ? text.coverPresent : text.coverMissing}
+            <ToggleSwitch
+              label={text.syncFilenameWithTitle}
+              checked={syncOutputFilename}
+              onChange={(checked) => {
+                setSyncOutputFilename(checked);
+                if (!checked && !customOutputFilename.trim()) {
+                  setCustomOutputFilename(filenameFromTitle(title, inputPath));
+                }
+              }}
             />
-            <Stat
-              label={text.structure}
-              value={outcomeLabel(result?.outcome ?? info.structure_check.status, text)}
-            />
-            <Stat
-              label={text.currentOutput}
-              value={
-                <CompactPath
-                  value={result?.output_path || resolvedOutputPath}
-                  copyLabel={messages.common.copyPath}
-                  emptyLabel="-"
+            {!syncOutputFilename ? (
+              <Field label={text.outputFilename}>
+                <input
+                  type="text"
+                  value={customOutputFilename}
+                  onChange={(event) => setCustomOutputFilename(event.target.value)}
+                  placeholder={filenameFromTitle(title, inputPath)}
                 />
-              }
+              </Field>
+            ) : null}
+            <ToggleSwitch
+              label={text.compressOutput}
+              checked={compressOutput}
+              onChange={setCompressOutput}
+            />
+            {info ? (
+              <div className={toolStyles.outputPath}>
+                <span>{text.generatedOutput}</span>
+                <CompactPath value={resolvedOutputPath} copyLabel={messages.common.copyPath} />
+              </div>
+            ) : null}
+          </OptionGroup>
+        </>
+      }
+      actions={
+        <>
+          <Button variant="quiet" onClick={handleRevealOutput} disabled={!result}>
+            {text.openOutput}
+          </Button>
+          <Button
+            variant="quiet"
+            onClick={() => void loadMetadata(inputPath.trim())}
+            disabled={!inputPath.trim() || loading}
+          >
+            {text.read}
+          </Button>
+          <Button onClick={() => void handleApplyRequest()} disabled={!info || !resolvedOutputPath || loading}>
+            {text.apply}
+          </Button>
+        </>
+      }
+    >
+      {info ? (
+        <div className={styles.editor}>
+          <div className={styles.cover}>
+            <div className={styles.coverBox}>
+              {coverPreviewUrl ? (
+                <img src={coverPreviewUrl} alt={text.currentCover} />
+              ) : (
+                <span>{info.has_cover ? text.coverPresent : text.coverMissing}</span>
+              )}
+            </div>
+            {info.cover_archive_path ? (
+              <CompactPath
+                className={toolStyles.muted}
+                value={info.cover_archive_path}
+                copyLabel={messages.common.copyPath}
+              />
+            ) : null}
+            <FileField
+              label={text.coverFile}
+              value={coverPath}
+              onChange={(path) => {
+                setCoverPath(path);
+                if (!path.trim()) setCoverPreviewUrl(info.cover_preview_data_url);
+              }}
+              chooseLabel={text.chooseCover}
+              onChoose={() => void handleChooseCover()}
+              icon={<Image size={16} />}
             />
           </div>
-        ) : (
-          <div className={styles.empty}>{text.noMetadata}</div>
-        )}
-      </Panel>
-      </EpubToolStage>
-
-      <EpubToolActionDock
-        statusLabel={text.currentLabel}
-        status={
-          loading
-            ? text.read
-            : result
-              ? outcomeLabel(result.outcome, text)
-              : info
-                ? info.title || text.currentLabel
-                : "-"
-        }
-        actions={
-          <>
-            <Button onClick={handleOpenEditor} disabled={!inputPath || loading}>
-              {text.openEditor}
-            </Button>
-            {onEditContent ? <Button variant="ghost" onClick={() => onEditContent(result?.output_path || inputPath.trim())} disabled={!inputPath || loading}>{text.editContent}</Button> : null}
-            <Button
-              variant="ghost"
-              onClick={handleRevealOutput}
-              disabled={!result}
-            >
-              {text.openOutput}
-            </Button>
-          </>
-        }
-        error={
-          actionError ? (
-            <span className={styles.actionError}>
-              <code>{actionError.code}</code> {actionError.message}
-            </span>
-          ) : feedback ? (
-            <span className={styles.feedback}>{feedback}</span>
-          ) : undefined
-        }
-      />
-
-      {editorOpen ? (
-        <ModalOverlay className={styles.overlay} role="presentation">
-          <div
-            className={styles.dialog}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="epub-metadata-dialog-title"
-          >
-            <div className={styles.dialogHeader}>
-              <div>
-                <h2 id="epub-metadata-dialog-title">{text.dialogTitle}</h2>
-              </div>
-              <button
-                type="button"
-                className={styles.closeButton}
-                onClick={() => setEditorOpen(false)}
-                aria-label={text.cancel}
-              >
-                x
-              </button>
-            </div>
-
-            <div className={styles.dialogBody}>
-              <div className={styles.coverPanel}>
-                <div className={styles.coverBox}>
-                  {coverPreviewUrl ? (
-                    <img src={coverPreviewUrl} alt={text.currentCover} />
-                  ) : (
-                    <span>{info?.has_cover ? text.coverPresent : text.coverMissing}</span>
-                  )}
-                  {info?.cover_archive_path ? (
-                    <CompactPath
-                      value={info.cover_archive_path}
-                      copyLabel={messages.common.copyPath}
-                    />
-                  ) : null}
-                </div>
-                <label className={styles.field}>
-                  <span>{text.coverFile}</span>
-                  <div className={styles.fileRow}>
-                    <input
-                      value={coverPath}
-                      onChange={(event) => {
-                        setCoverPath(event.target.value);
-                        if (!event.target.value.trim()) {
-                          setCoverPreviewUrl(info?.cover_preview_data_url ?? "");
-                        }
-                      }}
-                    />
-                    <Button variant="ghost" onClick={handleChooseCover}>
-                      {text.chooseCover}
-                    </Button>
-                  </div>
-                </label>
-              </div>
-
-              <div className={styles.dialogFields}>
-                <label className={styles.field}>
-                  <span>{text.titleLabel}</span>
-                  <input
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span>{text.authorLabel}</span>
-                  <input
-                    value={author}
-                    onChange={(event) => setAuthor(event.target.value)}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span>{text.descriptionLabel}</span>
-                  <textarea
-                    className={styles.descriptionInput}
-                    value={description}
-                    onChange={(event) => setDescription(event.target.value)}
-                    rows={8}
-                  />
-                </label>
-                <label className={styles.field}>
-                  <span>{text.outputFolder}</span>
-                  <div className={styles.fileRow}>
-                    <input
-                      value={outputFolderPath}
-                      onChange={(event) => setOutputFolderPath(event.target.value)}
-                      placeholder={defaultOutputFolder(inputPath)}
-                    />
-                    <Button variant="ghost" onClick={handleChooseOutputFolder}>
-                      {text.chooseOutputFolder}
-                    </Button>
-                  </div>
-                </label>
-                <label className={styles.checkboxRow}>
-                  <input
-                    type="checkbox"
-                    checked={syncOutputFilename}
-                    onChange={(event) => {
-                      const checked = event.target.checked;
-                      setSyncOutputFilename(checked);
-                      if (!checked && !customOutputFilename.trim()) {
-                        setCustomOutputFilename(
-                          filenameFromTitle(title, inputPath),
-                        );
-                      }
-                    }}
-                  />
-                  <span>{text.syncFilenameWithTitle}</span>
-                </label>
-                {!syncOutputFilename ? (
-                  <label className={styles.field}>
-                    <span>{text.outputFilename}</span>
-                    <input
-                      value={customOutputFilename}
-                      onChange={(event) =>
-                        setCustomOutputFilename(event.target.value)
-                      }
-                      placeholder={filenameFromTitle(title, inputPath)}
-                    />
-                  </label>
-                ) : null}
-                <div className={styles.generatedOutput}>
-                  <span>{text.generatedOutput}</span>
-                  <code>{resolvedOutputPath}</code>
-                </div>
-                <label className={styles.checkboxRow}>
-                  <input
-                    type="checkbox"
-                    checked={compressOutput}
-                    onChange={(event) => setCompressOutput(event.target.checked)}
-                  />
-                  <span>{text.compressOutput}</span>
-                </label>
-              </div>
-            </div>
-
-            <div className={styles.dialogFooter}>
-              <Button variant="ghost" onClick={() => setEditorOpen(false)}>
-                {text.cancel}
-              </Button>
-              <Button
-                onClick={handleApplyRequest}
-                disabled={!inputPath || !resolvedOutputPath || loading}
-              >
-                {text.ok}
-              </Button>
-            </div>
+          <div className={styles.fields}>
+            <Field label={text.titleLabel}>
+              <input type="text" value={title} onChange={(event) => setTitle(event.target.value)} />
+            </Field>
+            <Field label={text.authorLabel}>
+              <input type="text" value={author} onChange={(event) => setAuthor(event.target.value)} />
+            </Field>
+            <Field label={text.descriptionLabel}>
+              <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={8} />
+            </Field>
           </div>
-        </ModalOverlay>
-      ) : null}
-
-      {confirmOverwriteOpen ? (
-        <ModalOverlay className={styles.overlay} role="presentation">
-          <div
-            className={styles.confirmDialog}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="epub-overwrite-dialog-title"
-          >
-            <h2 id="epub-overwrite-dialog-title">{text.overwriteTitle}</h2>
-            <p>{text.overwriteBody}</p>
-            <code>{resolvedOutputPath}</code>
-            <div className={styles.dialogFooter}>
-              <Button
-                variant="ghost"
-                onClick={() => setConfirmOverwriteOpen(false)}
-                disabled={loading}
-              >
-                {text.overwriteNo}
-              </Button>
-              <Button onClick={() => void applyMetadata(true)} disabled={loading}>
-                {text.overwriteYes}
-              </Button>
-            </div>
-          </div>
-        </ModalOverlay>
-      ) : null}
-    </EpubToolWorkspace>
-  );
-}
-
-function outcomeLabel(
-  status: string,
-  text: { success: string; successWithWarnings: string; failed: string },
-): string {
-  if (status === "ok" || status === "success") return text.success;
-  if (status === "warning" || status === "success_with_warnings") return text.successWithWarnings;
-  return text.failed;
-}
-
-interface StatProps {
-  label: string;
-  value: ReactNode;
-}
-
-function Stat({ label, value }: StatProps) {
-  return (
-    <div className={styles.stat}>
-      <span className={styles.statLabel}>{label}</span>
-      <span className={styles.statValue}>{value}</span>
-    </div>
+        </div>
+      ) : (
+        <ToolEmpty>{text.noMetadata}</ToolEmpty>
+      )}
+    </ToolLayout>
   );
 }

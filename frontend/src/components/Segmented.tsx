@@ -12,11 +12,6 @@ interface SegmentedProps<T extends string> {
   ariaLabel?: string;
 }
 
-/**
- * Pill segmented control. Active option fills warm graphite (`--action`);
- * inactives are quiet on a soft cream surface. Used wherever a choice has
- * 2-N short options (UI language, thinking level, provider format).
- */
 export function Segmented<T extends string>({
   options,
   value,

@@ -1,5 +1,7 @@
+import { X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/Button";
+import { IconButton } from "@/components/IconButton";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useMessages } from "@/locales";
@@ -27,6 +29,7 @@ export function TextModal({ title, initial, fallback = "", saveLabel, saveDisabl
       <div className={`${styles.dialog} ${styles.dialogResizable}`} onClick={(event) => event.stopPropagation()}>
         <div className={styles.dialogHead}>
           <span id="assistant-text-modal">{title}</span>
+          <IconButton label={m.close} disabled={saving} onClick={onCancel}><X size={16} /></IconButton>
         </div>
         <div className={styles.dialogBody}>
           <textarea

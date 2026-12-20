@@ -23,6 +23,7 @@
 - **Built-in proofreading** — check passages against the source for untranslated text, omissions and inconsistent names. Retranslate in one click or adjust a candidate in the editor when its EPUB formatting needs review.
 - **Agent Assistant (beta)** checks names, titles, and pronouns against the original text across a chapter or a whole book.<br>
   Spot checks compare recurring expressions across the book. Targeted follow-ups check variants and counterexamples in context. A disputed name that affects later passages pauses the review until you answer. Local doubts remain available for review. You can discuss, accept or undo edits.
+  Open **Request log** in the assistant options to see which passages were selected for follow-up and why.
 - **Bring your own model** — major providers and OpenAI-compatible endpoints, with presets, multi-route concurrency, rate limits and automatic fallback.
 - **Complete EPUB toolkit** — edit content, batch-replace, compress, merge, convert, repair and update metadata.
 

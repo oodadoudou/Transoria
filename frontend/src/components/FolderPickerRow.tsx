@@ -1,9 +1,11 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMessages } from "@/locales";
 import { dialogsBridge, BridgeError } from "@/bridge";
-import { Button } from "./Button";
+import { FolderOpen, History } from "lucide-react";
 import { Field, fieldStyles } from "./Field";
-import styles from "./FolderPickerRow.module.css";
+import { IconButton } from "./IconButton";
+import { Select } from "./Select";
+import { SettingsField } from "./SettingsField";
 
 const MAX_HISTORY_ITEMS = 5;
 const HISTORY_PREFIX = "transoria.folderPicker.history.";
@@ -15,7 +17,9 @@ interface FolderPickerRowProps {
   onChange: (path: string) => void;
   onError?: (error: BridgeError) => void;
   historyKey?: string;
-  help?: ReactNode;
+  help?: string;
+  /** Label left, path right, for settings lists. */
+  row?: boolean;
 }
 
 /**
@@ -36,12 +40,11 @@ export function FolderPickerRow({
   onError,
   historyKey,
   help,
+  row = false,
 }: FolderPickerRowProps) {
   const messages = useMessages();
   const buttonLabel = messages.folderPicker.choose;
-  const placeholder = messages.folderPicker.placeholder;
   const recentLabel = messages.folderPicker.recent;
-  const recentPlaceholder = messages.folderPicker.recentPlaceholder;
   const clearRecentLabel = messages.folderPicker.clearRecent;
   const [history, setHistory] = useState<string[]>(() =>
     historyKey ? loadHistory(historyKey) : [],
@@ -103,15 +106,14 @@ export function FolderPickerRow({
     recordPath(value);
   };
 
-  return (
-    <Field label={label} help={help}>
+  const control = (
       <span className={fieldStyles.inline}>
         <input
           ref={inputRef}
           type="text"
           value={value}
           title={value || undefined}
-          placeholder={placeholder}
+          aria-label={label}
           onChange={(e) => onChange(e.target.value)}
           onBlur={(e) => {
             e.currentTarget.scrollLeft = e.currentTarget.scrollWidth;
@@ -123,25 +125,33 @@ export function FolderPickerRow({
           spellCheck={false}
         />
         {history.length > 0 ? (
-          <select
-            className={styles.recentSelect}
+          <Select
             value=""
-            onChange={(e) => handleRecentChange(e.target.value)}
+            onChange={(event) => handleRecentChange(event.target.value)}
             aria-label={recentLabel}
+            title={recentLabel}
+            icon={<History size={16} aria-hidden />}
           >
-            <option value="">{recentPlaceholder}</option>
             {history.map((path) => (
               <option key={path} value={path}>
                 {path}
               </option>
             ))}
             <option value="__clear__">{clearRecentLabel}</option>
-          </select>
+          </Select>
         ) : null}
-        <Button variant="ghost" onClick={handlePick}>
-          {buttonLabel}
-        </Button>
+        <IconButton label={buttonLabel} onClick={() => void handlePick()}>
+          <FolderOpen size={16} />
+        </IconButton>
       </span>
+  );
+  return row ? (
+    <SettingsField label={label} hint={help} wide>
+      {control}
+    </SettingsField>
+  ) : (
+    <Field label={label} help={help}>
+      {control}
     </Field>
   );
 }

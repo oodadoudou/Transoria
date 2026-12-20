@@ -2,8 +2,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  margin-top: 12px;
+  min-height: var(--control-height);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text-sm);
   cursor: pointer;
 }

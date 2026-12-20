@@ -20,14 +20,12 @@
 .num b {
   font-size: clamp(20px, calc(20px + (100vh - 600px) * 0.04), 29px);
   font-weight: 600;
-  letter-spacing: -0.02em;
   color: var(--ink);
 }
 
 .num span {
   display: block;
   color: var(--muted);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
+  font-size: var(--text-xs);
   margin-top: 2px;
 }

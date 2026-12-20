@@ -2,7 +2,9 @@ import { useState } from "react";
 import { Plus, X } from "lucide-react";
 import { assistantBridge, type AssistantSource, type CoreRelation } from "@/bridge";
 import { Button } from "@/components/Button";
+import { IconButton } from "@/components/IconButton";
 import { ModalOverlay } from "@/components/ModalOverlay";
+import { Select } from "@/components/Select";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useMessages } from "@/locales";
 import { errorText } from "./useAssistantSession";
@@ -35,15 +37,13 @@ export function ReferenceSelect({ target, sources, path, busy, onChange }: {
   const { references, automatic, embedded } = matchingReference(target, sources, path);
   if (embedded || !references.length) return null;
   return (
-    <label className={styles.corePair}>{c.reference}
-      <select className={styles.termInput} value={path ?? "auto"} disabled={busy}
-        aria-label={c.reference} onChange={event => onChange(event.target.value === "auto" ? undefined : event.target.value)}>
-        <option value="auto">{automatic ? c.automatic + " · " + automatic.label : c.select}</option>
-        <option value="">{c.none}</option>
-        {path && !references.some(ref => ref.path === path) && <option value={path} disabled>{c.select}</option>}
-        {references.map(ref => <option value={ref.path} key={ref.path}>{ref.label}</option>)}
-      </select>
-    </label>
+    <Select className={styles.reference} label={c.reference} value={path ?? "auto"} disabled={busy}
+      aria-label={c.reference} onChange={event => onChange(event.target.value === "auto" ? undefined : event.target.value)}>
+      <option value="auto">{automatic ? c.automatic + " · " + automatic.label : c.select}</option>
+      <option value="">{c.none}</option>
+      {path && !references.some(ref => ref.path === path) && <option value={path} disabled>{c.select}</option>}
+      {references.map(ref => <option value={ref.path} key={ref.path}>{ref.label}</option>)}
+    </Select>
   );
 }
 
@@ -150,7 +150,7 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
       <div className={styles.dialog + " " + styles.dialogResizable} onClick={event => event.stopPropagation()}>
         <div className={styles.dialogHead}>
           <span className={styles.coreTitle} title={target.label}>{c.relations} · {target.label}</span>
-          <button type="button" className={styles.dialogClose} onClick={close} aria-label={m.cancel}><X size={16} /></button>
+          <IconButton label={m.close} onClick={close}><X size={16} /></IconButton>
         </div>
         <div className={styles.dialogBody}>
           <ReferenceSelect target={target} sources={sources} path={path} busy={busy || running} onChange={setPath} />
@@ -172,10 +172,10 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
                     [row.relation, row.related].filter(Boolean).join(" → ")].filter(Boolean).join(" · ")}</summary>
                   {row.basis === "src" ? c.original : c.translation} · {row.quote}
                 </details>
-                <button type="button" className={styles.dialogClose} disabled={rows.length >= 24 || busy}
-                  title={c.add} aria-label={c.add + " " + row.name} onClick={() => setRows([...rows, row])}>
+                <IconButton size="sm" disabled={rows.length >= 24 || busy}
+                  label={c.add} aria-label={c.add + " " + row.name} onClick={() => setRows([...rows, row])}>
                   <Plus size={14} />
-                </button>
+                </IconButton>
               </div>
             ))}
           </section>}
@@ -189,20 +189,20 @@ export function RelationsDialog({ target, sources, running, onClose, onConfirm }
             {rows.map((row, index) => (
               <div key={index}>
                 <div className={styles.coreGrid}>
-                  <select disabled={busy} aria-label={c.kind} className={styles.termInput} value={row.kind}
+                  <Select variant="field" disabled={busy} aria-label={c.kind} value={row.kind}
                     onChange={event => update(index, { kind: event.target.value as CoreRelation["kind"] })}>
                     {(["person", "organization", "term"] as const).map(kind => <option key={kind} value={kind}>{c[kind]}</option>)}
-                  </select>
-                  {fields.map(field => <input disabled={busy} key={field} aria-label={c[field]} className={styles.termInput} value={row[field]}
+                  </Select>
+                  {fields.map(field => <input disabled={busy} key={field} aria-label={c[field]} value={row[field]}
                     maxLength={160} onChange={event => update(index, { [field]: event.target.value, ...(field === "name" && { aliases: undefined }) })} />)}
-                  <button type="button" disabled={busy} className={styles.dialogClose} aria-label={c.remove}
-                    onClick={() => setRows(current => current.filter((_, i) => i !== index))}><X size={14} /></button>
+                  <IconButton disabled={busy} label={c.remove}
+                    onClick={() => setRows(current => current.filter((_, i) => i !== index))}><X size={14} /></IconButton>
                 </div>
                 {row.quote && <details className={styles.coreQuote}><summary>{row.basis === "dst" ? c.translation : c.original}</summary>{row.quote}</details>}
               </div>
             ))}
-            {rows.length < 24 && <div><Button variant="ghost" disabled={busy} onClick={() => setRows([...rows, emptyRow])}>
-              <Plus size={14} />{c.add}</Button></div>}
+            {rows.length < 24 && <div><Button variant="ghost" icon={<Plus size={16} />} disabled={busy} onClick={() => setRows([...rows, emptyRow])}>
+              {c.add}</Button></div>}
           </>}
         </div>
         <div className={styles.dialogFoot}>

@@ -1,31 +1,35 @@
-.editorGrid {
+.grid {
   display: grid;
-  container-type: inline-size;
-  grid-template-columns: minmax(0, 1fr) clamp(200px, 30%, 320px);
-  gap: clamp(12px, 1.6vw, 18px);
-  margin-top: 8px;
+}
+
+.withEditor {
+  grid-template-columns: minmax(0, 1fr) clamp(240px, 26%, 300px);
+  gap: 24px;
+  align-items: start;
 }
 
 .tableWrap {
-  display: flex;
-  flex-direction: column;
   min-width: 0;
   overflow-x: auto;
-  border-top: 1px solid var(--hairline);
-  border-bottom: 1px solid var(--hairline);
+}
+
+.tableWrap:focus {
+  outline: none;
+}
+
+.tableHeader,
+.row {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  min-width: min-content;
+  min-height: 40px;
+  padding: 0 10px;
 }
 
 .tableHeader {
-  display: grid;
-  gap: 10px;
-  padding: 8px 10px;
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  font-weight: 600;
   color: var(--muted);
-  border-bottom: 1px solid var(--hairline);
-  min-width: min-content;
+  font-size: var(--text-xs);
 }
 
 .tableHeader > span:not(.checkboxCell) {
@@ -37,317 +41,176 @@
 
 .colIndex {
   color: var(--muted);
-  text-align: right;
+  font-size: var(--text-xs);
 }
 
 .headerSortable {
+  border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
-  border-radius: 4px;
-  padding: 2px 4px;
-  margin: -2px -4px;
-}
-
-.headerSortable:hover {
-  color: var(--ink, #2c2620);
-  background: var(--hover-wash);
 }
 
 .headerSortActive {
-  color: var(--ink, #2c2620);
+  color: var(--ink);
 }
 
 .checkboxCell {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.checkbox {
-  width: 14px;
-  height: 14px;
-  cursor: pointer;
-  accent-color: var(--action);
-  margin: 0;
-}
-
-.checkbox:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
+  display: grid;
+  place-items: center start;
+  align-self: stretch;
 }
 
 .colRight {
   text-align: right;
 }
 
-.row {
+.colCenter {
   display: grid;
-  gap: 10px;
-  padding: 8px 10px;
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--hairline);
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 13px;
-  text-align: left;
+  justify-items: center;
+}
+
+.row {
+  border-radius: var(--radius-lg);
   color: var(--ink);
-  transition: background 160ms ease;
-  width: 100%;
-  min-width: min-content;
+  font-size: var(--text-sm);
+  cursor: pointer;
 }
 
-.row:last-child {
-  border-bottom: 0;
+.selected {
+  background: color-mix(in srgb, var(--active-wash) 70%, transparent);
 }
 
-.loadMoreSentinel {
-  height: 1px;
-  width: 100%;
+.primary {
+  background: var(--active-wash);
 }
 
-.row:hover:not(.rowActive):not(.rowMultiSelected) {
-  background: var(--panel-soft);
+/* Neighbouring selected rows read as one block. */
+.selected + .selected {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
-.rowWarning {
-  background: color-mix(in srgb, var(--warning, #8a4b0c) 8%, transparent);
+.selected:has(+ .selected) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
 
-.rowActive,
-.rowActive:hover {
-  background: var(--panel-soft);
-  box-shadow: inset 3px 0 0 var(--action);
-}
+@media (hover: hover) {
+  .row:hover:not(.selected) {
+    background: var(--hover-wash);
+  }
 
-.rowMultiSelected,
-.rowMultiSelected:hover {
-  background: var(--panel-soft);
-  box-shadow: inset 3px 0 0 var(--hairline-strong);
-}
-
-.tableWrap:focus {
-  outline: none;
+  .headerSortable:hover {
+    color: var(--ink);
+  }
 }
 
 .rowDisabled {
   opacity: 0.45;
 }
 
+.loadMoreSentinel {
+  height: 1px;
+}
+
 .cell {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
-  font-family: inherit;
 }
 
 .cellMuted {
   color: var(--muted);
 }
 
-.cellEditable {
-  /* Subtle hint that double-click enters edit mode. */
-}
-
-.cellEditable:hover {
-  background: var(--hover-wash);
-  border-radius: 4px;
+.cellMono {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
 }
 
 .cellEditor {
   width: 100%;
-  border: 1px solid var(--action);
-  background: var(--panel, #fff);
-  border-radius: 4px;
-  padding: 2px 6px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--ink);
-  outline: none;
   resize: vertical;
 }
 
 .contextMenu {
+  composes: menu from './controls.module.css';
   position: fixed;
-  z-index: 200;
   min-width: 160px;
-  padding: 4px;
-  background: var(--panel, #fff);
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-  display: flex;
-  flex-direction: column;
 }
 
 .contextMenuItem {
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 12.5px;
-  color: var(--accent-danger, #b14b3f);
-  text-align: left;
-  padding: 8px 12px;
-  border-radius: 6px;
-  cursor: pointer;
+  composes: menuItem from './controls.module.css';
 }
 
-.contextMenuItem:hover {
-  background: rgba(177, 75, 63, 0.08);
+.contextMenuItem.contextMenuDanger {
+  color: var(--danger);
 }
 
-.ruleChip {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 22px;
-  border-radius: var(--radius-avatar);
-  background: var(--canvas);
-  border: 1px solid var(--hairline);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.ruleChipOn {
-  background: var(--action);
-  color: var(--action-fg);
-  border-color: var(--action);
-}
-
-.ruleChipGroup {
+.flags {
   display: inline-flex;
-  gap: 4px;
-  justify-content: flex-end;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--text-xs);
 }
 
-.statusDot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--muted);
-  opacity: 0.4;
+.flag {
+  opacity: 0.5;
 }
 
-.statusDotOn {
-  background: var(--action);
+.flagOn {
+  color: var(--ink);
   opacity: 1;
 }
 
-.warningChip {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-avatar);
-  border: 1px solid
-    color-mix(in srgb, var(--warning, #8a4b0c) 45%, var(--hairline));
-  background: color-mix(in srgb, var(--warning, #8a4b0c) 12%, var(--panel));
-  color: var(--warning, #8a4b0c);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
+.conflict {
+  color: var(--warning);
 }
 
-.warningBanner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 10px;
-  padding: 9px 11px;
-  border: 1px solid
-    color-mix(in srgb, var(--warning, #8a4b0c) 35%, var(--hairline));
-  border-radius: var(--radius-inset);
-  background: color-mix(in srgb, var(--warning, #8a4b0c) 9%, var(--panel));
-  color: var(--ink);
-  font-size: 12.5px;
-}
-
-.warningBanner button {
-  border: 0;
-  background: transparent;
-  color: var(--action);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 2px 0;
-}
-
-.warningBanner button:hover {
-  text-decoration: underline;
+.error {
+  margin-top: 12px;
+  color: var(--danger);
+  font-size: var(--text-sm);
 }
 
 .empty {
-  padding: 28px 12px;
-  color: var(--muted);
-  font-size: 12.5px;
-  text-align: center;
+  composes: emptyState from './controls.module.css';
 }
 
-.sidebar {
-  background: var(--panel-soft);
-  border-radius: var(--radius-inset);
-  padding: 16px;
-  align-self: start;
+.editorPanel {
   position: sticky;
-  top: 16px;
-  display: flex;
-  flex-direction: column;
+  top: 0;
+  display: grid;
   gap: 14px;
-  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - var(--header-height) - 48px);
   overflow-y: auto;
-}
-
-.editorBlock {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--quiet);
 }
 
 .editor {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 14px;
 }
 
 .editorEmpty {
   color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.55;
-  font-style: italic;
+  font-size: var(--text-sm);
 }
 
 .editorActions {
   display: flex;
-  justify-content: flex-end;
-  margin-top: 4px;
+  margin: 4px 0 -4px -8px;
 }
 
-.toolbar {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--hairline);
-}
+@media (max-width: 1000px) {
+  .withEditor {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-.toolbarHint {
-  flex-basis: 100%;
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-@container (max-width: 760px) {
-  .tableHeader,
-  .row {
-    column-gap: 6px;
-    padding-inline: 6px;
+  .editorPanel {
+    position: static;
   }
 }

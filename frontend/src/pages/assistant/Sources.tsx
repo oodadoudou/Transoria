@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Book, FolderOpen, Plus, Users, X } from "lucide-react";
+import { askConfirm } from "@/components/confirm";
+import { useMemo, useState } from "react";
 import {
   BridgeError,
   assistantBridge,
@@ -9,9 +11,11 @@ import {
   type AssistantSourceRole,
   type TaskHeader,
 } from "@/bridge";
-import { ChevronDownIcon, CloseIcon, PlusIcon } from "@/components/Icon";
+import { IconButton } from "@/components/IconButton";
+import { Select } from "@/components/Select";
 import { QuickSwitchModal } from "@/components/QuickSwitchModal";
 import { useMessages } from "@/locales";
+import { OptionRow } from "@/components/Options";
 import { ReferenceSelect, RelationsDialog } from "./RelationsDialog";
 import { TextModal } from "./TextModal";
 import { errorText } from "./useAssistantSession";
@@ -83,29 +87,6 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelatio
   const [openWork, setOpenWork] = useState<string | null>(null);
   const [tasks, setTasks] = useState<TaskHeader[] | null>(null);
   const [pathModal, setPathModal] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const workBarRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!menu && !openWork) return;
-    const close = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (menu && !menuRef.current?.contains(target)) setMenu(false);
-      if (openWork && !workBarRef.current?.contains(target)) setOpenWork(null);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setMenu(false);
-        setOpenWork(null);
-      }
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [menu, openWork]);
 
   const groups = useMemo(() => groupByWork(sources, ambiguousWorks), [sources, ambiguousWorks]);
 
@@ -163,7 +144,7 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelatio
       const result = await dialogsBridge.chooseAssistantFile();
       if (!result.path) return;
       const first = await onRelocate(item.id, result.path, false);
-      if (first?.needs_confirm && window.confirm(m.relocateVersionConfirm)) {
+      if (first?.needs_confirm && (await askConfirm(m.relocateVersionConfirm))) {
         await onRelocate(item.id, result.path, true);
       }
     } catch (err) {
@@ -178,127 +159,98 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelatio
   const taskIds = sources.filter((item) => item.kind === "task").map((item) => item.task_id ?? "");
 
   return (
-    <div className={styles.sources} ref={workBarRef}>
+    <>
       {groups.map((group) => {
         const expanded = openWork === group.key;
-        const primaryTarget = group.targets[0];
-        const summaryTarget = primaryTarget ? primaryTarget.label : group.items[0]?.label ?? "";
         return (
-          <div key={group.key} className={styles.workAnchor}>
-            <button
-              type="button"
-              className={`${styles.workTrigger} ${group.ambiguous ? styles.workAmbiguous : ""}`.trim()}
-              aria-expanded={expanded}
+          <div key={group.key}>
+            <OptionRow
+              icon={<Book size={16} />}
+              label={group.ambiguous ? <span className={styles.workAmbiguous}>{group.work}</span> : group.work}
+              value={group.items.length > 1 ? group.items.length : undefined}
               title={group.items.map((item) => `${m.roles[item.role ?? "reference"]}: ${item.path ?? item.label}`).join("\n")}
-              onClick={() => setOpenWork((current) => (current === group.key ? null : group.key))}
-            >
-              <span className={styles.workName}>{group.work}</span>
-              {primaryTarget ? (
-                <span className={styles.workTargetText}>
-                  {m.workTarget} {summaryTarget}
-                </span>
-              ) : (
-                <span className={styles.workMetaText}>{summaryTarget}</span>
-              )}
-              {group.items.length > 1 ? <span className={styles.count}>{group.items.length}</span> : null}
-              <ChevronDownIcon size={12} className={expanded ? styles.chevronOpen : styles.chevron} />
-            </button>
+              expanded={expanded}
+              onClick={() => setOpenWork(expanded ? null : group.key)}
+            />
             {expanded ? (
-              <div className={styles.workPopover} role="dialog" aria-label={group.work}>
-                <div className={styles.workPopoverHead}>
-                  <span className={styles.workName}>{group.work}</span>
-                  <button
-                    type="button"
-                    className={styles.sourceRemove}
-                    aria-label={`${m.removeSource}: ${group.work}`}
-                    title={m.removeSource}
-                    disabled={disabled}
-                    onClick={() => {
-                      onChange(sources.filter((other) => !group.items.includes(other)));
-                      setOpenWork(null);
-                    }}
-                  >
-                    <CloseIcon size={12} />
-                  </button>
-                </div>
-                <ul className={styles.workFileList}>
-                  {group.items.map((item) => {
-                    const isBook = item.kind === "epub" || item.kind === "txt" || item.kind === "task";
-                    const role = item.role ?? (isBook ? "target" : "glossary");
-                    return (
-                      <li key={item.id ?? `${item.kind}:${item.path ?? item.task_id ?? item.label}`} className={styles.workFileRow}>
-                        <div className={styles.workFileMain}>
-                          <div className={styles.workFileTop}>
-                            {isBook ? (
-                              <select
-                                className={styles.roleSelect}
-                                value={role}
-                                disabled={disabled}
-                                aria-label={item.label}
-                                onChange={(event) => changeRole(item, event.target.value as AssistantSourceRole)}
-                              >
-                                {BOOK_ROLES.map((opt) => (
-                                  <option key={opt} value={opt}>
-                                    {m.roles[opt]}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span className={styles.workRoleLabel}>{m.roles[role]}</span>
-                            )}
-                            <span className={styles.workFileName} title={item.label}>
-                              {item.label}
-                            </span>
-                            {item.volume ? <span className={styles.workVolume}>{item.volume}</span> : null}
-                          </div>
-                          {item.path ? (
-                            <span className={styles.workFilePath} title={item.path}>
-                              {item.path}
-                            </span>
-                          ) : null}
-                          {role === "target" && <ReferenceSelect target={item} sources={sources}
-                            path={item.reference_path ?? undefined} busy={disabled} onChange={path =>
-                              onChange(sources.map(other => other === item ? { ...other, reference_path: path ?? null } : other))
-                            } />}
-                        </div>
-                        <span className={styles.workFileActions}>
-                          {item.path && item.id && onRelocate ? (
-                            <button
-                              type="button"
-                              className={styles.workTextAction}
-                              disabled={disabled}
-                              onClick={() => void relocate(item)}
-                            >
-                              {m.relocate}
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            className={styles.sourceRemove}
-                            aria-label={`${m.removeSource}: ${item.label}`}
-                            title={m.removeSource}
-                            disabled={disabled}
-                            onClick={() => onChange(sources.filter((other) => other !== item))}
-                          >
-                            <CloseIcon size={11} />
-                          </button>
+              <ul className={styles.files}>
+                {group.items.map((item) => {
+                  const isBook = item.kind === "epub" || item.kind === "txt" || item.kind === "task";
+                  const role = item.role ?? (isBook ? "target" : "glossary");
+                  return (
+                    <li key={item.id ?? `${item.kind}:${item.path ?? item.task_id ?? item.label}`}>
+                      <div className={styles.file}>
+                        <span className={styles.fileName} title={item.path ?? item.label}>
+                          {item.label}
+                          {item.volume ? <small>{item.volume}</small> : null}
                         </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
+                        {item.path && item.id && onRelocate ? (
+                          <IconButton size="sm" label={m.relocate} disabled={disabled} onClick={() => void relocate(item)}>
+                            <FolderOpen size={14} />
+                          </IconButton>
+                        ) : null}
+                        <IconButton size="sm" label={`${m.removeSource}: ${item.label}`} disabled={disabled}
+                          onClick={() => onChange(sources.filter((other) => other !== item))}>
+                          <X size={14} />
+                        </IconButton>
+                      </div>
+                      {isBook ? (
+                        <Select
+                          className={styles.role}
+                          value={role}
+                          disabled={disabled}
+                          aria-label={item.label}
+                          onChange={(event) => changeRole(item, event.target.value as AssistantSourceRole)}
+                        >
+                          {BOOK_ROLES.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {m.roles[opt]}
+                            </option>
+                          ))}
+                        </Select>
+                      ) : (
+                        <span className={styles.fileRole}>{m.roles[role]}</span>
+                      )}
+                      {role === "target" && <ReferenceSelect target={item} sources={sources}
+                        path={item.reference_path ?? undefined} busy={disabled} onChange={path =>
+                          onChange(sources.map(other => other === item ? { ...other, reference_path: path ?? null } : other))
+                        } />}
+                    </li>
+                  );
+                })}
+                {group.items.length > 1 ? (
+                  <li>
+                    <button
+                      type="button"
+                      className={styles.removeWork}
+                      disabled={disabled}
+                      onClick={() => {
+                        onChange(sources.filter((other) => !group.items.includes(other)));
+                        setOpenWork(null);
+                      }}
+                    >
+                      {m.removeWork}
+                    </button>
+                  </li>
+                ) : null}
+              </ul>
             ) : null}
           </div>
         );
       })}
       {targets.map(target => (
-        <button key={target.id ?? target.path ?? target.task_id} type="button" className={styles.workTextAction}
-          title={target.label} onClick={() => setRelationKey(sourceKey(target))}>
-          {m.core.relations}{targets.length > 1 ? " · " + target.label : ""}
-          {target.core_relations?.length ? " " + target.core_relations.length : ""}
-          {target.relation_drafts?.length ? " · " + m.core.draft + " " + target.relation_drafts.length : ""}
-        </button>
+        <OptionRow
+          key={target.id ?? target.path ?? target.task_id}
+          icon={<Users size={16} />}
+          label={m.core.relations + (targets.length > 1 ? " · " + target.label : "")}
+          title={target.label}
+          value={[
+            target.core_relations?.length || "",
+            target.relation_drafts?.length ? m.core.draft + " " + target.relation_drafts.length : "",
+          ].filter(Boolean).join(" · ")}
+          opens
+          onClick={() => setRelationKey(sourceKey(target))}
+        />
       ))}
       {relationTarget && (
         <RelationsDialog key={relationKey} running={disabled} target={relationTarget} sources={sources} onClose={() => setRelationKey(undefined)}
@@ -311,56 +263,22 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelatio
             setRelationKey(undefined);
           }} />
       )}
-      <div className={styles.menuAnchor} ref={menuRef}>
-        <button
-          type="button"
-          className={styles.sourceAdd}
-          aria-label={m.addSource}
-          title={m.addSource}
-          aria-expanded={menu}
-          disabled={disabled}
-          onClick={() => setMenu((value) => !value)}
-        >
-          <PlusIcon size={13} />
-          {sources.length === 0 ? <span>{m.addSource}</span> : null}
-        </button>
-        {menu ? (
-          <div className={`${styles.menu} ${styles.menuDown}`} role="menu">
-            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void pickFiles()}>
-              <span className={styles.menuLabel}>{m.addFile}</span>
-            </button>
-            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void pickFolders()}>
-              <span className={styles.menuLabel}>{m.addFolder}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.menuItem}
-              onClick={() => {
-                setMenu(false);
-                setPathModal(true);
-              }}
-            >
-              <span className={styles.menuLabel}>{m.addPaths}</span>
-            </button>
-            <button type="button" role="menuitem" className={styles.menuItem} onClick={() => void openTasks()}>
-              <span className={styles.menuLabel}>{m.addTask}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.menuItem}
-              disabled={hasGlossary}
-              onClick={() => {
-                setMenu(false);
-                void add({ glossary: true, glossary_label: m.translationGlossary });
-              }}
-            >
-              <span className={styles.menuLabel}>{m.translationGlossary}</span>
-            </button>
-          </div>
-        ) : null}
-      </div>
+      <OptionRow icon={<Plus size={16} />} label={m.addSource} disabled={disabled} expanded={menu} onClick={() => setMenu(!menu)} />
+      {menu ? (
+        <>
+          <OptionRow label={m.addFile} disabled={disabled} onClick={() => void pickFiles()} />
+          <OptionRow label={m.addFolder} disabled={disabled} onClick={() => void pickFolders()} />
+          <OptionRow label={m.addPaths} disabled={disabled} onClick={() => {
+            setMenu(false);
+            setPathModal(true);
+          }} />
+          <OptionRow label={m.addTask} disabled={disabled} onClick={() => void openTasks()} />
+          <OptionRow label={m.translationGlossary} disabled={disabled || hasGlossary} onClick={() => {
+            setMenu(false);
+            void add({ glossary: true, glossary_label: m.translationGlossary });
+          }} />
+        </>
+      ) : null}
       {tasks ? (
         <QuickSwitchModal
           title={m.addTask}
@@ -388,6 +306,6 @@ export function Sources({ sources, ambiguousWorks, disabled, onChange, onRelatio
           }}
         />
       ) : null}
-    </div>
+    </>
   );
 }

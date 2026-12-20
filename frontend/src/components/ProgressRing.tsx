@@ -28,13 +28,13 @@ export function ProgressRing({
 
   return (
     <div className={styles.ring}>
-      <svg viewBox="0 0 180 180" aria-hidden>
+      <svg viewBox="7 7 166 166" aria-hidden>
         <circle
           cx="90"
           cy="90"
           r={RADIUS}
           fill="none"
-          stroke="var(--hairline)"
+          stroke="var(--hairline-strong)"
           strokeWidth="10"
         />
         <circle

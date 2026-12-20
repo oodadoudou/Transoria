@@ -1,0 +1,42 @@
+.wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.icon {
+  position: absolute;
+  left: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.input {
+  width: 100%;
+  padding: 0 34px 0 32px;
+}
+
+.clear {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+}
+
+@media (hover: hover) {
+  .clear:hover {
+    background: var(--hover-wash);
+    color: var(--ink);
+  }
+}
+
+.clear:active {
+  background: var(--active-wash);
+}

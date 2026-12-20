@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ModalOverlay } from "@/components/ModalOverlay";
 
@@ -78,7 +79,7 @@ export function CacheSizeReminder() {
             onClick={dismiss}
             type="button"
           >
-            ×
+            <X size={16} aria-hidden />
           </button>
         </header>
         <div className={modalStyles.body}>

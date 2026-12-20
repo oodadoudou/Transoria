@@ -1,58 +1,37 @@
 .overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
+  composes: overlay from './modal.module.css';
   z-index: 110;
 }
 
 .modal {
-  background: var(--panel, #fff);
-  border-radius: 14px;
-  border: 1px solid var(--hairline, #ece8e2);
-  width: 100%;
+  composes: surface from './modal.module.css';
   max-width: 520px;
-  max-height: calc(100vh - 48px);
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
 }
 
 .header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px 8px;
+  composes: header from './modal.module.css';
 }
 
 .title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink, #2c2620);
+  composes: title from './modal.module.css';
 }
 
 .versionBadge {
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--accent, #b56242);
+  color: var(--accent);
   background: rgba(181, 98, 66, 0.08);
   padding: 3px 10px;
-  border-radius: 6px;
-  letter-spacing: 0.02em;
+  border-radius: var(--radius-sm);
 }
 
 .body {
   padding: 4px 20px 12px;
   overflow-y: auto;
   flex: 1;
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.55;
-  color: var(--ink, #2c2620);
+  color: var(--ink);
 }
 
 .body p {
@@ -62,76 +41,67 @@
 .metaRow {
   display: flex;
   gap: 8px;
-  font-size: 12px;
-  color: var(--muted, #7a7166);
+  font-size: var(--text-xs);
+  color: var(--muted);
   margin-bottom: 10px;
 }
 
 .metaLabel {
-  color: var(--muted, #7a7166);
+  color: var(--muted);
 }
 
 .notesLabel {
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--muted, #7a7166);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  color: var(--muted);
   margin: 14px 0 6px;
 }
 
 .notes {
-  background: var(--panel-soft, #fbf8f3);
-  border: 1px solid var(--hairline, #ece8e2);
-  border-radius: 8px;
+  background: var(--panel-soft);
+  border-radius: var(--radius-md);
   padding: 10px 12px;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 240px;
   overflow-y: auto;
-  color: var(--ink, #2c2620);
+  color: var(--ink);
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 .notesEmpty {
   font-style: italic;
-  color: var(--muted, #7a7166);
+  color: var(--muted);
   margin: 4px 0 0;
 }
 
 .autoStatus {
   margin: 12px 0 0;
-  font-size: 12.5px;
-  color: var(--muted, #7a7166);
+  font-size: var(--text-sm);
+  color: var(--muted);
   font-style: italic;
 }
 
 .autoStatusReady {
   margin: 12px 0 0;
-  font-size: 12.5px;
-  color: var(--text-warn, #6b3a1f);
-  background: var(--surface-warn, #fdf2ec);
-  border: 1px solid var(--surface-warn-border, #e0b0a0);
+  font-size: var(--text-sm);
+  color: var(--warning);
+  background: var(--surface-warn);
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .autoStatusError {
   margin: 12px 0 0;
-  font-size: 12.5px;
-  color: var(--text-warn, #6b3a1f);
-  background: var(--surface-warn, #fdf2ec);
-  border: 1px solid var(--surface-warn-border, #e0b0a0);
+  font-size: var(--text-sm);
+  color: var(--warning);
+  background: var(--surface-warn);
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   word-break: break-word;
 }
 
 .footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  padding: 12px 20px 16px;
-  border-top: 1px solid var(--hairline, #ece8e2);
+  composes: footer from './modal.module.css';
 }

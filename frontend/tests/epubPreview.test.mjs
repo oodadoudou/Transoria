@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { interactivePreview, previewAtZoom, PreviewCommands, wheelNavigation } from "../src/pages/general-tools/epubPreview.ts";
+import { darkColor, interactivePreview, previewAtZoom, PreviewCommands, wheelNavigation } from "../src/pages/general-tools/epubPreview.ts";
 
 test("wheel paging accumulates trackpad deltas, throttles momentum and reverses", () => {
   const state = { time: 0, turn: -Infinity, amount: 0 };
@@ -247,3 +247,51 @@ test(`native column rectangles determine complete ${writingMode} pages and edge 
   assert.equal(typeof handlers.get("loadingdone"), "function");
 });
 }
+
+test("dark preview flips page colours, keeps pictures and reports the book's own style", async () => {
+  assert.equal(darkColor("rgb(255, 255, 255)"), "rgba(30,30,30,1)");
+  assert.equal(darkColor("rgb(0, 0, 0)"), "rgba(224,224,224,1)");
+  assert.equal(darkColor("rgba(255, 255, 255, 0.5)"), "rgba(30,30,30,0.5)");
+  for (const value of ["rgba(0, 0, 0, 0)", "none", "", "color(srgb 1 1 1)"]) assert.equal(darkColor(value), null);
+
+  const element = (tagName, style = {}) => ({
+    tagName, dataset: { transoriaLine: "1" }, textContent: "Text", applied: {},
+    computed: { color: "rgb(0, 0, 0)", "background-color": "rgba(0, 0, 0, 0)", "background-image": "none", ...style },
+    get style() { return { setProperty: (key, value) => { this.applied[key] = value; } }; },
+    getBoundingClientRect: () => ({ width: 10, height: 10, left: 0, right: 10, top: 0, bottom: 10 }),
+  });
+  const paragraph = element("P", { "background-color": "rgb(255, 255, 255)" });
+  const paper = element("DIV", { "background-image": 'url("data:image/png;base64,AA==")' });
+  const picture = element("IMG");
+  const root = { ...element("HTML"), scrollWidth: 10, scrollHeight: 10 };
+  const body = { ...element("BODY"), querySelectorAll: () => [paragraph, paper, picture] };
+  const run = (dark, loading = false) => {
+    const handlers = new Map(), frames = [], messages = [];
+    const parent = { postMessage: (message) => messages.push(message) };
+    vm.runInNewContext(interactivePreview("<html></html>", "dark1", dark).match(/<script nonce="dark1">([\s\S]*)<\/script>$/)[1], {
+      parent, innerWidth: 10, innerHeight: 10, scrollX: 0, scrollY: 0, SVGElement: class {}, scrollTo() {},
+      getComputedStyle: (node) => ({ getPropertyValue: (key) => node.applied?.[key] ?? node.computed?.[key] ?? "" }),
+      addEventListener: (event, callback) => handlers.set(event, callback),
+      requestAnimationFrame: (callback) => frames.push(callback),
+      document: {
+        body: loading ? null : body, documentElement: root, head: { append() {} }, images: [], fonts: { ready: Promise.resolve() },
+        createElement: () => ({}), addEventListener: (event, callback) => handlers.set(event, callback),
+        querySelector: () => null, querySelectorAll: () => [paragraph],
+      },
+    });
+    if (loading) return handlers.has("message");
+    handlers.get("message")({ source: parent, data: { token: "dark1", event: "configure", inspect: true, revision: 1 } });
+    while (frames.length) frames.shift()();
+    handlers.get("click")({ preventDefault() {}, target: { closest: (selector) => selector.startsWith("a[") ? null : paragraph } });
+    return messages.at(-1).styles;
+  };
+  assert.equal(run(true, true), true);
+  assert.equal(run(false).color, "rgb(0, 0, 0)");
+  assert.deepEqual(paragraph.applied, {});
+  const styles = run(true);
+  assert.equal(styles.color, "rgb(0, 0, 0)");
+  assert.equal(styles["background-color"], "rgb(255, 255, 255)");
+  assert.deepEqual(paragraph.applied, { color: "rgba(224,224,224,1)", "background-color": "rgba(30,30,30,1)" });
+  assert.match(paper.applied["background-image"], /^linear-gradient\(.*url\("data:image/);
+  assert.deepEqual(Object.keys(picture.applied), ["color"]);
+});

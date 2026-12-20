@@ -1,12 +1,13 @@
 import { discussionKey } from "./discussionTopic";
 import { AskButton, DiscussionContext } from "./DiscussionContext";
-import { BookA } from "lucide-react";
+import { ArrowLeft, BookA, Check, MessageCircleQuestion, Pencil, X } from "lucide-react";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
 import { Button } from "@/components/Button";
-import { CheckIcon, CloseIcon, EditIcon } from "@/components/Icon";
-import { ModalOverlay } from "@/components/ModalOverlay";
-import { useMessages } from "@/locales";
+import { CheckboxRow } from "@/components/CheckboxRow";
+import { IconButton } from "@/components/IconButton";
+import { Select } from "@/components/Select";
+import { format, useMessages } from "@/locales";
 import { nameReplacement } from "./nameReplacement";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { splitDiff } from "../translation/AiReviewPanel";
@@ -25,6 +26,8 @@ export type ResolveUncertainty = (
   },
 ) => void;
 
+export type ReviewOutline = { key: string; title: string; count: number }[];
+
 interface ProposalsProps {
   sessionId: string;
   rejected: AssistantProposal[];
@@ -32,7 +35,10 @@ interface ProposalsProps {
   blocked: boolean;
   proposals: AssistantProposal[];
   uncertainties?: AssistantUncertainty[];
-  initialTab?: "proposals" | "uncertainties";
+  tab: ReviewTab;
+  onTab: (tab: ReviewTab) => void;
+  headerActions?: ReactNode;
+  onOutline?: (sections: ReviewOutline) => void;
   busy: boolean;
   onResolve: Resolve;
   onResolveUncertainty?: ResolveUncertainty;
@@ -136,7 +142,10 @@ export function Proposals({
   sessionId, rejected, notice, blocked,
   proposals,
   uncertainties = [],
-  initialTab = "proposals",
+  tab,
+  onTab,
+  headerActions,
+  onOutline,
   busy,
   onResolve,
   onResolveUncertainty, onAcceptQuestions,
@@ -146,7 +155,6 @@ export function Proposals({
   const messages = useMessages();
   const m = messages.assistant;
   const issues = messages.translation.proofreadingPage.aiReviewIssues;
-  const [tab, setTab] = useState<"proposals" | "uncertainties">(initialTab);
   const [view] = useState(() => readReviewView(sessionId));
   const [filter, setFilter] = useState<ReviewFilter>(view.filter);
   const [expanded, setExpanded] = useState(() => new Set(view.expanded));
@@ -233,7 +241,7 @@ export function Proposals({
     restored.current = "";
     setSelected(new Set());
     setAnchor(null);
-    setTab(nextTab);
+    onTab(nextTab);
     setFilter(nextFilter);
     saveReviewView(sessionId, { tab: nextTab, filter: nextFilter });
   };
@@ -247,6 +255,9 @@ export function Proposals({
       }),
     [visible, issues, m.table, m.epubOps],
   );
+  useEffect(() => {
+    onOutline?.(sections.map((section) => ({ key: section.key, title: section.title, count: section.items.length })));
+  }, [sections, onOutline]);
   const status = useMemo(() => new Map(proposals.map((item) => [item.id, item.status])), [proposals]);
   const pendingCount = counts.pending;
   const complete = filter === "pending" && !pendingCount && counts.accepted + counts.rejected > 0;
@@ -324,7 +335,8 @@ export function Proposals({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isTyping(event.target) || event.altKey || latest.current.blocked) return;
+      if (event.defaultPrevented || isTyping(event.target) || event.altKey || latest.current.blocked) return;
+      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
       const { units: list, selected: chosen, anchor: from, resolveSelected: resolveNow, select: pick, onClose: close } = latest.current;
       if (event.key === "Escape") {
         event.preventDefault();
@@ -377,11 +389,11 @@ export function Proposals({
   const keysToAsk = tab === "uncertainties" ? checked.map(questionKey)
     : (filter === "rejected" ? rejected : proposals).filter(p =>
       p.kind === "text" && p.status === filter && chosenIds.has(p.id)).map(p => "proposal:" + p.id);
-  const askSelected = openDiscussion && keysToAsk.length > 0 && (
-    <Button size="sm" variant="ghost" disabled={busy} onClick={() => openDiscussion(discussionKey(keysToAsk))}>
-      {m.askAgain} ({keysToAsk.length})
+  const askSelected = openDiscussion && keysToAsk.length > 0 ? (
+    <Button variant="ghost" icon={<MessageCircleQuestion size={16} />} disabled={busy} onClick={() => openDiscussion(discussionKey(keysToAsk))}>
+      {m.askAgain}
     </Button>
-  );
+  ) : null;
   const check = (key: string) => (
     <input type="checkbox" className={styles.reviewCheck} aria-label={m.askSelect} checked={selected.has(key)}
       onClick={event => event.stopPropagation()}
@@ -419,146 +431,139 @@ export function Proposals({
   );
 
   return (
-    <ModalOverlay className={styles.dialogOverlay} role="dialog" aria-modal="true" aria-label={m.proposals} onClick={onClose}>
-      <div className={`${styles.dialog} ${styles.dialogResizable}`} onClick={(event) => event.stopPropagation()}>
-        <div className={styles.dialogHead}>
-            <div className={styles.reviewTabs} role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "proposals"}
-                className={`${styles.reviewTab} ${tab === "proposals" ? styles.reviewTabActive : ""}`.trim()}
-                onClick={() => changeView("proposals")}
-              >
-                {m.proposals} <span className={styles.count}>{pendingCount || ""}</span>
+    <section className={styles.review} aria-label={m.reviewHub}>
+      <header className={styles.reviewHeader}>
+        <IconButton label={m.back} className={styles.back} onClick={onClose}>
+          <ArrowLeft size={16} />
+        </IconButton>
+        <div className={styles.reviewTabs} role="tablist">
+          {([["proposals", m.proposals, pendingCount], ["uncertainties", m.uncertainties, openUncertainties]] as const).map(
+            ([key, label, n]) => (
+              <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => changeView(key)}>
+                {label}{n ? <span className={styles.count}>{n}</span> : null}
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "uncertainties"}
-                className={`${styles.reviewTab} ${tab === "uncertainties" ? styles.reviewTabActive : ""}`.trim()}
-                onClick={() => changeView("uncertainties")}
-              >
-                {m.uncertainties} <span className={styles.count}>{openUncertainties || ""}</span>
-              </button>
-            </div>
-          <button type="button" className={styles.dialogClose} aria-label={m.close} title={m.close} onClick={onClose}>
-            <CloseIcon size={14} />
-          </button>
+            ),
+          )}
         </div>
-        {tab === "uncertainties" && openQuestions.length > 0 && (
-          <div className={styles.reviewToolbar}>
-            {askSelected}
-            <Button size="sm" disabled={busy || !eligible} onClick={() => onAcceptQuestions(targets)}>
-              {checked.length ? m.askSelected : m.askAll} ({eligible})
-            </Button>
-          </div>
-        )}
-        {tab === "proposals" && !complete && (
-          <div className={styles.reviewToolbar}>
-            <select aria-label={m.reviewStatus} value={filter}
-              onChange={(event) => changeView(tab, event.target.value as ReviewFilter)}>
-              <option value="pending">{m.reviewPending} ({pendingCount})</option>
-              <option value="accepted">{m.accepted} ({counts.accepted})</option>
-              <option value="rejected">{m.reviewRejected} ({rejected.length})</option>
-            </select>
-            {askSelected}
-            {filter === "pending" && visible.length > 0 && (
-              <span className={styles.groupActions}>
-                {pendingSelected > 0 && <>
-                  <Button size="sm" variant="quiet" disabled={busy} onClick={() => resolveSelected("reject")}>
-                    {m.reject} ({pendingSelected})
-                  </Button>
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => resolveSelected("accept")}>
-                    {m.accept} ({pendingSelected})
-                  </Button>
-                </>}
-                <Button size="sm" disabled={busy || !pendingCount}
-                  onClick={() => onResolve("accept", visible.map((item) => item.id))}>
-                  {m.acceptAll} ({visible.length})
-                </Button>
-              </span>
-            )}
-          </div>
-        )}
-        {briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
-        <div key={positionKey} className={styles.proposalsList} ref={listRef} data-review-list onScroll={rememberScroll}>
-          {notice && !briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
-          {tab === "uncertainties" ? <>
-            {uncertainties.length === 0 ? <p className={styles.empty}>{m.noUncertainties}</p> : null}
-            {uncertainties.map((item) => slot(questionKey(item), questionKey(item), () => (
-              <UncertaintyCard unitKey={questionKey(item)} item={item} busy={busy} onResolve={onResolveUncertainty}
-                selector={item.status === "open" ? check(questionKey(item)) : null} />
-            ), QUESTION_HEIGHT))}
-          </> : <>
-            {complete ? (
-              <div className={styles.reviewComplete}>
-                <strong role="status"><CheckIcon size={16} />{reviewLabel(m, counts)}</strong>
-                <div>
-                  {counts.accepted > 0 && <Button size="sm" variant="ghost" onClick={() => changeView(tab, "accepted")}>{m.accepted} ({counts.accepted})</Button>}
-                  {counts.rejected > 0 && <Button size="sm" variant="ghost" onClick={() => changeView(tab, "rejected")}>{m.reviewRejected} ({counts.rejected})</Button>}
-                  {openUncertainties > 0 && <Button size="sm" variant="ghost" onClick={() => changeView("uncertainties")}>{m.uncertainties} ({openUncertainties})</Button>}
-                </div>
+        {tab === "proposals" && !complete ? (
+          <Select aria-label={m.reviewStatus} title={m.reviewStatus} value={filter}
+            onChange={(event) => changeView(tab, event.target.value as ReviewFilter)}>
+            <option value="pending">{m.reviewPending} {pendingCount}</option>
+            <option value="accepted">{m.accepted} {counts.accepted}</option>
+            <option value="rejected">{m.reviewRejected} {rejected.length}</option>
+          </Select>
+        ) : null}
+        {tab === "proposals" && filter === "pending" && visible.length > 0 ? (
+          <Button variant="ghost" disabled={busy || !pendingCount}
+            onClick={() => onResolve("accept", visible.map((item) => item.id))}>
+            {m.acceptAll} {visible.length}
+          </Button>
+        ) : null}
+        {tab === "uncertainties" && openQuestions.length > 0 && !checked.length ? (
+          <Button variant="ghost" disabled={busy || !eligible} onClick={() => onAcceptQuestions(targets)}>
+            {m.askAll} {eligible}
+          </Button>
+        ) : null}
+        {headerActions}
+      </header>
+      {briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
+      <div key={positionKey} className={styles.proposalsList} ref={listRef} data-review-list onScroll={rememberScroll}>
+        {notice && !briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
+        {tab === "uncertainties" ? <>
+          {uncertainties.length === 0 ? <p className={styles.empty}>{m.noUncertainties}</p> : null}
+          {uncertainties.map((item) => slot(questionKey(item), questionKey(item), () => (
+            <UncertaintyCard unitKey={questionKey(item)} item={item} busy={busy} onResolve={onResolveUncertainty}
+              selector={item.status === "open" ? check(questionKey(item)) : null} />
+          ), QUESTION_HEIGHT))}
+        </> : <>
+          {complete ? (
+            <div className={styles.reviewComplete}>
+              <strong role="status"><Check size={16} />{reviewLabel(m, counts)}</strong>
+              <div>
+                {counts.accepted > 0 && <Button variant="ghost" onClick={() => changeView(tab, "accepted")}>{m.accepted} ({counts.accepted})</Button>}
+                {counts.rejected > 0 && <Button variant="ghost" onClick={() => changeView(tab, "rejected")}>{m.reviewRejected} ({counts.rejected})</Button>}
+                {openUncertainties > 0 && <Button variant="ghost" onClick={() => changeView("uncertainties")}>{m.uncertainties} ({openUncertainties})</Button>}
               </div>
-            ) : count === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
-            {filter === "pending" && [...choices].map(([key, group]) => (
-              <section key={key} className={styles.group}>
-                <strong className={styles.groupTitle}>{m.competingEdits} ({group.length})</strong>
-                {group.map(card)}
-              </section>
-            ))}
-            {filter === "pending" && conflicts.length > 0 && <section className={styles.group}>
-              <strong className={styles.groupTitle}>{m.conflictingEdits} ({conflicts.length})</strong>
-              {conflicts.map(card)}
-            </section>}
-            {sections.map((section) => {
-              const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);
-              return (
-                <section key={section.key} className={styles.group}>
-                  <div className={styles.groupHead}>
-                    <span className={styles.groupTitle}>
-                      {section.title} <span className={styles.count}>{section.items.length}</span>
+            </div>
+          ) : count === 0 ? <p className={styles.empty}>{m.noProposals}</p> : null}
+          {filter === "pending" && [...choices].map(([key, group]) => (
+            <section key={key} className={styles.group}>
+              <strong className={styles.groupTitle}>{m.competingEdits} ({group.length})</strong>
+              {group.map(card)}
+            </section>
+          ))}
+          {filter === "pending" && conflicts.length > 0 && <section className={styles.group}>
+            <strong className={styles.groupTitle}>{m.conflictingEdits} ({conflicts.length})</strong>
+            {conflicts.map(card)}
+          </section>}
+          {sections.map((section) => {
+            const pending = section.items.filter((item) => item.status === "pending").map((item) => item.id);
+            return (
+              <section key={section.key} className={styles.group} data-section={section.key}>
+                <div className={styles.groupHead}>
+                  <span className={styles.groupTitle}>
+                    {section.title} <span className={styles.count}>{section.items.length}</span>
+                  </span>
+                  {pending.length > 1 ? (
+                    <span className={styles.groupActions}>
+                      <Button size="sm" variant="quiet" disabled={busy} onClick={() => onResolve("reject", pending)}>{m.rejectAll}</Button>
+                      <Button size="sm" variant="quiet" disabled={busy} onClick={() => onResolve("accept", pending)}>{m.acceptAll}</Button>
                     </span>
-                    {pending.length > 1 ? (
-                      <span className={styles.groupActions}>
-                        <Action label={m.rejectAll} disabled={busy} onClick={() => onResolve("reject", pending)}>
-                          <CloseIcon size={14} />
-                        </Action>
-                        <Action label={m.acceptAll} disabled={busy} onClick={() => onResolve("accept", pending)}>
-                          <CheckIcon size={14} />
-                        </Action>
-                      </span>
-                    ) : null}
-                  </div>
-                  {section.entries.map((entry) => {
-                    if (entry.kind === "single") return card(entry.item);
-                    const key = batchKey(entry.name, entry.items);
-                    return (
-                      <div key={key} className={styles.batch}>
-                        {slot(key, key, () => (
-                          <BatchCard
-                            name={entry.name}
-                            items={entry.items}
-                            unitKey={key}
-                            expanded={expanded.has(key)}
-                            onToggle={() => toggle(key)}
-                            selected={selected.has(key)}
-                            onSelect={onSelectOf(key)}
-                            busy={busy}
-                            onResolve={onResolve}
-                          />
-                        ))}
-                        {expanded.has(key) ? entry.items.map(card) : null}
-                      </div>
-                    );
-                  })}
-                </section>
-              );
-            })}
-          </>}
-        </div>
+                  ) : null}
+                </div>
+                {section.entries.map((entry) => {
+                  if (entry.kind === "single") return card(entry.item);
+                  const key = batchKey(entry.name, entry.items);
+                  return (
+                    <div key={key} className={styles.batch}>
+                      {slot(key, key, () => (
+                        <BatchCard
+                          name={entry.name}
+                          items={entry.items}
+                          unitKey={key}
+                          expanded={expanded.has(key)}
+                          onToggle={() => toggle(key)}
+                          selected={selected.has(key)}
+                          onSelect={onSelectOf(key)}
+                          busy={busy}
+                          onResolve={onResolve}
+                        />
+                      ))}
+                      {expanded.has(key) ? entry.items.map(card) : null}
+                    </div>
+                  );
+                })}
+              </section>
+            );
+          })}
+        </>}
       </div>
-    </ModalOverlay>
+      {tab === "uncertainties" && checked.length > 0 ? (
+        <div className={styles.selectionBar}>
+          <span role="status">{format(m.selected, { n: checked.length })}</span>
+          {askSelected}
+          <Button disabled={busy || !eligible} onClick={() => onAcceptQuestions(targets)}>
+            {m.askSelected}{eligible !== checked.length ? ` ${eligible}` : ""}
+          </Button>
+        </div>
+      ) : null}
+      {tab === "proposals" && !complete && (pendingSelected > 0 || askSelected) ? (
+        <div className={styles.selectionBar}>
+          <span role="status">{format(m.selected, { n: pendingSelected || keysToAsk.length })}</span>
+          {askSelected}
+          {pendingSelected > 0 ? (
+            <>
+              <Button variant="ghost" icon={<X size={16} />} disabled={busy} title={`${m.reject} (2)`} onClick={() => resolveSelected("reject")}>
+                {m.reject}
+              </Button>
+              <Button disabled={busy} title={`${m.accept} (1)`} onClick={() => resolveSelected("accept")}>
+                {m.accept}
+              </Button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -624,9 +629,9 @@ function UncertaintyCard({
         <span className={styles.cardActions}>
           {!isRange && <AskButton threadKey={"question:" + item.id + ":" + item.segment_id} />}
           {resolve && <>
-            {!alignment && !relations.length && <Action label={m.decideTerm} disabled={busy} onClick={() => setMode("term")}><BookA size={14} /></Action>}
-            {!isRange && !relations.length && <Action label={m.manualEdit} disabled={busy} onClick={() => setMode("edit")}><EditIcon size={14} /></Action>}
-            <Action label={m.keepAsIs} disabled={busy} onClick={() => resolve(item.id, "keep")}><CloseIcon size={14} /></Action>
+            {!alignment && !relations.length && <Action label={m.decideTerm} disabled={busy} onClick={() => setMode("term")}><BookA size={16} /></Action>}
+            {!isRange && !relations.length && <Action label={m.manualEdit} disabled={busy} onClick={() => setMode("edit")}><Pencil size={16} /></Action>}
+            <Action label={m.keepAsIs} disabled={busy} onClick={() => resolve(item.id, "keep")}><X size={16} /></Action>
           </>}
         </span>
       </div>
@@ -636,7 +641,7 @@ function UncertaintyCard({
           <dt>{row.relation}</dt>
           <dd>{row.quote}</dd>
           {resolve && <Action label={m.accept} primary disabled={busy}
-            onClick={() => resolve(item.id, "confirm_relation", { relation: row.relation })}><CheckIcon size={14} /></Action>}
+            onClick={() => resolve(item.id, "confirm_relation", { relation: row.relation })}><Check size={16} /></Action>}
         </div>)}
         {!relations.length && !!item.src?.trim() && <div>
           <dt>{m.doubtSource}</dt>
@@ -652,7 +657,7 @@ function UncertaintyCard({
             <dt>{m.doubtFix}</dt>
             <dd>{added[0]}{added[1] && <ins>{added[1]}</ins>}{added[2]}</dd>
             {resolve && <Action label={m.accept} primary disabled={busy}
-              onClick={() => resolve(item.id, "edit", { dst: text })}><CheckIcon size={14} /></Action>}
+              onClick={() => resolve(item.id, "edit", { dst: text })}><Check size={16} /></Action>}
           </div>;
         })}
         {!resolved && candidates.length > 0 && <div>
@@ -696,42 +701,25 @@ function UncertaintyCard({
         ) : mode === "term" ? (
           <div className={styles.uncertaintyForm}>
             <div className={styles.termFields}>
-              <input
-                className={styles.termInput}
-                value={termSrc}
-                placeholder={m.termSrc}
-                onChange={(event) => setTermSrc(event.target.value)}
-              />
-              <input
-                className={styles.termInput}
-                value={termDst}
-                placeholder={m.termDst}
-                onChange={(event) => setTermDst(event.target.value)}
-              />
-              <input
-                className={styles.termInput}
-                value={termNote}
-                placeholder={m.termNote}
-                onChange={(event) => setTermNote(event.target.value)}
-              />
+              <label>
+                {m.termSrc}
+                <input value={termSrc} onChange={(event) => setTermSrc(event.target.value)} />
+              </label>
+              <label>
+                {m.termDst}
+                <input value={termDst} onChange={(event) => setTermDst(event.target.value)} />
+              </label>
+              <label>
+                {m.termNote}
+                <input value={termNote} onChange={(event) => setTermNote(event.target.value)} />
+              </label>
             </div>
             <div className={styles.uncertaintyActions}>
               <div className={styles.termChecks}>
                 {item.olds?.length ? (
-                  <label className={styles.changeMeta}>
-                    <input
-                      type="checkbox"
-                      checked={samePerson && !termGlobal}
-                      disabled={termGlobal}
-                      onChange={(event) => setSamePerson(event.target.checked)}
-                    />
-                    <span>{m.termSamePerson}</span>
-                  </label>
+                  <CheckboxRow label={m.termSamePerson} checked={samePerson && !termGlobal} disabled={termGlobal} onChange={setSamePerson} />
                 ) : null}
-                <label className={styles.changeMeta}>
-                  <input type="checkbox" checked={termGlobal} onChange={(event) => setTermGlobal(event.target.checked)} />
-                  <span>{m.termGlobal}</span>
-                </label>
+                <CheckboxRow label={m.termGlobal} checked={termGlobal} onChange={setTermGlobal} />
               </div>
               <Button size="sm" variant="quiet" disabled={busy} onClick={() => setMode("none")}>
                 {m.cancel}

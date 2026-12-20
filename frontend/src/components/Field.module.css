@@ -10,31 +10,20 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 16px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
+  min-height: 18px;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
   line-height: 1.3;
-}
-
-.hint {
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-.control {
-  width: 100%;
 }
 
 .inline {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
 }
 
-.inline > input,
-.inline > select {
+.inline > input {
   flex: 1 1 auto;
+  min-width: 0;
 }

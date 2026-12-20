@@ -1,8 +1,9 @@
+import { Check, ListChecks } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AssistantEvent, AssistantJobSnapshot, AssistantPoll, PlanStep } from "@/bridge";
-import { CheckIcon, ChevronDownIcon } from "@/components/Icon";
 import { reviewFailureReason } from "@/components/failureType";
 import { format, useMessages } from "@/locales";
+import { OptionRow } from "@/components/Options";
 import styles from "./AssistantPage.module.css";
 
 type Step = { text: string; error?: string; status: PlanStep["status"] | "failed" | "uncertain" };
@@ -64,21 +65,21 @@ export function ProgressPlan(props: Props) {
     failed: status.failed, uncertain: m.uncertainties };
   const done = steps.filter((step) => step.status === "done" || step.status === "uncertain").length;
   return (
-    <section className={styles.progressPlan}>
-      <button type="button" className={styles.planToggle} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <ChevronDownIcon size={13} />
-        <strong>{"job" in props ? m.plan : m.turnPlan}</strong>
-        {"job" in props
-          ? current >= 0 && <span>{format(m.jobCurrentRange, { n: current + 1, total: steps.length })}</span>
-          : <span>{done}/{steps.length}</span>}
-        <span className={styles.planNow}>{activity || steps[current]?.text}</span>
-      </button>
+    <div>
+      <OptionRow
+        icon={<ListChecks size={16} />}
+        label={"job" in props ? m.plan : m.turnPlan}
+        value={"job" in props && current >= 0 ? `${current + 1}/${steps.length}` : `${done}/${steps.length}`}
+        expanded={open}
+        onClick={() => setOpen(!open)}
+      />
+      {activity ? <p className={styles.planNow}>{activity}</p> : null}
       {open && <ol ref={list} className={styles.livePlanList}>
         {steps.map((step, index) => (
           <li key={index} ref={index === current ? activeRow : undefined} aria-current={index === current ? "step" : undefined}
             className={styles.planStep} data-status={step.status}>
             <span className={styles.planMark} aria-label={labels[step.status]} role="img" title={labels[step.status]}>
-              {step.status === "done" ? <CheckIcon size={11} /> :
+              {step.status === "done" ? <Check size={12} /> :
                 step.status === "doing" ? "●" : step.status === "failed" ? "!" : step.status === "uncertain" ? "?" : ""}
             </span>
             <div>{step.text}
@@ -87,6 +88,6 @@ export function ProgressPlan(props: Props) {
           </li>
         ))}
       </ol>}
-    </section>
+    </div>
   );
 }

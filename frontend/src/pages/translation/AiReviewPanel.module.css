@@ -2,41 +2,26 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--hairline);
-  border-radius: 12px;
-  background: var(--panel-soft);
+  gap: 4px 12px;
 }
 
 .progress {
   color: var(--ink);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: var(--text-sm);
 }
 
 .issues {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 2px;
 }
 
 .issue {
-  padding: 3px 9px;
-  border: 1px solid var(--hairline);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--ink-soft);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
+  composes: toggle from '../../components/controls.module.css';
 }
 
 .issueActive {
-  border-color: var(--action);
-  background: var(--action);
-  color: var(--action-fg);
+  composes: toggleActive from '../../components/controls.module.css';
 }
 
 .batch {
@@ -46,13 +31,11 @@
 }
 
 .card {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 8px;
   padding: 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--hairline));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  border-radius: var(--radius-lg);
+  background: var(--hover-wash);
 }
 
 .cardHead {
@@ -63,23 +46,20 @@
 
 .cardLabel {
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 
 .cardIssue {
-  padding: 1px 6px;
-  border: 1px solid var(--hairline);
-  border-radius: 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .diff {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -90,8 +70,8 @@
 }
 
 .diffBefore del {
-  background: color-mix(in srgb, var(--accent-danger, #b14b3f) 18%, transparent);
-  color: var(--accent-danger, #b14b3f);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
 }
 
 .diffAfter {
@@ -99,15 +79,15 @@
 }
 
 .diffAfter ins {
-  background: color-mix(in srgb, var(--success, #2f855a) 18%, transparent);
-  color: var(--success, #2f855a);
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+  color: var(--success);
   text-decoration: none;
 }
 
 .reason {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.5;
 }
 

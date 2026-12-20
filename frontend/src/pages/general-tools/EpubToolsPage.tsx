@@ -1,9 +1,7 @@
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 
-import { HelpTip } from "@/components/HelpTip";
 import { Panel } from "@/components/Panel";
-import { Button } from "@/components/Button";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useMessages } from "@/locales";
 import type { GeneralToolsPage } from "@/store/useTaskStore";
@@ -17,7 +15,6 @@ import { EpubRepairPage } from "./EpubRepairPage";
 import { TxtToEpubPage } from "./TxtToEpubPage";
 import { editorWasOpen, markEditorOpen } from "./epubEditorDraft";
 import { nativeEditor } from "@/bridge/native";
-import { ChevronLeft } from "lucide-react";
 import { EpubToolIcon } from "./EpubToolIcons";
 import styles from "./EpubToolsPage.module.css";
 
@@ -125,18 +122,7 @@ export function EpubToolsPage({ initialTool = null }: EpubToolsPageProps) {
   return (
     <>
       {tool ? (
-        <div className={styles.toolPage}>
-          <Button
-            size="sm"
-            variant="quiet"
-            className={styles.backButton}
-            icon={<ChevronLeft size={14} />}
-            onClick={backToTools}
-          >
-            {messages.pages.generalTools.epubTools}
-          </Button>
-          {renderTool(tool, openContent)}
-        </div>
+        renderTool(tool, openContent)
       ) : (
         <Panel title={text.title} subtitle={text.sub}>
           {openError ? <div role="alert">{openError}</div> : null}
@@ -161,23 +147,10 @@ export function EpubToolsPage({ initialTool = null }: EpubToolsPageProps) {
 
       {contentOpen && contentSpec ? (
         <ModalOverlay className={styles.overlay} role="presentation">
-          <section
-            className={`${styles.dialog} ${styles.contentDialog}`}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="epub-tool-dialog-title"
-          >
-            <div className={styles.dialogHeader}>
-              <div className={styles.dialogTitleRow}>
-                <h2 id="epub-tool-dialog-title">{contentSpec.title}</h2>
-                <HelpTip>{contentSpec.sub}</HelpTip>
-              </div>
-            </div>
-            <div className={styles.contentBody}>
-              <Suspense fallback={null}>
-                <EpubContentPage onClose={closeContent} initialPath={contentPath} />
-              </Suspense>
-            </div>
+          <section className={styles.editorWindow} role="dialog" aria-modal="true" aria-label={contentSpec.title}>
+            <Suspense fallback={null}>
+              <EpubContentPage onClose={closeContent} initialPath={contentPath} />
+            </Suspense>
           </section>
         </ModalOverlay>
       ) : null}

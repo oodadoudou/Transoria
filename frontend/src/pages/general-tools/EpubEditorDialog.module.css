@@ -1,0 +1,237 @@
+.overlay {
+  composes: overlay from '../../components/modal.module.css';
+}
+
+.dialog {
+  composes: surface from '../../components/modal.module.css';
+}
+
+.lg {
+  max-width: 640px;
+}
+
+.xl {
+  max-width: 960px;
+}
+
+.header {
+  composes: header from '../../components/modal.module.css';
+}
+
+.title {
+  composes: title from '../../components/modal.module.css';
+}
+
+.footer {
+  composes: footer from '../../components/modal.module.css';
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  min-height: 0;
+  padding: 2px 24px 16px;
+  overflow: auto;
+  font-size: var(--text-sm);
+}
+
+.body p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.path,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.path input {
+  flex: 1;
+}
+
+.row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.row > input,
+.grow {
+  flex: 1 1 160px;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-left: -9px;
+}
+
+.toggle {
+  composes: toggle from '../../components/controls.module.css';
+}
+
+.toggleActive {
+  composes: toggleActive from '../../components/controls.module.css';
+}
+
+.list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.list > div {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.muted,
+.list small {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.mergeRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mergeRow span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.savedRow {
+  display: grid;
+  grid-template-columns: 16px minmax(100px, 1fr) auto repeat(3, 32px);
+  align-items: center;
+  gap: 4px;
+}
+
+.savedRow > input:first-child {
+  margin-right: 4px;
+}
+
+.results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 18px;
+}
+
+.result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.resultHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.resultHead button {
+  padding: 0;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.resultHead strong {
+  font-weight: 500;
+}
+
+.resultHead button:active {
+  color: var(--muted);
+}
+
+@media (hover: hover) {
+  .resultHead button:hover:not(:disabled) {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+.results pre,
+.results code {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.results td {
+  padding: 3px 24px 3px 0;
+}
+
+.results:empty {
+  display: none;
+}
+
+.rules {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 20px;
+}
+
+.rule {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ruleNumber {
+  padding-top: 31px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ruleActions {
+  display: flex;
+  padding-top: 24px;
+}
+
+@media (max-width: 600px) {
+  .rule {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ruleNumber,
+  .ruleActions {
+    padding-top: 0;
+  }
+}

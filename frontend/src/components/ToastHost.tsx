@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useMessages } from "@/locales";
 import { useToastStore, type Toast } from "@/store/useToastStore";
 import styles from "./ToastHost.module.css";
@@ -60,7 +61,7 @@ function ToastCard({
         aria-label={closeLabel}
         onClick={onClose}
       >
-        ×
+        <X size={16} aria-hidden />
       </button>
     </div>
   );

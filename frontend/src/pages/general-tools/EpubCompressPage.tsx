@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   BridgeError,
@@ -10,7 +10,6 @@ import {
   type EpubCompressPlan,
   type EpubCompressReport,
 } from "@/bridge";
-import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
 import { Segmented } from "@/components/Segmented";
 import { FolderPickerRow } from "@/components/FolderPickerRow";
@@ -26,14 +25,11 @@ import {
 import { useToastStore } from "@/store/useToastStore";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
-import {
-  EpubToolActionDock,
-  EpubToolAdvancedSettings,
-  EpubToolSelectField,
-  EpubToolStage,
-  EpubToolWorkspace,
-} from "./EpubToolWorkflow";
-import styles from "./EpubCompressPage.module.css";
+import { OptionGroup } from "@/components/Options";
+import { Select } from "@/components/Select";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { FileField, Outcome, ToolEmpty, ToolLayout, ToolProgress, ToolStats, toolStyles } from "./ToolLayout";
+import { OutputFiles, ToolResults } from "./ToolResults";
 
 const NUM = new Intl.NumberFormat("en");
 const MODE_SESSION_KEY = "transoria.generalTools.epubCompress.mode";
@@ -60,6 +56,7 @@ function defaultOptions(suffix: string): EpubCompressOptions {
 export function EpubCompressPage() {
   const messages = useMessages();
   const text = messages.epubCompressTool;
+  const sections = messages.generalTools.sections;
   const [mode, setMode] = useSessionState<"file" | "folder">(
     MODE_SESSION_KEY,
     "folder",
@@ -75,7 +72,6 @@ export function EpubCompressPage() {
   const [artifacts, setArtifacts] = useState<EpubCompressArtifacts | null>(null);
   const [report, setReport] = useState<EpubCompressReport | null>(null);
   const [showReport, setShowReport] = useState(false);
-  const [artifactFeedback, setArtifactFeedback] = useState<string | null>(null);
   const snapshot = useRunSnapshot("epub_compress");
   usePollRunSnapshot("epub_compress");
   const setActiveTaskId = useRuntimeStore((state) => state.setActiveTaskId);
@@ -182,7 +178,6 @@ export function EpubCompressPage() {
     setArtifacts(null);
     setReport(null);
     setShowReport(false);
-    setArtifactFeedback(null);
     const requestOptions = normalizeOptions(options, text.defaultSuffix);
     setOptions(requestOptions);
     try {
@@ -203,7 +198,6 @@ export function EpubCompressPage() {
     setArtifacts(null);
     setReport(null);
     setShowReport(false);
-    setArtifactFeedback(null);
     const requestOptions = normalizeOptions(options, text.defaultSuffix);
     setOptions(requestOptions);
     try {
@@ -248,283 +242,190 @@ export function EpubCompressPage() {
   };
 
   return (
-    <EpubToolWorkspace>
-      <Panel
-        className={styles.configuration}
-        title={text.title}
-        subtitle={text.sub}
-      >
-        <div className={styles.configLine}>
-          <Segmented<"folder" | "file">
-            options={[
-              { id: "folder", label: text.folderMode },
-              { id: "file", label: text.fileMode },
-            ]}
-            value={mode}
-            onChange={(next) => setMode(next)}
-          />
-          {mode === "folder" ? (
-            <FolderPickerRow
-              label={text.inputFolder}
-              value={inputPath}
-              variant="input"
-              onChange={setInputPath}
-              historyKey="general_tools:epub_compress:input_folder"
+    <ToolLayout
+      title={text.title}
+      help={text.sub}
+      error={actionError}
+      status={
+        stage === "progress"
+          ? messages.status[snapshot.status]
+          : stage === "result" && report
+            ? <Outcome status={report.outcome} text={text} />
+            : null
+      }
+      options={
+        <>
+          <OptionGroup title={sections.source} fields>
+            <Segmented<"folder" | "file">
+              options={[
+                { id: "folder", label: text.folderMode },
+                { id: "file", label: text.fileMode },
+              ]}
+              value={mode}
+              onChange={(next) => setMode(next)}
             />
-          ) : (
-            <div className={styles.fileRow}>
-              <input
-                className={styles.pathInput}
+            {mode === "folder" ? (
+              <FolderPickerRow
+                label={text.inputFolder}
                 value={inputPath}
-                onChange={(event) => setInputPath(event.target.value)}
-                placeholder={text.filePlaceholder}
+                variant="input"
+                onChange={setInputPath}
+                historyKey="general_tools:epub_compress:input_folder"
               />
-              <Button variant="ghost" onClick={handleChooseFile}>
-                {text.chooseFile}
-              </Button>
+            ) : (
+              <FileField
+                label={text.epubsFound}
+                value={inputPath}
+                onChange={setInputPath}
+                chooseLabel={text.chooseFile}
+                onChoose={() => void handleChooseFile()}
+              />
+            )}
+            <ToggleSwitch
+              label={text.recursive}
+              checked={options.recursive}
+              disabled={mode === "file"}
+              onChange={(recursive) => setOptions((prev) => ({ ...prev, recursive }))}
+            />
+          </OptionGroup>
+          <OptionGroup title={sections.compress} fields>
+            <div className={toolStyles.line}>
+              <span>{text.fontMode}</span>
+              <Select
+                aria-label={text.fontMode}
+                value={options.font_mode}
+                onChange={(event) => setOptions((prev) => ({ ...prev, font_mode: event.target.value }))}
+              >
+                <option value="deduplicate">{text.fontModeDeduplicate}</option>
+                <option value="remove">{text.fontModeRemove}</option>
+              </Select>
             </div>
-          )}
-        </div>
-        <EpubToolAdvancedSettings label={text.advancedSettings}>
-          <div className={styles.optionsGrid}>
-            <label className={styles.option}>
-              <input
-                type="checkbox"
-                checked={options.replace_original}
-                onChange={(event) =>
-                  setOptions((prev) => ({
-                    ...prev,
-                    replace_original: event.target.checked,
-                  }))
-                }
-              />
-              {text.replaceOriginal}
-            </label>
-            <label className={styles.option}>
-              <input
-                type="checkbox"
-                checked={options.preserve_first_cover}
-                onChange={(event) =>
-                  setOptions((prev) => ({
-                    ...prev,
-                    preserve_first_cover: event.target.checked,
-                  }))
-                }
-              />
-              {text.preserveCover}
-            </label>
-            <label className={styles.option}>
-              <input
-                type="checkbox"
-                checked={options.recursive}
-                onChange={(event) =>
-                  setOptions((prev) => ({
-                    ...prev,
-                    recursive: event.target.checked,
-                  }))
-                }
-                disabled={mode === "file"}
-              />
-              {text.recursive}
-            </label>
-            <EpubToolSelectField
-              label={text.fontMode}
-              value={options.font_mode}
-              onChange={(event) =>
-                setOptions((prev) => ({
-                  ...prev,
-                  font_mode: event.target.value,
-                }))
-              }
-            >
-              <option value="deduplicate">{text.fontModeDeduplicate}</option>
-              <option value="remove">{text.fontModeRemove}</option>
-            </EpubToolSelectField>
-            <label className={styles.field}>
+            <ToggleSwitch
+              label={text.preserveCover}
+              checked={options.preserve_first_cover}
+              onChange={(checked) => setOptions((prev) => ({ ...prev, preserve_first_cover: checked }))}
+            />
+          </OptionGroup>
+          <OptionGroup title={sections.output} fields>
+            <ToggleSwitch
+              label={text.replaceOriginal}
+              checked={options.replace_original}
+              onChange={(checked) => setOptions((prev) => ({ ...prev, replace_original: checked }))}
+            />
+            <label className={toolStyles.line}>
               <span>{text.suffix}</span>
               <input
+                type="text"
                 value={options.suffix}
                 disabled={options.replace_original}
-                onBlur={() =>
-                  setOptions((prev) => normalizeOptions(prev, text.defaultSuffix))
-                }
-                onChange={(event) =>
-                  setOptions((prev) => ({ ...prev, suffix: event.target.value }))
-                }
+                onBlur={() => setOptions((prev) => normalizeOptions(prev, text.defaultSuffix))}
+                onChange={(event) => setOptions((prev) => ({ ...prev, suffix: event.target.value }))}
               />
             </label>
-          </div>
-        </EpubToolAdvancedSettings>
-      </Panel>
-
-      <EpubToolStage>
-        {stage === "idle" || stage === "preview" ? (
-          <Panel
-            label={stage === "preview" ? text.previewLabel : text.readyLabel}
-          >
-            {plan ? (
-              <>
-                <div className={styles.summaryGrid}>
-                  <Stat
-                    label={text.epubsFound}
-                    value={NUM.format(plan.totals.epub_files)}
-                  />
-                  <Stat
-                    label={text.selectedCount}
-                    value={`${NUM.format(selectedCount)} / ${NUM.format(actions.length)}`}
-                  />
-                  <Stat
-                    label={text.structure}
-                    value={NUM.format(structureIssueCount)}
-                  />
-                </div>
-                {actions.length > 0 ? (
-                  <div className={styles.tableWrap}>
-                    <table className={styles.table}>
-                      <thead>
-                        <tr>
-                          <th>{text.select}</th>
-                          <th>{text.source}</th>
-                          <th>{text.output}</th>
-                          <th>{text.structure}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {actions.map((action) => (
-                          <tr key={action.id}>
-                            <td>
-                              <input
-                                type="checkbox"
-                                checked={action.selected}
-                                onChange={(event) =>
-                                  patchAction(action.id, {
-                                    selected: event.target.checked,
-                                  })
-                                }
-                              />
-                            </td>
-                            <td>
-                              <CompactPath
-                                value={action.source_path}
-                                displayMode="filename"
-                                copyLabel={messages.common.copyPath}
-                              />
-                            </td>
-                            <td>
-                              <CompactPath
-                                value={action.output_path}
-                                displayMode="filename"
-                                copyLabel={messages.common.copyPath}
-                              />
-                            </td>
-                            <td>
-                              {outcomeLabel(
-                                action.structure_check?.status ?? "failed",
-                                text,
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className={styles.empty}>{text.noActions}</div>
-                )}
-              </>
-            ) : (
-              <div className={styles.empty}>{text.noPlan}</div>
-            )}
-          </Panel>
-        ) : null}
-
-        {stage === "progress" ? (
-          <Panel label={text.progressLabel}>
-          <div className={styles.summaryGrid}>
-            <Stat label={text.statusLabel} value={snapshot.status} />
-            <Stat
-              label={text.processedFiles}
-              value={`${NUM.format(settled)} / ${NUM.format(snapshot.progress.total)} (${percent}%)`}
+          </OptionGroup>
+          {stage === "result" && artifacts ? (
+            <ToolResults
+              text={text}
+              folder={artifacts.output_folder}
+              files={artifacts.output_files}
+              reveal={text.revealOutput}
+              report={report ? {
+                label: showReport ? text.hideReport : text.viewReport,
+                onClick: () => setShowReport((open) => !open),
+              } : undefined}
             />
-            <Stat
-              label={text.failedFiles}
-              value={NUM.format(snapshot.progress.failed)}
-            />
-          </div>
-          </Panel>
-        ) : null}
-
-        {stage === "result" && artifacts ? (
-          <Panel label={text.artifactsLabel}>
-          <div className={styles.summaryGrid}>
-            <Stat
-              label={text.compressedCount}
-              value={NUM.format(artifacts.compressed_count)}
-            />
-            <Stat
-              label={text.failedFiles}
-              value={NUM.format(artifacts.failed_count)}
-            />
-            <Stat
-              label={text.outputFiles}
-              value={NUM.format(artifacts.output_files.length)}
-            />
-            {report ? <Stat label={text.result} value={outcomeLabel(report.outcome, text)} /> : null}
-          </div>
-          <div className={styles.artifactActions}>
-            <Button
-              variant="ghost"
-              onClick={() =>
-                void openOutputFolder(artifacts.output_folder, setArtifactFeedback)
-              }
-            >
-              {text.openOutputFolder}
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={() => void dialogsBridge.revealFile(artifacts.output_files[0])}
-              disabled={artifacts.output_files.length === 0}
-            >
-              {text.revealOutput}
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={() =>
-                void copyOutputPaths(
-                  artifacts.output_files,
-                  text.copyOutputPathsDone,
-                  setArtifactFeedback,
-                )
-              }
-              disabled={artifacts.output_files.length === 0}
-            >
-              {text.copyOutputPaths}
-            </Button>
-            {artifactFeedback ? (
-              <span className={styles.artifactFeedback}>{artifactFeedback}</span>
-            ) : null}
-          </div>
-          {artifacts.output_files.length > 0 ? (
-            <div className={styles.artifactList}>
-              {artifacts.output_files.map((path) => (
-                <CompactPath
-                  key={path}
-                  value={path}
-                  copyLabel={messages.common.copyPath}
-                />
-              ))}
-            </div>
           ) : null}
-          {report ? (
-            <div className={styles.reportToggle}>
-              <Button variant="ghost" onClick={() => setShowReport((v) => !v)}>
-                {showReport ? text.hideReport : text.viewReport}
-              </Button>
+        </>
+      }
+      actions={
+        <>
+          <Button variant="quiet" onClick={handleStop} disabled={!isRunning}>
+            {text.stop}
+          </Button>
+          <Button variant="quiet" onClick={handlePreview} disabled={!inputPath || isRunning}>
+            {text.scan}
+          </Button>
+          <Button onClick={handleExecute} disabled={!plan || selectedCount === 0 || isRunning}>
+            {text.execute}
+          </Button>
+        </>
+      }
+    >
+      {stage === "idle" ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
+
+      {stage === "preview" && plan ? (
+        <>
+          <ToolStats
+            items={[
+              { label: text.epubsFound, value: NUM.format(plan.totals.epub_files) },
+              { label: text.selectedCount, value: `${NUM.format(selectedCount)} / ${NUM.format(actions.length)}` },
+              { label: text.structure, value: NUM.format(structureIssueCount) },
+            ]}
+          />
+          {actions.length > 0 ? (
+            <div className={toolStyles.tableWrap}>
+              <table className={toolStyles.table}>
+                <thead>
+                  <tr>
+                    <th className={toolStyles.check} aria-label={text.select} />
+                    <th>{text.source}</th>
+                    <th>{text.output}</th>
+                    <th>{text.structure}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {actions.map((action) => (
+                    <tr key={action.id}>
+                      <td className={toolStyles.check}>
+                        <input
+                          type="checkbox"
+                          aria-label={text.select}
+                          checked={action.selected}
+                          onChange={(event) => patchAction(action.id, { selected: event.target.checked })}
+                        />
+                      </td>
+                      <td>
+                        <CompactPath value={action.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
+                      </td>
+                      <td className={toolStyles.muted}>
+                        <CompactPath value={action.output_path} displayMode="filename" copyLabel={messages.common.copyPath} />
+                      </td>
+                      <td><Outcome status={action.structure_check?.status ?? "failed"} text={text} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          ) : null}
+          ) : (
+            <ToolEmpty>{text.noActions}</ToolEmpty>
+          )}
+        </>
+      ) : null}
+
+      {stage === "progress" ? (
+        <>
+          <ToolStats
+            items={[
+              { label: text.processedFiles, value: `${NUM.format(settled)} / ${NUM.format(snapshot.progress.total)}` },
+              { label: text.failedFiles, value: NUM.format(snapshot.progress.failed) },
+            ]}
+          />
+          <ToolProgress percent={percent} />
+        </>
+      ) : null}
+
+      {stage === "result" && artifacts ? (
+        <>
+          <ToolStats
+            items={[
+              { label: text.compressedCount, value: NUM.format(artifacts.compressed_count) },
+              { label: text.failedFiles, value: NUM.format(artifacts.failed_count) },
+              { label: text.outputFiles, value: NUM.format(artifacts.output_files.length) },
+            ]}
+          />
           {showReport && report ? (
-            <div className={styles.tableWrap}>
-              <table className={styles.table}>
+            <div className={toolStyles.tableWrap}>
+              <table className={toolStyles.table}>
                 <thead>
                   <tr>
                     <th>{text.source}</th>
@@ -539,114 +440,27 @@ export function EpubCompressPage() {
                   {report.results.map((row) => (
                     <tr key={row.action_id}>
                       <td>
-                        <CompactPath
-                          value={row.source_path}
-                          displayMode="filename"
-                          copyLabel={messages.common.copyPath}
-                        />
+                        <CompactPath value={row.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
                       </td>
-                      <td>
-                        <CompactPath
-                          value={row.output_path}
-                          displayMode="filename"
-                          copyLabel={messages.common.copyPath}
-                        />
+                      <td className={toolStyles.muted}>
+                        <CompactPath value={row.output_path} displayMode="filename" copyLabel={messages.common.copyPath} />
                       </td>
-                      <td>{formatSaved(row.saved_bytes, row.saved_percent)}</td>
-                      <td>{row.images_compressed}</td>
-                      <td>{row.fonts_removed}</td>
-                      <td>
-                        {row.status === "compressed"
-                          ? outcomeLabel(row.outcome, text)
-                          : row.error}
-                      </td>
+                      <td className={toolStyles.number}>{formatSaved(row.saved_bytes, row.saved_percent)}</td>
+                      <td className={toolStyles.number}>{row.images_compressed}</td>
+                      <td className={toolStyles.number}>{row.fonts_removed}</td>
+                      <td>{row.status === "compressed" ? <Outcome status={row.outcome} text={text} /> : row.error}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          ) : null}
-          </Panel>
-        ) : null}
-      </EpubToolStage>
-
-      <EpubToolActionDock
-        statusLabel={text.statusLabel}
-        status={
-          stage === "idle"
-            ? text.readyLabel
-            : stage === "preview"
-              ? `${text.selectedCount} ${NUM.format(selectedCount)} / ${NUM.format(actions.length)}`
-              : stage === "result" && report
-                ? outcomeLabel(report.outcome, text)
-                : `${snapshot.status} · ${percent}%`
-        }
-        actions={
-          <>
-          <Button variant="ghost" onClick={handlePreview} disabled={!inputPath || isRunning}>
-            {text.scan}
-          </Button>
-          <Button
-            onClick={handleExecute}
-            disabled={!plan || selectedCount === 0 || isRunning}
-          >
-            {text.execute}
-          </Button>
-          <Button variant="ghost" onClick={handleStop} disabled={!isRunning}>
-            {text.stop}
-          </Button>
-          </>
-        }
-        error={actionError ? (
-          <span className={styles.actionError}>
-            <code>{actionError.code}</code> {actionError.message}
-          </span>
-        ) : undefined}
-      />
-    </EpubToolWorkspace>
+          ) : (
+            <OutputFiles files={artifacts.output_files} />
+          )}
+        </>
+      ) : null}
+    </ToolLayout>
   );
-}
-
-function outcomeLabel(
-  status: string,
-  text: { success: string; successWithWarnings: string; failed: string },
-): string {
-  if (status === "ok" || status === "success") return text.success;
-  if (status === "warning" || status === "success_with_warnings") return text.successWithWarnings;
-  return text.failed;
-}
-
-async function openOutputFolder(
-  folder: string,
-  setFeedback: (message: string | null) => void,
-) {
-  try {
-    await dialogsBridge.openDirectory(folder);
-    setFeedback(null);
-  } catch (error) {
-    setFeedback(
-      BridgeError.isBridgeError(error)
-        ? `${error.code}: ${error.message}`
-        : String(error),
-    );
-  }
-}
-
-async function copyOutputPaths(
-  paths: string[],
-  successMessage: string,
-  setFeedback: (message: string | null) => void,
-) {
-  try {
-    await navigator.clipboard.writeText(paths.join("\n"));
-    setFeedback(successMessage);
-  } catch (error) {
-    setFeedback(
-      BridgeError.isBridgeError(error)
-        ? `${error.code}: ${error.message}`
-        : String(error),
-    );
-  }
 }
 
 function normalizeOptions(
@@ -661,18 +475,4 @@ function formatSaved(bytes: number, percent: number): string {
   const mb = Math.abs(bytes) / 1024 / 1024;
   const sign = bytes >= 0 ? "" : "+";
   return `${sign}${mb.toFixed(2)} MB (${percent.toFixed(1)}%)`;
-}
-
-interface StatProps {
-  label: string;
-  value: ReactNode;
-}
-
-function Stat({ label, value }: StatProps) {
-  return (
-    <div className={styles.stat}>
-      <span className={styles.statLabel}>{label}</span>
-      <span className={styles.statValue}>{value}</span>
-    </div>
-  );
 }

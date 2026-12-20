@@ -1,16 +1,9 @@
-/*
- * Top bar — flat. No border, no fill, no shadow. Sits directly on the cream
- * canvas. The grid takes care of vertical placement; this component just lays
- * out brand / breadcrumb / actions horizontally.
- */
 .bar {
   grid-area: topbar;
-  height: var(--topbar-height);
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: var(--side-width) minmax(0, 1fr) auto;
   align-items: center;
-  gap: 24px;
-  padding: 0 6px;
+  gap: var(--page-gutter);
 }
 
 .brand {
@@ -20,21 +13,20 @@
 }
 
 .logo {
-  width: 24px;
-  height: 24px;
-  background: var(--action);
-  color: var(--action-fg);
-  border-radius: 6px;
   display: grid;
   place-items: center;
-  font-weight: 700;
-  font-size: 12px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  background: var(--action);
+  color: var(--action-fg);
+  font-size: var(--text-xs);
+  font-weight: 600;
 }
 
 .wordmark {
   font-weight: 600;
-  font-size: 14px;
-  letter-spacing: -0.01em;
+  font-size: var(--text-md);
   color: var(--ink);
   display: inline-flex;
   align-items: baseline;
@@ -79,73 +71,31 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  font-size: var(--text-sm);
 }
 
-.module {
-  color: var(--muted);
-  font-size: 13px;
-}
-
+.module,
 .sep {
   color: var(--muted);
-  font-size: 13px;
 }
 
 .page {
   color: var(--ink);
-  font-weight: 600;
-  font-size: 13px;
+  font-weight: 500;
 }
 
 .actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-right: -8px;
 }
 
 .localeLink {
-  background: transparent;
-  border: 0;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 6px 8px;
-  cursor: pointer;
-  border-radius: 6px;
-  transition: color 160ms ease;
-}
-
-.localeLink:hover {
-  color: var(--ink);
+  composes: textButton from './controls.module.css';
+  font-weight: 400;
 }
 
 .themeToggle {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition:
-    background 160ms ease,
-    color 160ms ease,
-    transform 120ms ease;
-}
-
-.themeToggle:hover {
-  background: var(--panel-soft);
-  color: var(--ink);
-}
-
-.themeToggle:active {
-  transform: scale(0.94);
-}
-
-.themeToggle:focus-visible {
-  outline: 2px solid var(--hairline-strong);
-  outline-offset: 2px;
+  composes: iconButton from './controls.module.css';
 }

@@ -1,8 +1,8 @@
 import { AskButton } from "./DiscussionContext";
-import { BookOpen } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronRight, Pencil, Undo2, X } from "lucide-react";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import type { AssistantProposal, OpProposal, RowProposal } from "@/bridge";
-import { CheckIcon, ChevronDownIcon, CloseIcon, EditIcon, UndoIcon } from "@/components/Icon";
+import { IconButton } from "@/components/IconButton";
 import { format, useMessages } from "@/locales";
 import { comparisonParts } from "./comparisonParts";
 import styles from "./Panels.module.css";
@@ -92,16 +92,9 @@ export function Action({
   children: ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      className={primary ? styles.actionPrimary : styles.action}
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-      onClick={onClick}
-    >
+    <IconButton label={label} className={primary ? styles.accept : undefined} disabled={disabled} onClick={onClick}>
       {children}
-    </button>
+    </IconButton>
   );
 }
 
@@ -173,7 +166,7 @@ export function ProposalCard({
             {item.kind === "text" && !item.src?.trim() && <span className={styles.targetMeta}>{m.contextOnly}</span>}
             {item.kind === "text" && item.basis && (
               <span className={styles.confirmedTag} title={m.confirmedBy[item.basis]}>
-                <CheckIcon size={11} />
+                <Check size={11} />
                 {m.confirmed}
               </span>
             )}
@@ -196,20 +189,20 @@ export function ProposalCard({
             </div>
           ) : null}
         </div>
-        {accepted ? <CheckIcon size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
+        {accepted ? <Check size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
         <span className={styles.cardActions}>
           {item.kind === "text" && <AskButton threadKey={"proposal:" + item.id} />}
-          {onLocate && <Action label={m.locate} onClick={onLocate}><BookOpen size={14} /></Action>}
+          {onLocate && <Action label={m.locate} onClick={onLocate}><BookOpen size={16} /></Action>}
           {item.kind === "text" && item.already_current ? <span className={styles.targetMeta}>{m.alreadyCurrent}</span> :
            item.kind === "text" && item.superseded_by ? <span className={styles.targetMeta}>{m.otherVersionTaken}</span> :
            item.status === "rejected" ? null : accepted ? (
             <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", ids)}>
-              <UndoIcon size={14} />
+              <Undo2 size={16} />
             </Action>
           ) : draft !== null ? (
             <>
               <Action label={m.cancel} disabled={busy} onClick={() => setDraft(null)}>
-                <CloseIcon size={14} />
+                <X size={16} />
               </Action>
               <Action
                 label={m.accept}
@@ -220,24 +213,24 @@ export function ProposalCard({
                   setDraft(null);
                 }}
               >
-                <CheckIcon size={14} />
+                <Check size={16} />
               </Action>
             </>
           ) : (
             <>
-              <Action label={conflict ? m.keepAsIs : `${m.reject} (2)`} disabled={busy} onClick={() => onResolve("reject", ids)}>
-                <CloseIcon size={14} />
-              </Action>
               {item.kind === "text" && (!conflict || (typeof current === "string" && !item.stale)) ? (
                 <Action label={m.edit} disabled={busy} onClick={() => setDraft(conflict ? current ?? "" : item.suggested_dst)}>
-                  <EditIcon size={14} />
+                  <Pencil size={16} />
                 </Action>
               ) : null}
+              <Action label={conflict ? m.keepAsIs : `${m.reject} (2)`} disabled={busy} onClick={() => onResolve("reject", ids)}>
+                <X size={16} />
+              </Action>
               {!conflict && <Action label={`${m.accept} (1)`} primary disabled={busy} onClick={() =>
                 item.kind === "text" && item.alternative && current === item.original_dst
                   ? onResolve("accept", ids, item.suggested_dst, current)
                   : onResolve("accept", ids)}>
-                <CheckIcon size={14} />
+                <Check size={16} />
               </Action>}
             </>
           )}
@@ -276,12 +269,12 @@ export function BatchCard({
     <article className={cardClass(selected, pending.length === 0)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
       <div className={styles.cardHead}>
         <button type="button" className={styles.batchName} aria-expanded={expanded} onClick={onToggle} title={m.expand}>
-          <ChevronDownIcon size={13} className={expanded ? styles.chevronOpen : styles.chevronRight} />
+          {expanded ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
           <span>{name}</span>
           <span className={styles.count}>{done > 0 ? `${done}/${items.length}` : items.length}</span>
           {bases.length > 0 && (
             <span className={styles.confirmedTag} title={bases.map((basis) => m.confirmedBy[basis]).join(" · ")}>
-              <CheckIcon size={11} />
+              <Check size={11} />
               {m.confirmed}
             </span>
           )}
@@ -290,15 +283,15 @@ export function BatchCard({
           {pending.length > 0 ? (
             <>
               <Action label={`${m.rejectAll} (2)`} disabled={busy} onClick={() => onResolve("reject", pending)}>
-                <CloseIcon size={14} />
+                <X size={16} />
               </Action>
               <Action label={`${m.acceptAll} (1)`} primary disabled={busy} onClick={() => onResolve("accept", pending)}>
-                <CheckIcon size={14} />
+                <Check size={16} />
               </Action>
             </>
           ) : first?.status === "accepted" && items.some(item => item.change) ? (
             <Action label={m.undo} disabled={busy} onClick={() => onResolve("undo", items.map((item) => item.id))}>
-              <UndoIcon size={14} />
+              <Undo2 size={16} />
             </Action>
           ) : null}
         </span>

@@ -1,5 +1,6 @@
 import {
   type MouseEvent,
+  type ReactNode,
   useEffect,
   useMemo,
   useRef,
@@ -12,6 +13,8 @@ interface ChunkStatusGridProps {
   subtasks: SubtaskMini[];
   itemLabel?: string;
   statusLabels?: Record<SubtaskMini["status"], string>;
+  /** Live numbers shown at the right end of the legend. */
+  aside?: ReactNode;
 }
 
 // Above this count the wrapped grid becomes a wall of squares and DOM
@@ -23,6 +26,7 @@ export function ChunkStatusGrid({
   subtasks,
   itemLabel = "Chunk",
   statusLabels = DEFAULT_STATUS_LABELS,
+  aside,
 }: ChunkStatusGridProps) {
   // SKIPPED subtasks are split-parent placeholders whose work is done
   // by their child subtasks; rendering them leaves a stray gray cell
@@ -38,19 +42,25 @@ export function ChunkStatusGrid({
         subtasks={visible}
         itemLabel={itemLabel}
         statusLabels={statusLabels}
+        aside={aside}
       />
     );
   }
   return (
-    <div className={styles.grid} role="list" aria-label={itemLabel}>
-      {visible.map((subtask, index) => (
-        <span
-          key={subtask.id}
-          role="listitem"
-          className={`${styles.cell} ${styles[subtask.status] ?? ""}`.trim()}
-          title={cellTooltip(subtask, index, itemLabel, statusLabels)}
-        />
-      ))}
+    <div className={styles.wrap}>
+      <div className={styles.grid} role="list" aria-label={itemLabel}>
+        {visible.map((subtask, index) => (
+          <span
+            key={subtask.id}
+            role="listitem"
+            className={`${styles.cell} ${styles[subtask.status] ?? ""}`.trim()}
+            title={cellTooltip(subtask, index, itemLabel, statusLabels)}
+          />
+        ))}
+      </div>
+      <StatusSummary counts={countStatuses(visible)} statusLabels={statusLabels}>
+        {aside}
+      </StatusSummary>
     </div>
   );
 }
@@ -96,10 +106,12 @@ function CanvasGrid({
   subtasks,
   itemLabel,
   statusLabels,
+  aside,
 }: {
   subtasks: SubtaskMini[];
   itemLabel: string;
   statusLabels: Record<SubtaskMini["status"], string>;
+  aside?: ReactNode;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -145,7 +157,7 @@ function CanvasGrid({
       pending: cssVar(root, "--hairline-strong", "#d8d2c7"),
       running: cssVar(root, "--accent", "#ad9d7a"),
       completed: cssVar(root, "--success", "#2f7d57"),
-      failed: cssVar(root, "--warn", "#b6541b"),
+      failed: cssVar(root, "--failed", "#b6541b"),
       skipped: cssVar(root, "--muted", "#7a7166"),
     };
 
@@ -201,8 +213,7 @@ function CanvasGrid({
   };
 
   return (
-    <div ref={wrapRef} className={styles.canvasWrap}>
-      <StatusSummary counts={counts} statusLabels={statusLabels} />
+    <div ref={wrapRef} className={styles.wrap}>
       <canvas
         ref={canvasRef}
         className={styles.canvas}
@@ -213,8 +224,12 @@ function CanvasGrid({
         onMouseLeave={() => setHoverIndex(null)}
         onClick={handleClick}
       />
+      <StatusSummary counts={counts} statusLabels={statusLabels}>
+        <span>{`${itemLabel} (${subtasks.length})`}</span>
+        {aside}
+      </StatusSummary>
       <div className={styles.canvasDetail} aria-live="polite">
-        {activeDetail}
+        {activeSubtask ? activeDetail : null}
       </div>
     </div>
   );
@@ -223,7 +238,9 @@ function CanvasGrid({
 function StatusSummary({
   counts,
   statusLabels,
+  children,
 }: {
+  children?: ReactNode;
   counts: Record<SubtaskMini["status"], number>;
   statusLabels: Record<SubtaskMini["status"], string>;
 }) {
@@ -239,17 +256,18 @@ function StatusSummary({
     .filter(([, count]) => count > 0);
 
   return (
-    <div className={styles.summary} aria-hidden="true">
+    <div className={styles.summary}>
       {items.map(([status, count]) => (
         <span key={status} className={styles.summaryItem}>
           <span
             className={`${styles.swatch} ${styles[status] ?? ""}`.trim()}
           />
-          <span className={styles.summaryText}>
+          <span>
             {statusLabels[status] ?? status} {count}
           </span>
         </span>
       ))}
+      <div className={styles.aside}>{children}</div>
     </div>
   );
 }

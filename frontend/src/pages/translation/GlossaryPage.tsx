@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Trash2, TriangleAlert } from "lucide-react";
 import { format, useMessages } from "@/locales";
 import {
   BridgeError,
@@ -10,9 +11,8 @@ import { useTaskStore, type GlossaryEntry } from "@/store/useTaskStore";
 import { useModuleSettings } from "@/store/useSettingsStore";
 import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
-import { GuidedEmptyState } from "@/components/GuidedEmptyState";
 import { TextField } from "@/components/TextField";
-import { Segmented } from "@/components/Segmented";
+import { RuleToolbar } from "@/components/RuleToolbar";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import {
   EMPTY_SELECTION,
@@ -24,7 +24,6 @@ import {
 } from "@/components/RuleTable";
 import { GlossaryStatsModal } from "@/components/GlossaryStatsModal";
 import { GlossaryPresetModal } from "@/components/GlossaryPresetModal";
-import { useSearchShortcut } from "@/components/useSearchShortcut";
 import { appendUniqueRows, tableRowKey } from "@/utils/tableDedupe";
 import {
   GlossaryExportModal,
@@ -35,8 +34,6 @@ import {
   buildGlossaryConflictSummary,
   type GlossaryConflictKind,
 } from "./glossaryConflicts";
-
-type Toggle = "on" | "off";
 
 const SORT_STORAGE_KEY = "transoria.glossary.sortState";
 
@@ -96,7 +93,6 @@ export function GlossaryPage() {
   const messages = useMessages();
   const { glossaryPage: g } = messages.translation;
   const state = useTaskStore((s) => s.translationGlossary);
-  const setEnabled = useTaskStore((s) => s.setTranslationGlossaryEnabled);
   const addEntry = useTaskStore((s) => s.addTranslationGlossaryEntry);
   const updateEntry = useTaskStore((s) => s.updateTranslationGlossaryEntry);
   const deleteEntry = useTaskStore((s) => s.deleteTranslationGlossaryEntry);
@@ -132,9 +128,7 @@ export function GlossaryPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.entries]);
 
-  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  useSearchShortcut(() => setSearchOpen(true));
   const [statsOpen, setStatsOpen] = useState(false);
   const [presetOpen, setPresetOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -168,7 +162,7 @@ export function GlossaryPage() {
   const filteredEntries = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const base =
-      !searchOpen || !query
+      !query
         ? state.entries
         : state.entries.filter((e) =>
             [e.source, e.translation, e.description].some((field) =>
@@ -200,7 +194,7 @@ export function GlossaryPage() {
       if (av > bv) return direction;
       return 0;
     });
-  }, [searchOpen, searchQuery, sortState, state.entries]);
+  }, [searchQuery, sortState, state.entries]);
 
   const selectedIndex = selection.last;
   const selected =
@@ -370,7 +364,6 @@ export function GlossaryPage() {
       setSelection({ indices: [visibleIndex], last: visibleIndex });
       return;
     }
-    setSearchOpen(false);
     setSearchQuery("");
     setSortState(null);
     const rawIndex = state.entries.findIndex((entry) => entry.id === targetId);
@@ -422,15 +415,14 @@ export function GlossaryPage() {
         const title = conflictTitleFor(entry);
         return title ? (
           <span
-            className={ruleTableStyles.warningChip}
+            className={ruleTableStyles.conflict}
             title={title}
+            role="img"
             aria-label={g.conflicts.statusLabel}
           >
-            !
+            <TriangleAlert size={15} aria-hidden />
           </span>
-        ) : (
-          <span className={ruleTableStyles.cellMuted}>—</span>
-        );
+        ) : null;
       },
     },
     {
@@ -451,17 +443,14 @@ export function GlossaryPage() {
       width: "60px",
       align: "right",
       render: (entry) => (
-        <span className={ruleTableStyles.ruleChipGroup}>
+        <span className={ruleTableStyles.flags}>
           {entry.regex ? (
-            <span
-              className={`${ruleTableStyles.ruleChip} ${ruleTableStyles.ruleChipOn}`}
-              title={g.editor.regex}
-            >
+            <span className={ruleTableStyles.flagOn} title={g.editor.regex}>
               .*
             </span>
           ) : null}
           <span
-            className={`${ruleTableStyles.ruleChip} ${entry.caseSensitive ? ruleTableStyles.ruleChipOn : ""}`.trim()}
+            className={`${ruleTableStyles.flag} ${entry.caseSensitive ? ruleTableStyles.flagOn : ""}`.trim()}
             title={g.editor.caseSensitive}
           >
             Aa
@@ -472,6 +461,7 @@ export function GlossaryPage() {
   ];
 
   const handleAdd = () => {
+    setSearchQuery("");
     addEntry();
     // The new entry is appended at the end of state.entries; once the
     // search filter is cleared this will also be the last filtered
@@ -524,54 +514,62 @@ export function GlossaryPage() {
       <Panel
         title={g.title}
         subtitle={g.sub}
-        labelExtra={
-          <Segmented<Toggle>
-            ariaLabel={g.enabled}
-            options={[
-              { id: "on", label: g.enabled },
-              { id: "off", label: g.disabled },
-            ]}
-            value={state.enabled ? "on" : "off"}
-            onChange={(v) => setEnabled(v === "on")}
-          />
-        }
       />
 
-      <Panel
-        label={format(g.stats.total, { n: state.entries.length })}
-        labelExtra={<span>{format(g.stats.enabled, { n: enabledCount })}</span>}
-      >
-        {searchOpen ? (
-          <input
-            type="text"
-            placeholder={g.searchPlaceholder}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            autoFocus
-            style={{
-              width: "100%",
-              marginTop: 8,
-              padding: "8px 12px",
-              border: "1px solid var(--hairline-strong)",
-              borderRadius: 8,
-              font: "inherit",
-              fontSize: 13,
-              background: "var(--panel)",
-            }}
-          />
-        ) : null}
-        {conflictSummary.conflicts.length > 0 ? (
-          <div className={ruleTableStyles.warningBanner}>
+      <RuleToolbar
+        query={searchQuery}
+        onQueryChange={setSearchQuery}
+        summary={
+          <>
             <span>
-              {format(g.conflicts.banner, {
-                n: conflictSummary.conflicts.length,
-              })}
+              {format(g.stats.total, { n: state.entries.length })} ·{" "}
+              {format(g.stats.enabled, { n: enabledCount })}
             </span>
-            <button type="button" onClick={handleLocateConflict}>
-              {g.conflicts.locate}
-            </button>
-          </div>
+            {conflictSummary.conflicts.length > 0 ? (
+              <Button
+                variant="quiet"
+                className={ruleTableStyles.conflict}
+                icon={<TriangleAlert size={15} />}
+                title={g.conflicts.locate}
+                onClick={handleLocateConflict}
+              >
+                {format(g.conflicts.banner, {
+                  n: conflictSummary.conflicts.length,
+                })}
+              </Button>
+            ) : null}
+          </>
+        }
+        addLabel={g.actions.add}
+        onAdd={handleAdd}
+      >
+        {allSelected ? (
+          <Button
+            variant="danger"
+            onClick={() => handleBulkDelete(filteredEntries.map((_, i) => i))}
+          >
+            {g.actions.deleteAll}
+          </Button>
         ) : null}
+        <Button variant="ghost" onClick={() => setStatsOpen(true)}>
+          {g.actions.statistics}
+        </Button>
+        <Button variant="ghost" onClick={() => setPresetOpen(true)}>
+          {g.actions.preset}
+        </Button>
+        <Button
+          variant="ghost"
+          title={g.dropHint}
+          onClick={() => void handleImport()}
+        >
+          {g.actions.import}
+        </Button>
+        <Button variant="ghost" onClick={() => setExportOpen(true)}>
+          {g.actions.export}
+        </Button>
+      </RuleToolbar>
+
+      <Panel>
         <RuleTable
           rules={filteredEntries}
           renderBatchSize={300}
@@ -588,23 +586,12 @@ export function GlossaryPage() {
           sortState={sortState}
           onSortChange={setSortState}
           isEnabled={(entry) => entry.enabled}
-          getRowClassName={(entry) =>
-            conflictSummary.byEntryId.has(entry.id)
-              ? ruleTableStyles.rowWarning
-              : undefined
-          }
           columns={columns}
           emptyMessage={
-            <GuidedEmptyState
-              label={g.emptyState.label}
-              title={g.emptyState.title}
-              body={g.emptyState.body}
-              actionLabel={g.emptyState.action}
-              onAction={handleAdd}
-            />
+            state.entries.length ? messages.ruleTable.noMatch : g.empty
           }
           editor={
-            selected ? (
+            state.entries.length === 0 ? null : selected ? (
               <EntryEditor
                 entry={selected}
                 onChange={(updates) => updateEntry(selected.id, updates)}
@@ -612,47 +599,14 @@ export function GlossaryPage() {
               />
             ) : (
               <div className={ruleTableStyles.editorEmpty}>
-                {g.editor.empty}
+                {messages.ruleTable.noSelection}
               </div>
             )
           }
-          toolbar={[
-            { label: g.actions.add, onClick: handleAdd, primary: true },
-            { label: g.actions.import, onClick: () => void handleImport() },
-            { label: g.actions.export, onClick: () => setExportOpen(true) },
-            {
-              label: g.actions.search,
-              onClick: () => {
-                setSearchOpen((prev) => {
-                  if (prev) setSearchQuery("");
-                  return !prev;
-                });
-              },
-            },
-            {
-              label: g.actions.statistics,
-              onClick: () => setStatsOpen(true),
-            },
-            {
-              label: g.actions.preset,
-              onClick: () => setPresetOpen(true),
-            },
-            ...(allSelected
-              ? [
-                  {
-                    label: g.actions.deleteAll,
-                    onClick: () =>
-                      handleBulkDelete(filteredEntries.map((_, i) => i)),
-                    danger: true,
-                  },
-                ]
-              : []),
-          ]}
-          toolbarHint={g.dropHint}
         />
 
         {importError ? (
-          <div style={{ marginTop: 12, fontSize: 12, color: "#b04038" }}>
+          <div className={ruleTableStyles.error} role="alert">
             {importError}
           </div>
         ) : null}
@@ -694,15 +648,7 @@ export function GlossaryPage() {
         />
       ) : null}
       {state.entries.length > 30 ? (
-        <GlossaryScrollNav
-          onTop={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-          onBottom={() =>
-            window.scrollTo({
-              top: document.documentElement.scrollHeight,
-              behavior: "smooth",
-            })
-          }
-        />
+        <GlossaryScrollNav />
       ) : null}
     </>
   );
@@ -726,21 +672,18 @@ function EntryEditor({
         label={g.editor.source}
         value={entry.source}
         onChange={(v) => onChange({ source: v })}
-        placeholder={g.editor.sourcePlaceholder}
       />
       <TextField
         stacked
         label={g.editor.translation}
         value={entry.translation}
         onChange={(v) => onChange({ translation: v })}
-        placeholder={g.editor.translationPlaceholder}
       />
       <TextField
         stacked
         label={g.editor.description}
         value={entry.description}
         onChange={(v) => onChange({ description: v })}
-        placeholder={g.editor.descriptionPlaceholder}
       />
       <ToggleSwitch
         label={g.editor.regex}
@@ -760,7 +703,11 @@ function EntryEditor({
         onChange={(next) => onChange({ enabled: next })}
       />
       <div className={ruleTableStyles.editorActions}>
-        <Button variant="danger" onClick={onDelete}>
+        <Button
+          variant="danger"
+          icon={<Trash2 size={16} />}
+          onClick={onDelete}
+        >
           {g.actions.delete}
         </Button>
       </div>

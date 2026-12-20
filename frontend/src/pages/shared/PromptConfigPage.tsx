@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Copy, Plus } from "lucide-react";
 import { useMessages, useI18n } from "@/locales";
 import {
   usePromptPresets,
@@ -6,17 +7,15 @@ import {
 } from "@/store/usePromptPresetsStore";
 import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
-import { OverflowMenu } from "@/components/OverflowMenu";
+import { ErrorNotice } from "@/components/ErrorNotice";
+import { ItemList, ItemRow } from "@/components/ItemRow";
 import { PromptPresetModal } from "@/components/PromptPresetModal";
 import type { PromptKind, PromptPresetBody } from "@/bridge";
 import styles from "./PromptConfigPage.module.css";
 
 interface PromptConfigPageProps {
-  owner: PromptKind;
-}
-
-function ownerToKind(owner: PromptKind): PromptKind {
-  return owner;
+  kind: PromptKind;
+  stageSwitch: ReactNode;
 }
 
 function defaultPromptId(kind: PromptKind, locale: string): string {
@@ -30,10 +29,9 @@ type ModalState =
   | { mode: "edit"; presetId: string }
   | null;
 
-export function PromptConfigPage({ owner }: PromptConfigPageProps) {
+export function PromptConfigPage({ kind, stageSwitch }: PromptConfigPageProps) {
   const messages = useMessages();
   const { prompt: p } = messages;
-  const kind = ownerToKind(owner);
   const store = usePromptPresets(kind);
   const slice = store[kind];
   const [modalState, setModalState] = useState<ModalState>(null);
@@ -80,146 +78,80 @@ export function PromptConfigPage({ owner }: PromptConfigPageProps) {
     };
   }, [modalState]);
 
-  const handleAdd = () => {
-    setModalState({ mode: "create", seed: null });
-  };
-
-  const handleDuplicateActive = async () => {
-    if (!activeSummary) return;
-    const body = await store.read(activeSummary.id);
-    if (!body) return;
-    setModalState({ mode: "create", seed: body });
+  const duplicate = async (presetId: string) => {
+    const body = await store.read(presetId);
+    if (body) setModalState({ mode: "create", seed: body });
   };
 
   return (
     <>
-      <Panel title={p.pageTitle} subtitle={p.pageSub} />
-
-      {slice.loadError && slice.loadError.code !== "bridge.io_error" ? (
-        <Panel label={messages.errors.loadFailureTitle}>
-          <pre className={styles.empty}>{slice.loadError.message}</pre>
-        </Panel>
-      ) : null}
-
-      <Panel label={p.active} labelHelp={p.activeHint}>
-        {activeSummary ? (
-          <div className={styles.activeRow}>
-            <div className={styles.av} aria-hidden />
-            <div className={styles.activeText}>
-              <b>{activeSummary.name}</b>
-              <span className={styles.activeMeta}>
-                {activeSummary.is_default ? p.badgeDefault : p.badgeCustom}
-              </span>
-            </div>
-          </div>
-        ) : (
-          <span className={styles.empty}>
-            {messages.inspector.noActivePrompt}
-          </span>
-        )}
-      </Panel>
-
       <Panel
-        label={p.available}
-        labelHelp={p.availableHint}
-        labelExtra={
-          <div className={styles.headerActions}>
-            <Button variant="ghost" onClick={handleAdd}>
-              {p.actions.add}
-            </Button>
+        title={p.pageTitle}
+        subtitle={p.pageSub}
+        titleExtra={
+          <>
             {activeSummary ? (
               <Button
                 variant="ghost"
-                onClick={() => void handleDuplicateActive()}
+                icon={<Copy size={16} />}
+                onClick={() => void duplicate(activeSummary.id)}
               >
                 {p.actions.duplicate}
               </Button>
             ) : null}
-          </div>
+            <Button
+              icon={<Plus size={16} />}
+              onClick={() => setModalState({ mode: "create", seed: null })}
+            >
+              {p.actions.add}
+            </Button>
+          </>
         }
-      >
-        <div className={styles.list}>
+      />
+
+      {slice.loadError && slice.loadError.code !== "bridge.io_error" ? (
+        <ErrorNotice
+          error={slice.loadError}
+          action={messages.errors.retry}
+          onAction={() => void store.refresh(kind)}
+        />
+      ) : null}
+
+      <section>
+        <div className={styles.stages}>{stageSwitch}</div>
+        <ItemList>
           {visiblePresets.map((preset) => {
-            const open = () =>
-              setModalState({ mode: "edit", presetId: preset.id });
-            const duplicate = async () => {
-              const body = await store.read(preset.id);
-              if (body) setModalState({ mode: "create", seed: body });
-            };
-            const items = preset.is_system
-              ? [
-                  {
-                    key: "view",
-                    label: messages.rowMenu.view,
-                    onSelect: open,
-                  },
-                  {
-                    key: "duplicate",
-                    label: messages.rowMenu.duplicate,
-                    onSelect: () => void duplicate(),
-                  },
-                ]
-              : [
-                  {
-                    key: "edit",
-                    label: messages.rowMenu.edit,
-                    onSelect: open,
-                  },
-                  {
-                    key: "duplicate",
-                    label: messages.rowMenu.duplicate,
-                    onSelect: () => void duplicate(),
-                  },
-                  {
-                    key: "delete",
-                    label: messages.rowMenu.delete,
-                    onSelect: () => void store.deletePreset(preset.id),
-                    variant: "danger" as const,
-                  },
-                ];
+            const isActive = preset.id === displayedActiveId;
             return (
-              <div
+              <ItemRow
                 key={preset.id}
-                className={`${styles.row} ${preset.id === displayedActiveId ? styles.rowActive : ""}`.trim()}
-                onDoubleClick={open}
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={preset.id === displayedActiveId}
-                  className={styles.radioBtn}
-                  onClick={() => {
-                    void store.selectActive(kind, preset.id);
-                  }}
-                >
-                  <span
-                    className={`${styles.radio} ${preset.id === displayedActiveId ? styles.radioActive : ""}`.trim()}
-                    aria-hidden
-                  />
-                  <span className={styles.rowText}>
-                    <span className={styles.rowName}>{preset.name}</span>
-                    <span
-                      className={styles.rowMeta}
-                      title={preset.system_prompt}
-                    >
-                      {preset.system_prompt.replace(/\s+/g, " ").trim()}
-                    </span>
-                  </span>
-                  <span className={styles.rowBadge}>
-                    {preset.is_system
-                      ? messages.rowMenu.systemBadge
-                      : p.badgeCustom}
-                  </span>
-                </button>
-                <OverflowMenu
-                  ariaLabel={messages.rowMenu.triggerLabel}
-                  items={items}
-                />
-              </div>
+                name={preset.name}
+                meta={preset.system_prompt.replace(/\s+/g, " ").trim()}
+                metaTitle={preset.system_prompt}
+                badge={
+                  preset.is_system
+                    ? messages.rowMenu.systemBadge
+                    : isActive
+                      ? messages.workflowPresets.activeBadge
+                      : p.badgeCustom
+                }
+                selected={isActive}
+                onSelect={() => void store.selectActive(kind, preset.id)}
+                onEdit={() =>
+                  setModalState({ mode: "edit", presetId: preset.id })
+                }
+                readOnly={preset.is_system}
+                onDuplicate={() => void duplicate(preset.id)}
+                onDelete={
+                  preset.is_system
+                    ? undefined
+                    : () => void store.deletePreset(preset.id)
+                }
+              />
             );
           })}
-        </div>
-      </Panel>
+        </ItemList>
+      </section>
 
       {modalState ? (
         <PromptPresetModal

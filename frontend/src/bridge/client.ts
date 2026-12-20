@@ -960,6 +960,23 @@ export interface AssistantRequest {
   errno?: number;
   rejected?: number;
   block?: "single" | "batch" | "context" | "request";
+  cast_evidence?: string[];
+  note_evidence?: string[];
+  investigations?: {
+    key: string;
+    term: string;
+    old: string;
+    purpose: string;
+    action: "investigate" | "resolve" | "ask_user" | "defer";
+    requested: string;
+    reason: string;
+    candidates: number;
+    selected: number;
+    recovered: number;
+    selected_ids: string[];
+    evidence_ids: string[];
+    exclusions: Record<string, { id: string; reason: string }>;
+  }[];
   details?: { segment_id: string; src: string; dst: string; suggested?: string; reason?: string;
     term?: string; failed?: string[] }[];
 }

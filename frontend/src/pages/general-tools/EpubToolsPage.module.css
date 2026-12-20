@@ -1,66 +1,40 @@
 .toolGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+  margin-left: max(-20px, calc(4px - var(--page-gutter)));
 }
 
 .toolButton {
-  --tool-tile: #f6f1e8;
-  --tool-tile-line: rgba(17, 17, 20, 0.08);
-  --tool-gold: #b08d57;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 64px;
-  border: 1px solid var(--hairline, #ece8e2);
-  border-radius: 12px;
-  background: var(--panel, #fffaf3);
-  color: var(--ink, #2a2620);
-  padding: 12px 14px;
+  display: grid;
+  align-content: center;
+  gap: 22px;
+  min-height: 115px;
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  font-size: var(--text-md);
+  font-weight: 500;
   text-align: left;
-  cursor: pointer;
-  transition:
-    border-color 140ms ease,
-    transform 140ms ease,
-    background 140ms ease;
-}
-
-:global(:root[data-theme="dark"]) .toolButton {
-  --tool-tile: #2a2721;
-  --tool-tile-line: rgba(245, 241, 232, 0.1);
-  --tool-gold: #c9ad78;
-}
-
-.toolButton:hover {
-  border-color: var(--hairline-strong, #d8d0c5);
-  background: var(--panel-soft, #f5f0e9);
-  transform: translateY(-1px);
 }
 
 .toolButton:active {
-  transform: translateY(0);
+  background: var(--active-wash);
 }
 
-.toolButton > span:last-child {
-  min-width: 0;
-  font-size: 15px;
-  font-weight: 750;
+@media (hover: hover) {
+  .toolButton:hover:not(:active) {
+    background: var(--hover-wash);
+  }
 }
 
 .toolIcon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--tool-tile-line);
-  border-radius: 9px;
-  background: var(--tool-tile);
+  display: block;
+  height: 32px;
 }
 
 .toolIcon svg {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   fill: none;
   stroke-width: 1.6;
   stroke-linecap: round;
@@ -68,107 +42,39 @@
 }
 
 .iconInk {
-  stroke: var(--ink, #2a2620);
+  stroke: var(--ink);
 }
 
 .iconGold {
-  stroke: var(--tool-gold);
+  stroke: var(--accent);
 }
 
 .iconGoldFill {
-  fill: var(--tool-gold);
+  fill: var(--accent);
 }
 
 .iconLetter {
-  fill: var(--ink, #2a2620);
+  fill: var(--ink);
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .overlay {
-  position: fixed;
-  inset: 0;
   z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  box-sizing: border-box;
-  overflow: hidden;
-  background: rgb(0 0 0 / 0.46);
 }
 
-.dialog {
-  width: min(1160px, 100%);
-  max-height: min(820px, calc(100dvh - 40px));
-  overflow: hidden;
-  border: 1px solid var(--hairline-strong, #d8d0c5);
-  border-radius: 8px;
-  background: var(--panel, #fffaf3);
-  color: var(--ink, #2a2620);
-  box-shadow: 0 24px 70px rgb(0 0 0 / 0.32);
-}
-
-.dialogHeader {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 18px 12px;
-  border-bottom: 1px solid var(--hairline, #e8dfd4);
-}
-
-.dialogHeader h2 {
-  margin: 0;
-  color: var(--ink, #2a2620);
-  font-size: 21px;
-  font-weight: 750;
-}
-
-.dialogTitleRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.closeButton {
-  width: 32px;
-  height: 32px;
-  flex: 0 0 auto;
-  border: 1px solid var(--hairline-strong, #d8d0c5);
-  border-radius: 50%;
-  background: var(--panel, #fffaf3);
-  color: var(--ink, #2a2620);
-  cursor: pointer;
-  font: inherit;
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 1;
-}
-
-.dialogBody {
-  display: grid;
-  gap: 18px;
-  max-height: calc(min(820px, 100dvh - 40px) - 86px);
-  overflow: auto;
-  padding: 16px 18px 20px;
-}
-
-.contentDialog {
-  width: min(1600px, 100%);
-  height: min(980px, calc(100dvh - 40px));
-  max-height: none;
+.editorWindow {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--canvas);
 }
 
-.contentDialog .dialogHeader {
-  flex: 0 0 auto;
-  padding: 7px 12px;
-}
-
-.contentDialog .dialogHeader h2 {
-  font-size: 15px;
-  line-height: 24px;
+.windowError {
+  padding: 10px 20px;
+  color: var(--danger);
 }
 
 :global(html.transoria-epub-editor-open),
@@ -176,96 +82,8 @@
   overflow: hidden;
 }
 
-.contentBody {
-  min-height: 0;
-  max-height: none;
-  height: 100%;
-  overflow: hidden;
-  display: block;
-  padding: 0;
-}
-
-.standalone {
-  width: 100%;
-  height: 100dvh;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-}
-
-.windowAction {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 auto;
-  padding: 0;
-  border: 1px solid var(--hairline);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-@media (max-width: 760px) {
+@media (max-width: 1000px) {
   .toolGrid {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .overlay {
-    align-items: stretch;
-    padding: 10px;
-  }
-
-  .dialog {
-    max-height: calc(100dvh - 20px);
-  }
-
-  .dialogBody {
-    max-height: calc(100dvh - 104px);
-    padding: 14px;
-  }
-
-  .contentBody {
-    max-height: none;
-    padding: 0;
-  }
-
-  .contentDialog {
-    height: calc(100dvh - 20px);
-  }
-}
-
-:global(:root[data-theme='dark']) .toolButton,
-:global(:root[data-theme='dark']) .dialog,
-:global(:root[data-theme='dark']) .closeButton {
-  border-color: var(--hairline-strong);
-  background: var(--panel);
-  color: var(--ink);
-}
-
-:global(:root[data-theme='dark']) .toolButton:hover {
-  background: var(--panel-soft);
-}
-
-:global(:root[data-theme='dark']) .dialogHeader {
-  border-bottom-color: var(--hairline);
-}
-
-
-:global(:root[data-theme='dark']) .dialogHeader h2 {
-  color: var(--ink);
-}
-
-.toolPage {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-  min-width: 0;
-}
-
-.backButton {
-  align-self: flex-start;
-  margin-left: -10px;
 }

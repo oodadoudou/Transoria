@@ -26,12 +26,14 @@ export function GuidedEmptyState({
         <h3>{title}</h3>
         <p>{body}</p>
       </div>
+      <div className={styles.actions}>
+        {children}
       {actionLabel && onAction ? (
         <Button variant="primary" onClick={onAction}>
           {actionLabel}
         </Button>
       ) : null}
-      {children ? <div className={styles.extra}>{children}</div> : null}
+      </div>
     </section>
   );
 }

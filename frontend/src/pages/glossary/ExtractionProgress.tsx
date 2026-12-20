@@ -18,8 +18,8 @@ import { ChunkStatusGrid } from "@/components/ChunkStatusGrid";
 import { LiveRequestCounter } from "@/components/LiveRequestCounter";
 import { FailedSubtasksModal } from "@/components/FailedSubtasksModal";
 import { CompletionWithFailuresDialog } from "@/components/CompletionWithFailuresDialog";
-import { formatDuration, NUM, Stat } from "./RunStats";
-import styles from "./RunPage.module.css";
+import { formatDuration, NUM, Stat } from "../shared/RunStats";
+import styles from "../shared/run.module.css";
 
 export function ExtractionProgress({ label }: { label?: string }) {
   const messages = useMessages();
@@ -83,16 +83,10 @@ export function ExtractionProgress({ label }: { label?: string }) {
   return (
     <>
       {showFailures ? (
-        <div className={styles.failuresPillRow}>
+        <div className={styles.links}>
           <Button variant="ghost" onClick={() => setFailedModalOpen(true)}>
             {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
           </Button>
-          {snapshot.status === "failed" ||
-          snapshot.status === "stopped" ||
-          snapshot.status === "paused" ||
-          (snapshot.status === "completed" && snapshot.progress.failed > 0) ? (
-            <span className={styles.failuresHint}>{failedModalMessages.continueHint}</span>
-          ) : null}
         </div>
       ) : null}
 
@@ -128,7 +122,7 @@ export function ExtractionProgress({ label }: { label?: string }) {
           <ProgressRing percent={percent} completed={completed} total={total} />
           <div className={styles.statGrid}>
             <Stat label={run.stats.completed} value={NUM.format(completed)} />
-            <Stat label={run.stats.failed} value={NUM.format(failed)} />
+            <Stat label={run.stats.failed} value={NUM.format(failed)} bad={failed > 0} />
             <Stat label={run.stats.remaining} value={NUM.format(remaining)} />
             <Stat
               label={run.stats.elapsed}
@@ -144,16 +138,18 @@ export function ExtractionProgress({ label }: { label?: string }) {
         {showStartupNotice ? <p className={styles.startupNotice}>{run.startupNotice}</p> : null}
         {snapshot.subtasks.length > 0 ? (
           <>
-            <LiveRequestCounter
-              progress={snapshot.progress}
-              label={run.liveCounter.progressLabel}
-              inflightLabel={run.liveCounter.inflightLabel}
-              longestLabel={run.liveCounter.longestLabel}
-            />
             <ChunkStatusGrid
               subtasks={snapshot.subtasks}
               itemLabel={run.liveCounter.chunksLabel}
               statusLabels={messages.status}
+              aside={
+                <LiveRequestCounter
+                  progress={snapshot.progress}
+                  label={run.liveCounter.progressLabel}
+                  inflightLabel={run.liveCounter.inflightLabel}
+                  longestLabel={run.liveCounter.longestLabel}
+                />
+              }
             />
           </>
         ) : null}

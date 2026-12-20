@@ -1,7 +1,10 @@
-import { ArrowUp, ChevronLeft, Square, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { assistantBridge, type AssistantProposal, type AssistantUncertainty } from "@/bridge";
 import type { DiscussionAction, DiscussionThread } from "@/bridge/client";
+import { Button } from "@/components/Button";
+import { IconButton } from "@/components/IconButton";
+import { SearchField } from "@/components/SearchField";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { discussionKeys, discussionWarningThreshold } from "./discussionTopic";
 import { format, useMessages } from "@/locales";
@@ -47,7 +50,7 @@ function Topics({ sessionId, proposals, questions, onSelect }: Props) {
   for (const p of proposals) if (p.kind === "text") all.set("proposal:" + p.id, p.suggested_dst);
   const hits = [...all].filter(([, label]) => label.includes(query.trim()));
   return <>
-    <input type="search" aria-label={m.askSearch} value={query} onChange={e => setQuery(e.target.value)} />
+    <SearchField label={m.askSearch} value={query} onChange={setQuery} />
     <div className={styles.log}>
       {error && <div role="alert">{error}</div>}
       {!hits.length && <span>{m.askEmpty}</span>}
@@ -208,8 +211,7 @@ function Thread({ sessionId, job, threadKey, drafts, initial, backup, onBackup, 
             <span>{revision.verdict === "keep" ? m.keepAsIs : revision.verdict === "uncertain" ? m.askUncertain : m.askUnverified}</span>}
           {revision.status && batch && <span role="status">{statuses[revision.status]}</span>}
           {!revision.status && revision.after !== undefined && <footer>
-            <button type="button" className={styles.primary} disabled={!ready || backupFor !== null}
-              onClick={() => void act("apply", i + 1)}>{m.askApply}</button>
+            <Button disabled={!ready || backupFor !== null} onClick={() => void act("apply", i + 1)}>{m.askApply}</Button>
           </footer>}
         </section>
       ))}
@@ -219,22 +221,21 @@ function Thread({ sessionId, job, threadKey, drafts, initial, backup, onBackup, 
     {(error || thread?.error) && <div role="alert">{error || thread?.error}</div>}
     {backupFor !== null ? <footer>
       <strong>{m.backupTitle}</strong>
-      <button type="button" disabled={busy} onClick={() => setBackupFor(null)}>{m.cancel}</button>
-      <button type="button" disabled={busy} onClick={() => void act("apply", backupFor, false)}>{m.backupNo}</button>
-      <button type="button" disabled={busy} className={styles.primary}
-        onClick={() => void act("apply", backupFor, true)}>{m.backupYes}</button>
+      <Button variant="quiet" disabled={busy} onClick={() => setBackupFor(null)}>{m.cancel}</Button>
+      <Button variant="ghost" disabled={busy} onClick={() => void act("apply", backupFor, false)}>{m.backupNo}</Button>
+      <Button disabled={busy} onClick={() => void act("apply", backupFor, true)}>{m.backupYes}</Button>
     </footer> : rule ? <>
       <strong>{m.askRule} · {job?.goal}</strong>
       <textarea ref={input} aria-label={m.askRule} rows={4} value={rule.text} disabled={busy}
         onChange={e => setRule({ ...rule, text: e.target.value })} />
       <footer>
-        <button type="button" disabled={busy} onClick={() => setRule(null)}>{m.askCancel}</button>
-        <button type="button" className={styles.primary} disabled={!ready || !rule.text.trim() || rule.jobId !== job?.id}
-          onClick={() => void act("direct")}>{m.askConfirm}</button>
+        <Button variant="ghost" disabled={busy} onClick={() => setRule(null)}>{m.askCancel}</Button>
+        <Button disabled={!ready || !rule.text.trim() || rule.jobId !== job?.id}
+          onClick={() => void act("direct")}>{m.askConfirm}</Button>
       </footer>
     </> : <>
       {ready && answer?.role === "assistant" && job && thread.result !== "directed" && <footer>
-        <button type="button" onClick={() => setRule({ jobId: job.id, text: answer.text })}>{m.askRule}</button>
+        <Button variant="ghost" onClick={() => setRule({ jobId: job.id, text: answer.text })}>{m.askRule}</Button>
       </footer>}
       {keys.length > discussionWarningThreshold && !!draft.trim() && !thread?.running &&
         <div role="alert">{format(m.askLong, { n: keys.length })}</div>}
@@ -247,9 +248,9 @@ function Thread({ sessionId, job, threadKey, drafts, initial, backup, onBackup, 
       <footer>
         <span>{thread?.usage.total_tokens ? thread.usage.total_tokens.toLocaleString() + " Tokens" : ""}</span>
         {thread?.running
-          ? <button type="button" title={m.askStop} aria-label={m.askStop} disabled={busy}
-              onClick={() => void act("cancel")}><Square size={15} fill="currentColor" /></button>
-          : <button type="button" className={styles.primary} title={m.askSend} aria-label={m.askSend}
+          ? <button type="button" className={styles.send} title={m.askStop} aria-label={m.askStop} disabled={busy}
+              onClick={() => void act("cancel")}><Square size={14} fill="currentColor" /></button>
+          : <button type="button" className={styles.send} title={m.askSend} aria-label={m.askSend}
               disabled={!ready || !draft.trim()} onClick={() => void act("generate")}><ArrowUp size={16} /></button>}
       </footer>
     </>}
@@ -269,10 +270,9 @@ export function Discussion(props: Props) {
     <dialog ref={dialog} className={styles.dialog} aria-label={m.askAgain}
       onCancel={e => { e.preventDefault(); props.onClose(); }}>
       <header>
-        {props.threadKey && <button type="button" aria-label={m.askHistory} title={m.askHistory}
-          onClick={() => props.onSelect("")}><ChevronLeft size={16} /></button>}
+        {props.threadKey && <IconButton label={m.askHistory} onClick={() => props.onSelect("")}><ArrowLeft size={16} /></IconButton>}
         <strong>{props.threadKey ? m.askAgain : m.askHistory}</strong>
-        <button type="button" aria-label={m.askClose} title={m.askClose} onClick={props.onClose}><X size={16} /></button>
+        <IconButton label={m.askClose} onClick={props.onClose}><X size={16} /></IconButton>
       </header>
       {props.threadKey ? <Thread key={props.threadKey} {...props} /> : <Topics {...props} />}
     </dialog>

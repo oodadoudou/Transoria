@@ -9,22 +9,15 @@ interface NumberFieldProps {
   labelExtra?: ReactNode;
   value: number;
   onChange?: (v: number) => void;
-  /** When set, a `?` button toggles this hint inline below the row. */
   help?: string;
   /** Optional trailing unit (e.g. "s", "/min"). */
   unit?: string;
   min?: number;
   max?: number;
-  /** Width of the input; defaults to 96 px so 6-digit numbers fit cleanly. */
+  /** Width of the input; defaults to 120px. */
   inputWidth?: string;
 }
 
-/**
- * Label · ? · numeric input. Replaces the previous slider grammar — desktop
- * users want to type exact values, and the slider's pixel-precision rarely
- * matched the values they had in mind. The `?` toggle reveals a short hint
- * paragraph explaining what the parameter does.
- */
 export function NumberField({
   label,
   labelExtra,
@@ -34,7 +27,7 @@ export function NumberField({
   unit,
   min,
   max,
-  inputWidth = "96px",
+  inputWidth = "120px",
 }: NumberFieldProps) {
   // Local "draft" so the user can clear the field, type a partial
   // value, or pause mid-edit without the controlled-component cycle
@@ -69,7 +62,6 @@ export function NumberField({
   };
 
   return (
-    <div className={styles.field}>
       <div className={styles.row}>
         <div className={styles.labelWrap}>
           <span className={styles.label}>{label}</span>
@@ -92,6 +84,5 @@ export function NumberField({
           {unit ? <span className={styles.unit}>{unit}</span> : null}
         </div>
       </div>
-    </div>
   );
 }

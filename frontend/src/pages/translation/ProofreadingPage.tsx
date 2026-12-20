@@ -1,4 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  ArrowDown,
+  BookMarked,
+  ChevronDown,
+  Copy,
+  Folder,
+  Pause,
+  Plus,
+  Replace,
+  RotateCw,
+  Undo2,
+  X,
+} from "lucide-react";
 import { format, useI18n, useMessages } from "@/locales";
 import {
   BridgeError,
@@ -17,7 +30,12 @@ import {
 import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
 import { GuidedEmptyState } from "@/components/GuidedEmptyState";
-import { ChevronDownIcon } from "@/components/Icon";
+import { CheckboxRow } from "@/components/CheckboxRow";
+import { Field } from "@/components/Field";
+import { IconButton } from "@/components/IconButton";
+import { SearchField } from "@/components/SearchField";
+import { Select } from "@/components/Select";
+import { useSearchShortcut } from "@/components/useSearchShortcut";
 import { RequestLogPanel } from "@/components/RequestLogPanel";
 import {
   QuickSwitchModal,
@@ -437,6 +455,8 @@ export function ProofreadingPage() {
   const [draftDst, setDraftDst] = useState<string>("");
   const [dismissedInline, setDismissedInline] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  useSearchShortcut(() => searchRef.current?.focus());
   const [replacementEnabled, setReplacementEnabled] = useState(false);
   const [replacementNeedle, setReplacementNeedle] = useState("");
   const [replacementValue, setReplacementValue] = useState("");
@@ -2191,7 +2211,6 @@ export function ProofreadingPage() {
     return (
       <Panel title={m.title} subtitle={m.sub}>
         <GuidedEmptyState
-          label={m.emptyState.label}
           title={m.emptyState.noTasksTitle}
           body={m.emptyState.noTasksBody}
           actionLabel={m.emptyState.noTasksAction}
@@ -2247,6 +2266,36 @@ export function ProofreadingPage() {
       ],
     },
   ];
+  const filterTags: Array<{ key: ProofreadingFilterKey; label: string }> = [
+    { key: "low_conf", label: m.filterOnlyLowConfidence },
+    { key: "source_residue", label: m.filterOnlySourceResidue },
+    { key: "glossary_not_applied", label: m.filterOnlyGlossaryNotApplied },
+    { key: "term_inconsistency", label: m.filterOnlyTermInconsistency },
+    { key: "possible_duplicate", label: m.filterOnlyPossibleDuplicate },
+    { key: "model_anomaly", label: m.filterOnlyModelAnomaly },
+    { key: "untranslated", label: m.filterOnlyUntranslated },
+    { key: "truncated", label: m.filterOnlyTruncated },
+    { key: "format_rescue", label: m.filterOnlyFormatRescue },
+    { key: "ai_suggestion", label: m.filterOnlyAiSuggestion },
+  ];
+  const retranslateConfig = [
+    {
+      id: "preset" as const,
+      label: m.retranslatePreset,
+      value:
+        activeProofreadingPreset?.name ?? messages.runConfig.customPreset,
+    },
+    {
+      id: "model" as const,
+      label: m.retranslateModel,
+      value: selectedProofreadingModel?.display_name ?? "—",
+    },
+    {
+      id: "prompt" as const,
+      label: m.retranslatePrompt,
+      value: selectedProofreadingPrompt?.name ?? "—",
+    },
+  ];
   const setFilterPreset = (keys: ProofreadingFilterKey[]) =>
     setFilters(new Set(keys));
   const isPresetActive = (keys: ProofreadingFilterKey[]) =>
@@ -2275,148 +2324,100 @@ export function ProofreadingPage() {
   const hasActiveRetranslate = Object.keys(inflightRetranslates).length > 0;
 
   return (
-    <Panel title={m.title} subtitle={m.sub} className={styles.page}>
-      <div className={styles.taskToolbar}>
-        <div className={styles.taskIdentity}>
-          <select
-            className={styles.taskSelect}
-            value={activeTaskId ?? ""}
-            onChange={(e) => setActiveTaskId(e.target.value || null)}
-            aria-label={m.taskPicker}
-          >
-            {(tasks ?? []).map((task) => (
-              <option key={task.id} value={task.id}>
-                {task.id} · {task.status}
-              </option>
-            ))}
-          </select>
-          {activeTaskId ? (
+    <div className={styles.page}>
+      <Panel
+        title={m.title}
+        subtitle={m.sub}
+        titleExtra={
+          <>
+            <RequestLogPanel
+              kind="translation"
+              taskId={activeTaskId}
+              taskStatus={hasActiveRetranslate ? "running" : activeTaskStatus}
+              launcher="icon"
+            />
             <Button
-              size="sm"
-              variant="quiet"
-              onClick={() =>
-                void copyToClipboard(activeTaskId, m.copyTaskIdDone)
-              }
+              variant="ghost"
+              onClick={() => setAiReviewOpen(true)}
+              disabled={!activeTaskId || aiReview.running}
             >
-              {m.copyTaskId}
+              {m.aiReviewAction}
             </Button>
-          ) : null}
-        </div>
-        <div className={styles.taskActions}>
-          <RequestLogPanel
-            kind="translation"
-            taskId={activeTaskId}
-            taskStatus={hasActiveRetranslate ? "running" : activeTaskStatus}
-            launcherVariant="bare"
-          />
-          <Button
-            variant="ghost"
-            onClick={() => setAiReviewOpen(true)}
-            disabled={!activeTaskId || aiReview.running}
+            <Button
+              variant="ghost"
+              onClick={() => requestRegenerate(true)}
+              disabled={Boolean(regenerating) || !activeTaskId}
+            >
+              {regenerating === "bilingual"
+                ? m.regenerating
+                : m.regenerateBilingualAction}
+            </Button>
+            <Button
+              onClick={() => requestRegenerate(false)}
+              disabled={Boolean(regenerating) || !activeTaskId}
+            >
+              {regenerating === "translated"
+                ? m.regenerating
+                : m.regenerateAction}
+            </Button>
+          </>
+        }
+      />
+
+      <div className={styles.toolbar}>
+        <Select
+          className={styles.task}
+          value={activeTaskId ?? ""}
+          onChange={(e) => setActiveTaskId(e.target.value || null)}
+          aria-label={m.taskPicker}
+          title={m.taskPicker}
+        >
+          {(tasks ?? []).map((task) => (
+            <option key={task.id} value={task.id}>
+              {task.id} · {messages.status[task.status]}
+            </option>
+          ))}
+        </Select>
+        {activeTaskId ? (
+          <IconButton
+            label={m.copyTaskId}
+            onClick={() => void copyToClipboard(activeTaskId, m.copyTaskIdDone)}
           >
-            {m.aiReviewAction}
-          </Button>
-          <Button
-            onClick={() => requestRegenerate(false)}
-            disabled={Boolean(regenerating) || !activeTaskId}
-          >
-            {regenerating === "translated"
-              ? m.regenerating
-              : m.regenerateAction}
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => requestRegenerate(true)}
-            disabled={Boolean(regenerating) || !activeTaskId}
-          >
-            {regenerating === "bilingual"
-              ? m.regenerating
-              : m.regenerateBilingualAction}
-          </Button>
-        </div>
+            <Copy size={16} />
+          </IconButton>
+        ) : null}
         {snapshot?.output_dir ? (
-          <div className={styles.outputLocation}>
-            <span className={styles.outputPathLabel}>{m.taskFolderLabel}</span>
-            <span
-              className={styles.outputPathValue}
-              title={snapshot.output_dir}
-            >
-              {snapshot.output_dir}
-            </span>
-            <Button
-              size="sm"
-              variant="quiet"
-              onClick={() =>
-                void copyToClipboard(snapshot.output_dir, m.copyOutputPathDone)
-              }
-              aria-label={m.copyOutputPath}
-              title={m.copyOutputPath}
-            >
-              {m.copyOutputPath}
-            </Button>
-          </div>
+          <button
+            type="button"
+            className={styles.outputPath}
+            title={`${m.copyOutputPath}\n${snapshot.output_dir}`}
+            onClick={() =>
+              void copyToClipboard(snapshot.output_dir, m.copyOutputPathDone)
+            }
+          >
+            <Folder size={16} aria-hidden />
+            <span><bdi dir="ltr">{snapshot.output_dir}</bdi></span>
+          </button>
         ) : null}
-        <div className={styles.retranslateConfigRow}>
-          <button
-            type="button"
-            className={styles.retranslateConfigButton}
-            onClick={() => setSwitchOpen("preset")}
-          >
-            <span className={styles.retranslateConfigLabel}>
-              {m.retranslatePreset}
-            </span>
-            <span className={styles.retranslateConfigName}>
-              {activeProofreadingPreset?.name ?? messages.runConfig.customPreset}
-            </span>
-            <span className={styles.retranslateConfigSwitch} aria-hidden="true">
-              <ChevronDownIcon size={13} />
-            </span>
-          </button>
-          <button
-            type="button"
-            className={styles.retranslateConfigButton}
-            onClick={() => setSwitchOpen("model")}
-          >
-            <span className={styles.retranslateConfigLabel}>
-              {m.retranslateModel}
-            </span>
-            <span className={styles.retranslateConfigName}>
-              {selectedProofreadingModel?.display_name ?? "—"}
-            </span>
-            <span className={styles.retranslateConfigSwitch} aria-hidden="true">
-              <ChevronDownIcon size={13} />
-            </span>
-          </button>
-          <button
-            type="button"
-            className={styles.retranslateConfigButton}
-            onClick={() => setSwitchOpen("prompt")}
-          >
-            <span className={styles.retranslateConfigLabel}>
-              {m.retranslatePrompt}
-            </span>
-            <span className={styles.retranslateConfigName}>
-              {selectedProofreadingPrompt?.name ?? "—"}
-            </span>
-            <span className={styles.retranslateConfigSwitch} aria-hidden="true">
-              <ChevronDownIcon size={13} />
-            </span>
-          </button>
+        <div className={styles.toolbarEnd}>
+          {retranslateConfig.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={styles.config}
+              title={`${item.label}\n${item.value}`}
+              onClick={() => setSwitchOpen(item.id)}
+            >
+              <span className={styles.configLabel}>{item.label}</span>
+              <span className={styles.configValue}>{item.value}</span>
+              <ChevronDown size={14} aria-hidden />
+            </button>
+          ))}
         </div>
-        {regenerateFeedback ? (
-          <span
-            className={`${styles.inlineFeedback} ${
-              regenerateFeedback.kind === "error"
-                ? styles.inlineFeedbackError
-                : regenerateFeedback.kind === "success"
-                  ? styles.inlineFeedbackSuccess
-                  : ""
-            }`}
-          >
-            {regenerateFeedback.text}
-          </span>
-        ) : null}
       </div>
+      {regenerateFeedback ? (
+        <FeedbackLine feedback={regenerateFeedback} />
+      ) : null}
 
       {switchOpen === "preset" ? (
         <QuickSwitchModal
@@ -2479,18 +2480,16 @@ export function ProofreadingPage() {
         />
       ) : null}
 
-      <div className={styles.filterPanel}>
-        <div className={styles.filterChips}>
-          <span className={styles.filterPresetRow}>
+      <div className={styles.filters}>
+        <div className={styles.filterRow}>
+          <div className={styles.chips}>
             {filterPresets.map((preset) => {
               const active = isPresetActive(preset.keys);
               return (
                 <button
                   key={preset.label}
                   type="button"
-                  className={`${styles.filterChip} ${
-                    active ? styles.filterChipActive : ""
-                  }`.trim()}
+                  className={`${styles.chip} ${active ? styles.chipActive : ""}`.trim()}
                   aria-pressed={active}
                   onClick={() => setFilterPreset(preset.keys)}
                 >
@@ -2498,131 +2497,72 @@ export function ProofreadingPage() {
                 </button>
               );
             })}
-          </span>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("low_conf") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("low_conf")}
-            onClick={() => toggleFilter("low_conf")}
-          >
-            {m.filterOnlyLowConfidence}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("source_residue") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("source_residue")}
-            onClick={() => toggleFilter("source_residue")}
-          >
-            {m.filterOnlySourceResidue}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("glossary_not_applied") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("glossary_not_applied")}
-            onClick={() => toggleFilter("glossary_not_applied")}
-          >
-            {m.filterOnlyGlossaryNotApplied}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("term_inconsistency") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("term_inconsistency")}
-            onClick={() => toggleFilter("term_inconsistency")}
-          >
-            {m.filterOnlyTermInconsistency}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("possible_duplicate") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("possible_duplicate")}
-            onClick={() => toggleFilter("possible_duplicate")}
-          >
-            {m.filterOnlyPossibleDuplicate}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("model_anomaly") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("model_anomaly")}
-            onClick={() => toggleFilter("model_anomaly")}
-          >
-            {m.filterOnlyModelAnomaly}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("untranslated") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("untranslated")}
-            onClick={() => toggleFilter("untranslated")}
-          >
-            {m.filterOnlyUntranslated}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("truncated") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("truncated")}
-            onClick={() => toggleFilter("truncated")}
-          >
-            {m.filterOnlyTruncated}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("format_rescue") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("format_rescue")}
-            onClick={() => toggleFilter("format_rescue")}
-          >
-            {m.filterOnlyFormatRescue}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${filters.has("ai_suggestion") ? styles.filterChipActive : ""}`.trim()}
-            aria-pressed={filters.has("ai_suggestion")}
-            onClick={() => toggleFilter("ai_suggestion")}
-          >
-            {m.filterOnlyAiSuggestion}
-          </button>
-          <button
-            type="button"
-            className={styles.filterChip}
-            onClick={handleSelectNextRisk}
-            disabled={!filteredHasRisk}
-            title={!filteredHasRisk ? m.nextRiskDisabled : undefined}
-          >
-            {m.nextRiskAction}
-          </button>
-          <button
-            type="button"
-            className={styles.filterChip}
-            onClick={() =>
-              void (anyRetranslateInflight
-                ? handlePauseRetranslate()
-                : handleRetranslateFiltered())
-            }
-            disabled={
-              retranslatePausing ||
-              (!anyRetranslateInflight && filteredItems.length === 0)
-            }
-            title={
-              !anyRetranslateInflight && filteredItems.length === 0
-                ? m.retranslateFilteredDisabled
-                : undefined
-            }
-          >
-            {retranslatePausing
-              ? m.retranslatePausing
-              : anyRetranslateInflight
-                ? m.retranslatePauseAction
-                : format(m.retranslateFilteredAction, {
-                    n: filteredItems.length,
-                  })}
-          </button>
-          <button
-            type="button"
-            className={`${styles.filterChip} ${styles.filterActionChip}`.trim()}
-            onClick={() => setFilters(new Set())}
-            disabled={filters.size === 0}
-            title={filters.size === 0 ? m.filterClearDisabled : undefined}
-          >
-            {m.filterClear}
-          </button>
+          </div>
+          <div className={styles.toolbarEnd}>
+            <Button
+              variant="ghost"
+              icon={<ArrowDown size={16} />}
+              onClick={handleSelectNextRisk}
+              disabled={!filteredHasRisk}
+              title={!filteredHasRisk ? m.nextRiskDisabled : undefined}
+            >
+              {m.nextRiskAction}
+            </Button>
+            <Button
+              variant="ghost"
+              icon={
+                anyRetranslateInflight ? (
+                  <Pause size={16} />
+                ) : (
+                  <RotateCw size={16} />
+                )
+              }
+              onClick={() =>
+                void (anyRetranslateInflight
+                  ? handlePauseRetranslate()
+                  : handleRetranslateFiltered())
+              }
+              disabled={
+                retranslatePausing ||
+                (!anyRetranslateInflight && filteredItems.length === 0)
+              }
+              title={
+                !anyRetranslateInflight && filteredItems.length === 0
+                  ? m.retranslateFilteredDisabled
+                  : undefined
+              }
+            >
+              {retranslatePausing
+                ? m.retranslatePausing
+                : anyRetranslateInflight
+                  ? m.retranslatePauseAction
+                  : format(m.retranslateFilteredAction, {
+                      n: filteredItems.length,
+                    })}
+            </Button>
+            <Button
+              variant="ghost"
+              icon={<X size={16} />}
+              onClick={() => setFilters(new Set())}
+              disabled={filters.size === 0}
+              title={filters.size === 0 ? m.filterClearDisabled : undefined}
+            >
+              {m.filterClear}
+            </Button>
+          </div>
+        </div>
+        <div className={styles.chips}>
+          {filterTags.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              className={`${styles.chip} ${filters.has(key) ? styles.chipActive : ""}`.trim()}
+              aria-pressed={filters.has(key)}
+              onClick={() => toggleFilter(key)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -2663,169 +2603,140 @@ export function ProofreadingPage() {
         </div>
       ) : null}
 
-      {termAuditGroups.length > 0 ? (
-        <div
-          className={`${styles.termAuditPanel} ${
-            termAuditOpen ? "" : styles.termAuditPanelCollapsed
-          }`.trim()}
-        >
+      <div className={styles.toolbar}>
+        <SearchField
+          ref={searchRef}
+          className={styles.search}
+          label={messages.common.search}
+          value={search}
+          onChange={setSearch}
+        />
+        <span className={styles.summary} aria-live="polite">
+          {format(m.selectionSummary, {
+            selected: selectedCount,
+            visible: filteredItems.length,
+            total: proofreadingIndex.sortedItems.length,
+          })}
+        </span>
+        <div className={styles.toolbarEnd}>
+          {termAuditGroups.length > 0 ? (
+            <button
+              type="button"
+              className={`${styles.tool} ${termAuditOpen ? styles.toolActive : ""}`.trim()}
+              onClick={() => setTermAuditOpen((open) => !open)}
+              aria-expanded={termAuditOpen}
+              title={format(m.termAuditGroupCount, { n: termAuditGroups.length })}
+            >
+              <BookMarked size={16} aria-hidden />
+              {m.termAuditTitle} {termAuditGroups.length}
+            </button>
+          ) : null}
           <button
             type="button"
-            className={styles.termAuditHeaderButton}
-            onClick={() => setTermAuditOpen((open) => !open)}
-            aria-expanded={termAuditOpen}
+            className={`${styles.tool} ${replacementEnabled ? styles.toolActive : ""}`.trim()}
+            onClick={() => setReplacementEnabled((enabled) => !enabled)}
+            aria-expanded={replacementEnabled}
           >
-            <span className={styles.termAuditHeaderText}>
-              <span
-                className={`${styles.termAuditChevron} ${
-                  termAuditOpen ? styles.termAuditChevronOpen : ""
-                }`.trim()}
-                aria-hidden="true"
-              >
-                <ChevronDownIcon size={14} />
-              </span>
-              <span>
-                <span className={styles.termAuditTitle}>
-                  {m.termAuditTitle}
-                </span>
-              </span>
-            </span>
-            <span className={styles.termAuditHeaderActions}>
-              <span className={styles.termAuditCount}>
-                {format(m.termAuditGroupCount, { n: termAuditGroups.length })}
-              </span>
-              <span className={styles.termAuditToggleText}>
-                {termAuditOpen ? m.termAuditCollapse : m.termAuditExpand}
-              </span>
-            </span>
+            <Replace size={16} aria-hidden />
+            {m.replacementToggle}
           </button>
-          {termAuditOpen ? (
-            <div className={styles.termAuditList}>
-              {termAuditGroups.map((group) => {
-                const visibleSegments = group.segmentIds.slice(0, 4);
-                const hiddenCount =
-                  group.segmentIds.length - visibleSegments.length;
-                return (
-                  <div className={styles.termAuditRow} key={group.key}>
-                    <div className={styles.termAuditMain}>
-                      <div className={styles.termAuditTerm}>
-                        <span>{group.src}</span>
-                        <span aria-hidden="true">-&gt;</span>
-                        <span>{group.dst}</span>
-                        {group.info ? (
-                          <span className={styles.termAuditInfo}>
-                            {group.info}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className={styles.termAuditMeta}>
-                        {format(m.termAuditApplied, { n: group.applied })}
-                        <span aria-hidden="true">·</span>
-                        {format(m.termAuditMissing, { n: group.missing })}
-                        {group.inconsistent ? (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            {m.termAuditInconsistent}
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className={styles.termAuditSegments}>
-                      <span>{m.termAuditSegments}</span>
-                      {visibleSegments.map((segmentId) => (
-                        <button
-                          type="button"
-                          className={styles.termAuditSegment}
-                          key={segmentId}
-                          onClick={() => handleJumpToTermSegment(segmentId)}
-                        >
-                          {segmentId}
-                        </button>
-                      ))}
-                      {hiddenCount > 0 ? (
-                        <span className={styles.termAuditMore}>
-                          {format(m.termAuditMoreSegments, { n: hiddenCount })}
-                        </span>
-                      ) : null}
-                    </div>
+        </div>
+      </div>
+
+      {termAuditOpen && termAuditGroups.length > 0 ? (
+        <div className={styles.termAuditList}>
+          {termAuditGroups.map((group) => {
+            const visibleSegments = group.segmentIds.slice(0, 4);
+            const hiddenCount =
+              group.segmentIds.length - visibleSegments.length;
+            return (
+              <div className={styles.termAuditRow} key={group.key}>
+                <div>
+                  <div className={styles.termAuditTerm}>
+                    <span>{group.src}</span>
+                    <span aria-hidden="true">→</span>
+                    <span>{group.dst}</span>
+                    {group.info ? (
+                      <span className={styles.termAuditInfo}>
+                        {group.info}
+                      </span>
+                    ) : null}
                   </div>
-                );
-              })}
-            </div>
-          ) : null}
+                  <div className={styles.termAuditMeta}>
+                    {format(m.termAuditApplied, { n: group.applied })}
+                    <span aria-hidden="true">·</span>
+                    {format(m.termAuditMissing, { n: group.missing })}
+                    {group.inconsistent ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        {m.termAuditInconsistent}
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                <div className={styles.termAuditSegments}>
+                  <span>{m.termAuditSegments}</span>
+                  {visibleSegments.map((segmentId) => (
+                    <button
+                      type="button"
+                      className={styles.termAuditSegment}
+                      key={segmentId}
+                      onClick={() => handleJumpToTermSegment(segmentId)}
+                    >
+                      {segmentId}
+                    </button>
+                  ))}
+                  {hiddenCount > 0 ? (
+                    <span>
+                      {format(m.termAuditMoreSegments, { n: hiddenCount })}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : null}
 
-      <div className={styles.listToolbar}>
-        <input
-          type="text"
-          className={styles.searchInput}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={m.filterPlaceholder}
-        />
-        <div className={styles.listToolbarActions}>
-          <span className={styles.selectionSummary} aria-live="polite">
-            {format(m.selectionSummary, {
-              selected: selectedCount,
-              visible: filteredItems.length,
-              total: proofreadingIndex.sortedItems.length,
-            })}
-          </span>
-          <label className={styles.checkLabel}>
-            <input
-              type="checkbox"
-              checked={replacementEnabled}
-              onChange={(e) => setReplacementEnabled(e.target.checked)}
-            />
-            <span>{m.replacementToggle}</span>
-          </label>
-        </div>
-      </div>
-
-      <div className={styles.replacementWrap}>
-        {replacementEnabled ? (
-          <div className={styles.replacementPanel}>
+      {replacementEnabled ? (
+        <div className={styles.replacement}>
+          <label className={styles.replacementField}>
+            {m.replacementFind}
             <input
               type="text"
-              className={styles.replacementInput}
               value={replacementNeedle}
               onChange={(e) => setReplacementNeedle(e.target.value)}
-              placeholder={m.replacementFindPlaceholder}
             />
+          </label>
+          <label className={styles.replacementField}>
+            {m.replacementValue}
             <input
               type="text"
-              className={styles.replacementInput}
               value={replacementValue}
               onChange={(e) => setReplacementValue(e.target.value)}
-              placeholder={m.replacementValuePlaceholder}
             />
-            <label className={styles.checkLabel}>
-              <input
-                type="checkbox"
-                checked={replacementRegex}
-                onChange={(e) => setReplacementRegex(e.target.checked)}
-              />
-              <span>{m.replacementRegex}</span>
-            </label>
-            <Button
-              variant="ghost"
-              onClick={() => void handleReplaceSelected()}
-              disabled={replacing !== null || !selectedItem}
-            >
-              {replacing === "one"
-                ? m.replacementRunning
-                : m.replacementSelected}
-            </Button>
-            <Button
-              onClick={() => void handleReplaceAll()}
-              disabled={replacing !== null || filteredItems.length === 0}
-            >
-              {replacing === "all" ? m.replacementRunning : m.replacementAll}
-            </Button>
-          </div>
-        ) : null}
-      </div>
+          </label>
+          <CheckboxRow
+            label={m.replacementRegex}
+            checked={replacementRegex}
+            onChange={setReplacementRegex}
+          />
+          <Button
+            variant="ghost"
+            onClick={() => void handleReplaceSelected()}
+            disabled={replacing !== null || !selectedItem}
+          >
+            {replacing === "one" ? m.replacementRunning : m.replacementSelected}
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => void handleReplaceAll()}
+            disabled={replacing !== null || filteredItems.length === 0}
+          >
+            {replacing === "all" ? m.replacementRunning : m.replacementAll}
+          </Button>
+        </div>
+      ) : null}
 
       <AiReviewBar
         running={aiReview.running}
@@ -2868,7 +2779,6 @@ export function ProofreadingPage() {
               <div className={styles.empty}>{m.loading}</div>
             ) : filteredItems.length === 0 ? (
               <GuidedEmptyState
-                label={m.emptyState.label}
                 title={m.emptyState.noItemsTitle}
                 body={m.emptyState.noItemsBody}
                 actionLabel={
@@ -2909,6 +2819,10 @@ export function ProofreadingPage() {
                         left: 0,
                         right: 0,
                       }}
+                      onMouseDown={(event) => {
+                        // A Shift range selects rows, not the text between them.
+                        if (event.shiftKey) event.preventDefault();
+                      }}
                       onClick={(event) =>
                         handleRowSelect(item.segment_id, event)
                       }
@@ -2931,15 +2845,15 @@ export function ProofreadingPage() {
                         />
                         <span>{item.segment_id}</span>
                       </span>
-                      <span className={styles.cell}>{item.src}</span>
+                      <span className={`${styles.cell} ${styles.cellSource}`}>{item.src}</span>
                       <span className={styles.cell}>{item.dst || "—"}</span>
                       <span className={styles.statusStack}>
                         <span
-                          className={`${styles.statusChip} ${
+                          className={`${styles.status} ${
                             status === "low"
                               ? styles.statusLow
                               : status === "empty"
-                                ? styles.statusEmpty
+                                ? styles.statusLow
                                 : styles.statusOk
                           }`}
                         >
@@ -2952,7 +2866,7 @@ export function ProofreadingPage() {
                         {aiPendingIds.has(item.segment_id) ? (
                           <button
                             type="button"
-                            className={`${styles.statusChip} ${styles.statusTerm} ${styles.statusChipButton}`}
+                            className={`${styles.status} ${styles.statusTerm} ${styles.statusButton}`}
                             title={m.statusAiSuggestionHint}
                             onClick={(event) => {
                               event.stopPropagation();
@@ -2966,7 +2880,7 @@ export function ProofreadingPage() {
                           STRUCTURAL_REVIEW_TAGS.has(tag),
                         ) ? (
                           <span
-                            className={`${styles.statusChip} ${styles.statusStructure}`}
+                            className={`${styles.status} ${styles.statusOk}`}
                             title={m.statusStructureDriftHint}
                           >
                             {m.statusStructureDrift}
@@ -2974,7 +2888,7 @@ export function ProofreadingPage() {
                         ) : null}
                         {item.tags?.includes("source_residue") ? (
                           <span
-                            className={`${styles.statusChip} ${styles.statusResidue}`}
+                            className={`${styles.status} ${styles.statusWarn}`}
                             title={m.statusSourceResidueHint}
                           >
                             {m.statusSourceResidue}
@@ -2982,7 +2896,7 @@ export function ProofreadingPage() {
                         ) : null}
                         {item.tags?.includes("glossary_not_applied") ? (
                           <span
-                            className={`${styles.statusChip} ${styles.statusGlossary}`}
+                            className={`${styles.status} ${styles.statusWarn}`}
                             title={m.statusGlossaryNotAppliedHint}
                           >
                             {m.statusGlossaryNotApplied}
@@ -2990,7 +2904,7 @@ export function ProofreadingPage() {
                         ) : null}
                         {item.tags?.includes("term_inconsistency") ? (
                           <span
-                            className={`${styles.statusChip} ${styles.statusTerm}`}
+                            className={`${styles.status} ${styles.statusTerm}`}
                             title={m.statusTermInconsistencyHint}
                           >
                             {m.statusTermInconsistency}
@@ -2998,7 +2912,7 @@ export function ProofreadingPage() {
                         ) : null}
                         {item.tags?.includes("possible_duplicate") ? (
                           <span
-                            className={`${styles.statusChip} ${styles.statusDuplicate}`}
+                            className={`${styles.status} ${styles.statusTerm}`}
                             title={m.statusPossibleDuplicateHint}
                           >
                             {m.statusPossibleDuplicate}
@@ -3008,7 +2922,7 @@ export function ProofreadingPage() {
                           MODEL_ANOMALY_TAGS.has(tag),
                         ) ? (
                           <span
-                            className={`${styles.statusChip} ${styles.statusLow}`}
+                            className={`${styles.status} ${styles.statusLow}`}
                             title={m.statusModelAnomalyHint}
                           >
                             {m.statusModelAnomaly}
@@ -3016,7 +2930,7 @@ export function ProofreadingPage() {
                         ) : null}
                         {item.tags?.includes("truncated") ? (
                           <span
-                            className={`${styles.statusChip} ${styles.statusTruncated}`}
+                            className={`${styles.status} ${styles.statusLow}`}
                             title={m.statusTruncatedHint}
                           >
                             {m.statusTruncated}
@@ -3034,25 +2948,21 @@ export function ProofreadingPage() {
         <aside className={styles.side}>
           {selectedItem ? (
             <div className={styles.editor}>
-              <div>
-                <div className={styles.label}>{m.editorSrcLabel}</div>
+              <Field label={m.editorSrcLabel} className={styles.editorSrc}>
                 <textarea
                   ref={srcTextRef}
-                  className={styles.editorSrc}
                   value={selectedItem.src}
                   readOnly
                   onFocus={(e) => e.currentTarget.select()}
                 />
-              </div>
-              <div>
-                <div className={styles.label}>{m.editorDstLabel}</div>
+              </Field>
+              <Field label={m.editorDstLabel} className={styles.editorDst}>
                 <textarea
                   ref={dstTextRef}
-                  className={styles.editorTextarea}
                   value={draftDst}
                   onChange={(e) => setDraftDst(e.target.value)}
                 />
-              </div>
+              </Field>
               {aiReview.suggestions.get(selectedItem.segment_id) ? (
                 <SuggestionCard
                   suggestion={aiReview.suggestions.get(selectedItem.segment_id)!}
@@ -3062,68 +2972,6 @@ export function ProofreadingPage() {
                   onUndo={() => void resolveAiSuggestions("undo", [selectedItem.segment_id])}
                 />
               ) : null}
-              <div className={styles.editorActions}>
-                <span className={styles.editorHint}>
-                  {inlineMismatch ? (
-                    <span className={styles.dirty} role="alert">{format(m.inlineDraftMismatch, { n: slots })}</span>
-                  ) : dirty ? (
-                    <span className={styles.dirty}>{m.editorDirty}</span>
-                  ) : savedTick > 0 ? (
-                    m.editorSavedHint
-                  ) : null}
-                </span>
-                <span className={styles.editorButtons}>
-                  <Button variant="ghost" onClick={openAddTerm}>
-                    {m.addGlossaryTerm}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() => void handleRetranslate()}
-                    disabled={Boolean(
-                      inflightRetranslates[selectedItem.segment_id],
-                    )}
-                  >
-                    {inflightRetranslates[selectedItem.segment_id]
-                      ? retranslateActivities[selectedItem.segment_id]
-                        ? format(m.retranslatingDetail, {
-                            phase:
-                              retranslateActivities[selectedItem.segment_id]
-                                .status === "pending"
-                                ? m.retranslateQueued
-                                : m.retranslateRequesting,
-                            time: formatRetranslateElapsed(
-                              retranslateActivities[selectedItem.segment_id]
-                                .elapsedSeconds,
-                            ),
-                          })
-                        : m.retranslating
-                      : m.retranslateAction}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() => void handleRetranslateSelected()}
-                    disabled={batchRetranslating || selectedCount === 0}
-                  >
-                    {batchRetranslating
-                      ? m.retranslating
-                      : format(m.retranslateSelectedAction, {
-                          n: selectedCount,
-                        })}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() => void handleUndoRetranslate()}
-                    disabled={!retranslateUndo || undoingRetranslate || dirty}
-                  >
-                    {undoingRetranslate
-                      ? m.retranslateUndoRunning
-                      : m.retranslateUndoAction}
-                  </Button>
-                  <Button onClick={() => void handleSave()} disabled={!dirty || inlineMismatch}>
-                    {m.editorSaveAction}
-                  </Button>
-                </span>
-              </div>
               {selectedRejectedCandidate ? (
                 <div className={styles.rejectedCandidate}>
                   <div className={styles.label}>{m.retranslateCandidateLabel}</div>
@@ -3164,16 +3012,74 @@ export function ProofreadingPage() {
                   </div>
                 </div>
               ) : null}
-              {selectedItem.subtask_ids?.length ? (
-                <div className={styles.debugHintRow}>
-                  <div className={styles.debugHint}>
-                    {format(m.subtaskHint, {
-                      ids: selectedItem.subtask_ids.join(", "),
-                    })}
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="quiet"
+              <div className={styles.actions}>
+                <Button
+                  icon={<RotateCw size={16} />}
+                  variant="ghost"
+                  onClick={() => void handleRetranslate()}
+                  disabled={Boolean(
+                    inflightRetranslates[selectedItem.segment_id],
+                  )}
+                >
+                  {inflightRetranslates[selectedItem.segment_id]
+                    ? retranslateActivities[selectedItem.segment_id]
+                      ? format(m.retranslatingDetail, {
+                          phase:
+                            retranslateActivities[selectedItem.segment_id]
+                              .status === "pending"
+                              ? m.retranslateQueued
+                              : m.retranslateRequesting,
+                          time: formatRetranslateElapsed(
+                            retranslateActivities[selectedItem.segment_id]
+                              .elapsedSeconds,
+                          ),
+                        })
+                      : m.retranslating
+                    : m.retranslateAction}
+                </Button>
+                <Button
+                  icon={<RotateCw size={16} />}
+                  variant="ghost"
+                  onClick={() => void handleRetranslateSelected()}
+                  disabled={batchRetranslating || selectedCount === 0}
+                >
+                  {batchRetranslating
+                    ? m.retranslating
+                    : format(m.retranslateSelectedAction, {
+                        n: selectedCount,
+                      })}
+                </Button>
+                <Button
+                  icon={<Undo2 size={16} />}
+                  variant="ghost"
+                  onClick={() => void handleUndoRetranslate()}
+                  disabled={!retranslateUndo || undoingRetranslate || dirty}
+                >
+                  {undoingRetranslate
+                    ? m.retranslateUndoRunning
+                    : m.retranslateUndoAction}
+                </Button>
+                <Button
+                  icon={<Plus size={16} />}
+                  variant="ghost" onClick={openAddTerm}>
+                  {m.addGlossaryTerm}
+                </Button>
+              </div>
+              <div className={styles.saveRow}>
+                <span className={styles.state}>
+                  {inlineMismatch ? (
+                    <span className={styles.alert} role="alert">{format(m.inlineDraftMismatch, { n: slots })}</span>
+                  ) : dirty ? (
+                    m.editorDirty
+                  ) : savedTick > 0 ? (
+                    m.editorSavedHint
+                  ) : null}
+                </span>
+                {selectedItem.subtask_ids?.length ? (
+                  <button
+                    type="button"
+                    className={styles.chunk}
+                    title={`${m.copySubtaskIds}\n${selectedItem.subtask_ids.join(", ")}`}
                     onClick={() =>
                       void copyToClipboard(
                         selectedItem.subtask_ids?.join(", ") ?? "",
@@ -3181,30 +3087,29 @@ export function ProofreadingPage() {
                       )
                     }
                   >
-                    {m.copySubtaskIds}
-                  </Button>
-                </div>
-              ) : null}
+                    <span>
+                      {format(m.subtaskHint, {
+                        ids: selectedItem.subtask_ids.join(", "),
+                      })}
+                    </span>
+                    <Copy size={14} aria-hidden />
+                  </button>
+                ) : null}
+                <Button
+                  onClick={() => void handleSave()}
+                  disabled={!dirty || inlineMismatch}
+                >
+                  {m.editorSaveAction}
+                </Button>
+              </div>
             </div>
           ) : (
-            <div className={styles.editorEmpty}>{m.editorEmpty}</div>
+            <div className={styles.state}>{messages.ruleTable.noSelection}</div>
           )}
         </aside>
       </div>
 
-      {feedback ? (
-        <div
-          className={`${styles.banner} ${
-            feedback.kind === "error"
-              ? styles.bannerError
-              : feedback.kind === "success"
-                ? styles.bannerSuccess
-                : ""
-          }`}
-        >
-          {feedback.text}
-        </div>
-      ) : null}
+      {feedback ? <FeedbackLine feedback={feedback} /> : null}
       {addTermDraft ? (
         <AddGlossaryTermModal
           initial={addTermDraft}
@@ -3267,6 +3172,23 @@ export function ProofreadingPage() {
           onCancel={() => setSourceMissing(null)}
         />
       ) : null}
-    </Panel>
+    </div>
+  );
+}
+
+function FeedbackLine({ feedback }: { feedback: Feedback }) {
+  return (
+    <div
+      className={`${styles.feedback} ${
+        feedback.kind === "error"
+          ? styles.feedbackError
+          : feedback.kind === "success"
+            ? styles.feedbackSuccess
+            : ""
+      }`.trim()}
+      role="status"
+    >
+      {feedback.text}
+    </div>
   );
 }

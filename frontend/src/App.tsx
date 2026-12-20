@@ -4,7 +4,8 @@ import { isRunPage, useTaskStore, type Route } from "./store/useTaskStore";
 import { useSettingsStore } from "./store/useSettingsStore";
 import { useModelProfilesStore } from "./store/useModelProfilesStore";
 import { SubNav, crumbFor } from "./components/SubNav";
-import { Rail } from "./components/Rail";
+import { ConfirmHost } from "@/components/confirm";
+import { Rail, useRailCollapsed } from "@/components/Rail";
 import { StatusBar } from "./components/StatusBar";
 import { CacheSizeReminder } from "./components/CacheSizeReminder";
 import { ModelModule } from "./pages/model";
@@ -49,6 +50,7 @@ export function App() {
   const [onboardingDismissed, setOnboardingDismissed] = useState(
     firstRunOnboardingDismissed,
   );
+  const [collapsed, toggleCollapsed] = useRailCollapsed();
   const mainRef = useRef<HTMLElement>(null);
   const routeKey = `${route.module}/${route.page}`;
 
@@ -95,23 +97,17 @@ export function App() {
     void settingsStore.saveNow("app");
   };
 
-  const shellClass = `${styles.app} ${onRunPage ? styles.withInspector : styles.minimal}`;
-
   return (
     <div className={styles.shell}>
-      <main className={shellClass}>
-        <SubNav
-          route={route}
-          category={crumb.module}
-          pageLabel={crumb.page}
-          showRunActions={false}
-        />
-        <Rail />
+      <main className={collapsed ? `${styles.app} ${styles.collapsed}` : styles.app}>
+        <SubNav category={crumb.module} pageLabel={crumb.page} />
+        <Rail collapsed={collapsed} onToggleCollapsed={toggleCollapsed} />
         <section
           ref={mainRef}
+          data-page-scroll
           className={[
             styles.main,
-            isTablePage(route) ? styles.mainWide : "",
+            onRunPage ? styles.mainRun : "",
             isFramePage(route) ? styles.mainFrame : "",
           ]
             .filter(Boolean)
@@ -121,6 +117,7 @@ export function App() {
         </section>
         {onRunPage ? <StatusBar /> : null}
       </main>
+      <ConfirmHost />
       <AllKeysFailedDialog />
       {updatePrompt.result ? (
         <UpdateAvailableModal
@@ -150,22 +147,13 @@ export function App() {
   );
 }
 
-function isTablePage(route: Route): boolean {
-  return (
-    (route.module === "translation" &&
-      (route.page === "proofreading" ||
-        route.page === "glossary" ||
-        route.page === "textPreserve" ||
-        route.page === "preReplacement" ||
-        route.page === "postReplacement")) ||
-    (route.module === "glossary" && route.page === "review") ||
-    route.module === "assistant"
-  );
-}
-
 // Frame pages size themselves to the viewport and scroll only their list region.
 function isFramePage(route: Route): boolean {
-  return (route.module === "translation" && route.page === "proofreading") || route.module === "assistant";
+  return (
+    (route.module === "translation" && route.page === "proofreading") ||
+    route.module === "assistant" ||
+    (route.module === "general-tools" && route.page !== "epubTools" && route.page !== "epubContent")
+  );
 }
 
 function PageBody({ route }: { route: Route }) {

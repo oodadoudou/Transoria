@@ -1,19 +1,61 @@
 .btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: transparent;
-  border: 0;
-  color: var(--ink);
   display: grid;
   place-items: center;
-  transition: background 160ms ease;
+  flex: none;
+  padding: 0;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  transition:
+    background 120ms ease,
+    color 120ms ease;
 }
 
-.btn:hover {
-  background: var(--panel-soft);
+.md {
+  width: var(--control-height);
+  height: var(--control-height);
 }
 
-.btn:active {
-  transform: scale(0.96);
+.sm {
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+}
+
+.danger {
+  color: var(--danger);
+}
+
+.success {
+  background: var(--surface-ok);
+  color: var(--success);
+}
+
+.active {
+  background: var(--active-wash);
+  color: var(--ink);
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+@media (hover: hover) {
+  .btn:hover:not(:disabled) {
+    background: var(--hover-wash);
+    color: var(--ink);
+  }
+
+  .danger:hover:not(:disabled) {
+    background: var(--surface-danger);
+    color: var(--danger);
+  }
+
+  .success:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--success) 18%, var(--surface-ok));
+    color: var(--success);
+  }
+}
+
+.btn:active:not(:disabled) {
+  background: var(--active-wash);
 }

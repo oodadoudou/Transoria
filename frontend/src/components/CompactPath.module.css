@@ -17,12 +17,12 @@
 }
 
 .copyTarget:hover .value {
-  color: var(--action, #2f281f);
+  color: var(--action);
 }
 
 .copyTarget:focus-visible {
   border-radius: 3px;
-  outline: 2px solid var(--action, #2f281f);
+  outline: 2px solid var(--action);
   outline-offset: 3px;
 }
 
@@ -35,7 +35,7 @@
 }
 
 .code {
-  color: var(--ink, #2a2620);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  color: var(--ink);
+  font-family: var(--font-mono);
   padding: 0;
 }

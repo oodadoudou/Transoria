@@ -3,7 +3,8 @@ import { AskButton } from "./DiscussionContext";
 import { useEffect, useState, type ReactNode } from "react";
 import { assistantBridge, dialogsBridge, type AssistantChange, type AssistantContext, type QuickPrompt } from "@/bridge";
 import { Button } from "@/components/Button";
-import { ChevronDownIcon, CloseIcon, FolderIcon, UndoIcon } from "@/components/Icon";
+import { ChevronDown, ChevronRight, FolderOpen, Undo2, X } from "lucide-react";
+import { IconButton } from "@/components/IconButton";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { format, useI18n, useMessages } from "@/locales";
@@ -61,9 +62,8 @@ function ChangeItem({ item, kind, partial, onReveal }: {
     {kind === "text" && item.proposal && !item.proposal.startsWith("refused-") && <AskButton threadKey={"proposal:" + item.proposal} />}
     {item.output && <div className={styles.historyOutput}>
       <span className={styles.changeMeta}>{item.output}</span>
-      {onReveal && !item.undone && <button type="button" className={styles.action}
-        title={m.revealOutput} aria-label={m.revealOutput + " · " + item.output}
-        onClick={() => item.output && onReveal(item.output)}><FolderIcon size={14} /></button>}
+      {onReveal && !item.undone && <IconButton size="sm" label={m.revealOutput} aria-label={m.revealOutput + " · " + item.output}
+        onClick={() => item.output && onReveal(item.output)}><FolderOpen size={14} /></IconButton>}
     </div>}
   </div>;
 }
@@ -76,9 +76,9 @@ export function Shell({ title, onClose, children, foot, compact }: { compact?: b
       <div className={`${styles.dialog} ${children && !compact ? styles.dialogResizable : ""}`.trim()} onClick={(event) => event.stopPropagation()}>
         <div className={styles.dialogHead}>
           <span>{title}</span>
-          <button type="button" className={styles.dialogClose} aria-label={m.close} title={m.close} onClick={onClose}>
-            <CloseIcon size={14} />
-          </button>
+          <IconButton label={m.close} onClick={onClose}>
+            <X size={16} />
+          </IconButton>
         </div>
         {children ? <div className={styles.dialogBody}>{children}</div> : null}
         {foot ? <div className={styles.dialogFoot}>{foot}</div> : null}
@@ -145,16 +145,9 @@ export function ChangesDialog({
               {undone ? (
                 <span className={styles.changeMeta}>{m.undone}</span>
               ) : (
-                <button
-                  type="button"
-                  className={styles.action}
-                  aria-label={undoLabel}
-                  title={undoLabel}
-                  disabled={busy}
-                  onClick={() => onUndo([change.id])}
-                >
-                  <UndoIcon size={14} />
-                </button>
+                <IconButton label={undoLabel} disabled={busy} onClick={() => onUndo([change.id])}>
+                  <Undo2 size={16} />
+                </IconButton>
               )}
             </li>
           );
@@ -230,7 +223,7 @@ export function ContextDialog({
           <section className={styles.contextSection}>
             <button type="button" className={styles.stepsHead} aria-expanded={prompt} onClick={() => setPrompt((value) => !value)}>
               {m.systemPrompt}
-              <ChevronDownIcon size={13} className={prompt ? styles.chevronOpen : styles.chevron} />
+              {prompt ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
             </button>
             {prompt ? <pre className={styles.pre}>{context.system_prompt}</pre> : null}
           </section>
@@ -293,7 +286,7 @@ export function QuickPromptDialog({ initial, existing, onSave, onCancel, onRemov
       <Button disabled={!text.trim() || existing.some((prompt) => prompt.text.trim() === text.trim())} onClick={() => onSave({ label: label.trim(), text: initial.template_id ? text : text.trim() })}>{m.save}</Button>
     </>}>
       <label htmlFor="quick-prompt-name">{m.promptName}</label>
-      <input id="quick-prompt-name" autoFocus className={styles.termInput} value={label} onChange={(e) => setLabel(e.target.value)} />
+      <input id="quick-prompt-name" autoFocus value={label} onChange={(e) => setLabel(e.target.value)} />
       <label htmlFor="quick-prompt-text">{m.promptText}</label>
       <textarea id="quick-prompt-text" className={styles.textInput} value={text} onChange={(e) => setText(e.target.value)} />
     </Shell>

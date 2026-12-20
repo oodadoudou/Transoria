@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   BridgeError,
@@ -12,9 +12,7 @@ import {
 } from "@/bridge";
 import { Segmented } from "@/components/Segmented";
 import { FolderPickerRow } from "@/components/FolderPickerRow";
-import { HelpTip } from "@/components/HelpTip";
 import { CompactPath } from "@/components/CompactPath";
-import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
 import { useMessages } from "@/locales";
 import {
@@ -27,13 +25,10 @@ import {
 import { useToastStore } from "@/store/useToastStore";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
-import {
-  EpubToolActionDock,
-  EpubToolAdvancedSettings,
-  EpubToolStage,
-  EpubToolWorkspace,
-} from "./EpubToolWorkflow";
-import styles from "./EpubConvertPage.module.css";
+import { OptionGroup } from "@/components/Options";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { FileField, ToolEmpty, ToolLayout, ToolProgress, ToolStats, toolStyles } from "./ToolLayout";
+import { OutputFiles, ToolResults } from "./ToolResults";
 
 const NUM = new Intl.NumberFormat("en");
 const MODE_SESSION_KEY = "transoria.generalTools.epubConvert.mode";
@@ -55,6 +50,7 @@ function defaultOptions(): EpubConvertOptions {
 export function EpubConvertPage() {
   const messages = useMessages();
   const text = messages.epubConvertTool;
+  const sections = messages.generalTools.sections;
   const [mode, setMode] = useSessionState<"file" | "folder">(
     MODE_SESSION_KEY,
     "folder",
@@ -70,7 +66,6 @@ export function EpubConvertPage() {
   const [artifacts, setArtifacts] = useState<EpubConvertArtifacts | null>(null);
   const [report, setReport] = useState<EpubConvertReport | null>(null);
   const [showReport, setShowReport] = useState(false);
-  const [artifactFeedback, setArtifactFeedback] = useState<string | null>(null);
   const snapshot = useRunSnapshot("epub_convert");
   usePollRunSnapshot("epub_convert");
   const setActiveTaskId = useRuntimeStore((state) => state.setActiveTaskId);
@@ -155,7 +150,6 @@ export function EpubConvertPage() {
     setArtifacts(null);
     setReport(null);
     setShowReport(false);
-    setArtifactFeedback(null);
   };
 
   const handleModeChange = (nextMode: "file" | "folder") => {
@@ -186,7 +180,6 @@ export function EpubConvertPage() {
     setArtifacts(null);
     setReport(null);
     setShowReport(false);
-    setArtifactFeedback(null);
     try {
       const next = await epubConvertBridge.preview(inputPath, mode, {
         ...options,
@@ -207,7 +200,6 @@ export function EpubConvertPage() {
     setArtifacts(null);
     setReport(null);
     setShowReport(false);
-    setArtifactFeedback(null);
     try {
       let executionActions = actions;
       if (mode === "file") {
@@ -259,224 +251,158 @@ export function EpubConvertPage() {
   };
 
   return (
-    <EpubToolWorkspace>
-      <Panel
-        title={text.title}
-        subtitle={text.sub}
-      >
-        <div className={styles.configLine}>
-          <Segmented<"folder" | "file">
-            options={[
-              { id: "folder", label: text.folderMode },
-              { id: "file", label: text.fileMode },
-            ]}
-            value={mode}
-            onChange={(next) => handleModeChange(next)}
-          />
-          <div className={styles.pathGrid}>
+    <ToolLayout
+      title={text.title}
+      help={text.sub}
+      error={actionError}
+      status={stage === "progress" || stage === "result" ? messages.status[snapshot.status] : null}
+      options={
+        <>
+          <OptionGroup title={sections.source} fields>
+            <Segmented<"folder" | "file">
+              options={[
+                { id: "folder", label: text.folderMode },
+                { id: "file", label: text.fileMode },
+              ]}
+              value={mode}
+              onChange={(next) => handleModeChange(next)}
+            />
             {mode === "folder" ? (
-              <FolderPickerRow
-                label={text.inputFolder}
-                value={inputPath}
-                variant="input"
-                onChange={handleInputPathChange}
-                historyKey="general_tools:epub_convert:input_folder"
-              />
+              <>
+                <FolderPickerRow
+                  label={text.inputFolder}
+                  value={inputPath}
+                  variant="input"
+                  onChange={handleInputPathChange}
+                  historyKey="general_tools:epub_convert:input_folder"
+                />
+                <ToggleSwitch
+                  label={text.recursive}
+                  checked={options.recursive}
+                  onChange={(recursive) => setOptions((prev) => ({ ...prev, recursive }))}
+                />
+              </>
             ) : (
-              <label className={styles.fileField}>
-                <span>{text.fileMode}</span>
-                <div className={styles.fileRow}>
-                  <input
-                    className={styles.pathInput}
-                    value={inputPath}
-                    onChange={(event) => handleInputPathChange(event.target.value)}
-                    placeholder={text.filePlaceholder}
-                  />
-                  <Button variant="ghost" onClick={handleChooseFile}>
-                    {text.chooseFile}
-                  </Button>
-                </div>
-              </label>
+              <FileField
+                label={text.epubsFound}
+                value={inputPath}
+                onChange={handleInputPathChange}
+                chooseLabel={text.chooseFile}
+                onChoose={() => void handleChooseFile()}
+              />
             )}
+          </OptionGroup>
+          <OptionGroup title={sections.output} fields>
             <FolderPickerRow
               label={text.outputFolder}
               value={options.output_dir}
               variant="output"
-              onChange={(path) =>
-                setOptions((prev) => ({ ...prev, output_dir: path }))
-              }
+              onChange={(output_dir) => setOptions((prev) => ({ ...prev, output_dir }))}
               historyKey="general_tools:epub_convert:output_folder"
-              help={<HelpTip>{text.outputHint}</HelpTip>}
+              help={text.outputHint}
             />
-          </div>
-        </div>
-        <EpubToolAdvancedSettings label={messages.common.advancedSettings}>
-          {mode === "folder" ? (
-            <div className={styles.optionsGrid}>
-              <label className={styles.option}>
-                <input
-                  type="checkbox"
-                  checked={options.recursive}
-                  onChange={(event) =>
-                    setOptions((prev) => ({
-                      ...prev,
-                      recursive: event.target.checked,
-                    }))
-                  }
-                />
-                {text.recursive}
-              </label>
-            </div>
+          </OptionGroup>
+          {stage === "result" && artifacts ? (
+            <ToolResults
+              text={text}
+              folder={artifacts.output_folder}
+              files={artifacts.output_files}
+              report={report ? {
+                label: showReport ? text.hideReport : text.viewReport,
+                onClick: () => setShowReport((open) => !open),
+              } : undefined}
+            />
           ) : null}
-        </EpubToolAdvancedSettings>
-      </Panel>
+        </>
+      }
+      actions={
+        <>
+          <Button variant="quiet" onClick={handleStop} disabled={!isRunning}>
+            {text.stop}
+          </Button>
+          {mode === "folder" ? (
+            <Button variant="quiet" onClick={handlePreview} disabled={!inputPath || isRunning}>
+              {text.scan}
+            </Button>
+          ) : null}
+          <Button onClick={handleExecute} disabled={!canExecute}>
+            {text.execute}
+          </Button>
+        </>
+      }
+    >
+      {stage === "idle" || (stage === "preview" && !plan) ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
 
-      <EpubToolStage>
-      {stage === "preview" ? (
-        <Panel
-          label={text.previewLabel}
-        >
-          {plan ? (
-            <>
-              <div className={styles.summaryGrid}>
-                <Stat label={text.epubsFound} value={NUM.format(plan.totals.epub_files)} />
-                <Stat
-                  label={text.selectedCount}
-                  value={`${NUM.format(selectedCount)} / ${NUM.format(actions.length)}`}
-                />
-              </div>
-              {actions.length > 0 ? (
-                <div className={styles.tableWrap}>
-                  <table className={styles.table}>
-                    <thead>
-                      <tr>
-                        <th>{text.select}</th>
-                        <th>{text.source}</th>
-                        <th>{text.output}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {actions.map((action) => (
-                        <tr key={action.id}>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={action.selected}
-                              onChange={(event) =>
-                                patchAction(action.id, {
-                                  selected: event.target.checked,
-                                })
-                              }
-                            />
-                          </td>
-                          <td>
-                            <CompactPath
-                              value={action.source_path}
-                              displayMode="filename"
-                              copyLabel={messages.common.copyPath}
-                            />
-                          </td>
-                          <td>
-                            <CompactPath
-                              value={action.output_path}
-                              displayMode="filename"
-                              copyLabel={messages.common.copyPath}
-                            />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className={styles.empty}>{text.noActions}</div>
-              )}
-            </>
+      {stage === "preview" && plan ? (
+        <>
+          <ToolStats
+            items={[
+              { label: text.epubsFound, value: NUM.format(plan.totals.epub_files) },
+              { label: text.selectedCount, value: `${NUM.format(selectedCount)} / ${NUM.format(actions.length)}` },
+            ]}
+          />
+          {actions.length > 0 ? (
+            <div className={toolStyles.tableWrap}>
+              <table className={toolStyles.table}>
+                <thead>
+                  <tr>
+                    <th className={toolStyles.check} aria-label={text.select} />
+                    <th>{text.source}</th>
+                    <th>{text.output}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {actions.map((action) => (
+                    <tr key={action.id}>
+                      <td className={toolStyles.check}>
+                        <input
+                          type="checkbox"
+                          aria-label={text.select}
+                          checked={action.selected}
+                          onChange={(event) => patchAction(action.id, { selected: event.target.checked })}
+                        />
+                      </td>
+                      <td>
+                        <CompactPath value={action.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
+                      </td>
+                      <td className={toolStyles.muted}>
+                        <CompactPath value={action.output_path} displayMode="filename" copyLabel={messages.common.copyPath} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : (
-            <div className={styles.empty}>{text.noPlan}</div>
+            <ToolEmpty>{text.noActions}</ToolEmpty>
           )}
-        </Panel>
+        </>
       ) : null}
 
       {stage === "progress" ? (
-        <Panel label={text.progressLabel}>
-          <div className={styles.summaryGrid}>
-            <Stat label={text.statusLabel} value={snapshot.status} />
-            <Stat
-              label={text.processedFiles}
-              value={`${NUM.format(settled)} / ${NUM.format(snapshot.progress.total)} (${percent}%)`}
-            />
-            <Stat
-              label={text.failedFiles}
-              value={NUM.format(snapshot.progress.failed)}
-            />
-          </div>
-        </Panel>
+        <>
+          <ToolStats
+            items={[
+              { label: text.processedFiles, value: `${NUM.format(settled)} / ${NUM.format(snapshot.progress.total)}` },
+              { label: text.failedFiles, value: NUM.format(snapshot.progress.failed) },
+            ]}
+          />
+          <ToolProgress percent={percent} />
+        </>
       ) : null}
 
       {stage === "result" && artifacts ? (
-        <Panel label={text.artifactsLabel}>
-          <div className={styles.summaryGrid}>
-            <Stat
-              label={text.convertedCount}
-              value={NUM.format(artifacts.converted_count)}
-            />
-            <Stat
-              label={text.failedFiles}
-              value={NUM.format(artifacts.failed_count)}
-            />
-            <Stat
-              label={text.outputFiles}
-              value={NUM.format(artifacts.output_files.length)}
-            />
-          </div>
-          <div className={styles.artifactActions}>
-            <Button
-              variant="ghost"
-              onClick={() =>
-                void openOutputFolder(artifacts.output_folder, setArtifactFeedback)
-              }
-            >
-              {text.openOutputFolder}
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={() =>
-                void copyOutputPaths(
-                  artifacts.output_files,
-                  text.copyOutputPathsDone,
-                  setArtifactFeedback,
-                )
-              }
-              disabled={artifacts.output_files.length === 0}
-            >
-              {text.copyOutputPaths}
-            </Button>
-            {artifactFeedback ? (
-              <span className={styles.artifactFeedback}>{artifactFeedback}</span>
-            ) : null}
-          </div>
-          {artifacts.output_files.length > 0 ? (
-            <div className={styles.artifactList}>
-              {artifacts.output_files.map((path) => (
-                <CompactPath
-                  key={path}
-                  value={path}
-                  copyLabel={messages.common.copyPath}
-                />
-              ))}
-            </div>
-          ) : null}
-          {report ? (
-            <div className={styles.reportToggle}>
-              <Button variant="ghost" onClick={() => setShowReport((v) => !v)}>
-                {showReport ? text.hideReport : text.viewReport}
-              </Button>
-            </div>
-          ) : null}
+        <>
+          <ToolStats
+            items={[
+              { label: text.convertedCount, value: NUM.format(artifacts.converted_count) },
+              { label: text.failedFiles, value: NUM.format(artifacts.failed_count) },
+              { label: text.outputFiles, value: NUM.format(artifacts.output_files.length) },
+            ]}
+          />
           {showReport && report ? (
-            <div className={styles.tableWrap}>
-              <table className={styles.table}>
+            <div className={toolStyles.tableWrap}>
+              <table className={toolStyles.table}>
                 <thead>
                   <tr>
                     <th>{text.source}</th>
@@ -491,114 +417,25 @@ export function EpubConvertPage() {
                   {report.results.map((row) => (
                     <tr key={row.action_id}>
                       <td>
-                        <CompactPath
-                          value={row.source_path}
-                          displayMode="filename"
-                          copyLabel={messages.common.copyPath}
-                        />
+                        <CompactPath value={row.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
                       </td>
-                      <td>
-                        <CompactPath
-                          value={row.output_path}
-                          displayMode="filename"
-                          copyLabel={messages.common.copyPath}
-                        />
+                      <td className={toolStyles.muted}>
+                        <CompactPath value={row.output_path} displayMode="filename" copyLabel={messages.common.copyPath} />
                       </td>
-                      <td>{NUM.format(row.segments_written)}</td>
-                      <td>{NUM.format(row.characters_written)}</td>
-                      <td>{NUM.format(row.spine_documents)}</td>
-                      <td>
-                        {row.status === "converted" ? text.converted : row.error}
-                      </td>
+                      <td className={toolStyles.number}>{NUM.format(row.segments_written)}</td>
+                      <td className={toolStyles.number}>{NUM.format(row.characters_written)}</td>
+                      <td className={toolStyles.number}>{NUM.format(row.spine_documents)}</td>
+                      <td>{row.status === "converted" ? text.converted : row.error}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          ) : null}
-        </Panel>
+          ) : (
+            <OutputFiles files={artifacts.output_files} />
+          )}
+        </>
       ) : null}
-      </EpubToolStage>
-
-      <EpubToolActionDock
-        statusLabel={text.statusLabel}
-        status={
-          stage === "preview" && plan
-            ? `${text.selectedCount} ${NUM.format(selectedCount)} / ${NUM.format(actions.length)}`
-            : stage === "progress"
-              ? `${snapshot.status} · ${percent}%`
-              : stage === "result"
-                ? text.artifactsLabel
-                : text.previewLabel
-        }
-        actions={
-          <>
-            {mode === "folder" ? (
-              <Button variant="ghost" onClick={handlePreview} disabled={!inputPath || isRunning}>
-                {text.scan}
-              </Button>
-            ) : null}
-            <Button onClick={handleExecute} disabled={!canExecute}>
-              {text.execute}
-            </Button>
-            <Button variant="ghost" onClick={handleStop} disabled={!isRunning}>
-              {text.stop}
-            </Button>
-          </>
-        }
-        error={actionError ? (
-          <span className={styles.actionError}>
-            <code>{actionError.code}</code> {actionError.message}
-          </span>
-        ) : undefined}
-      />
-    </EpubToolWorkspace>
-  );
-}
-
-async function openOutputFolder(
-  folder: string,
-  setFeedback: (message: string | null) => void,
-) {
-  try {
-    await dialogsBridge.openDirectory(folder);
-    setFeedback(null);
-  } catch (error) {
-    setFeedback(
-      BridgeError.isBridgeError(error)
-        ? `${error.code}: ${error.message}`
-        : String(error),
-    );
-  }
-}
-
-async function copyOutputPaths(
-  paths: string[],
-  successMessage: string,
-  setFeedback: (message: string | null) => void,
-) {
-  try {
-    await navigator.clipboard.writeText(paths.join("\n"));
-    setFeedback(successMessage);
-  } catch (error) {
-    setFeedback(
-      BridgeError.isBridgeError(error)
-        ? `${error.code}: ${error.message}`
-        : String(error),
-    );
-  }
-}
-
-interface StatProps {
-  label: string;
-  value: ReactNode;
-}
-
-function Stat({ label, value }: StatProps) {
-  return (
-    <div className={styles.stat}>
-      <span className={styles.statLabel}>{label}</span>
-      <span className={styles.statValue}>{value}</span>
-    </div>
+    </ToolLayout>
   );
 }

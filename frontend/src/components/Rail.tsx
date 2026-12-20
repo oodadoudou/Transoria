@@ -1,4 +1,7 @@
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useEffect, useRef, useState } from "react";
+import { Book, Cpu, Languages, MessageCircle, PanelLeft, Settings, Star, Wrench, type LucideIcon } from "lucide-react";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useMessages } from "@/locales";
 import {
   defaultPageFor,
@@ -6,6 +9,7 @@ import {
   type ModuleId,
   type Route,
 } from "@/store/useTaskStore";
+import { IconButton } from "./IconButton";
 import styles from "./Rail.module.css";
 
 interface PageChildSpec {
@@ -30,6 +34,17 @@ interface ModuleSpec {
 }
 
 const RAIL_EXPANDED_STORAGE_KEY = "transoria.rail.expanded";
+const RAIL_COLLAPSED_STORAGE_KEY = "transoria.rail.collapsed";
+const GITHUB_URL = "https://github.com/oodadoudou/Transoria";
+
+const MODULE_ICONS: Record<ModuleId, LucideIcon> = {
+  model: Cpu,
+  translation: Languages,
+  glossary: Book,
+  assistant: MessageCircle,
+  "general-tools": Wrench,
+  "app-settings": Settings,
+};
 
 function buildTree(messages: ReturnType<typeof useMessages>): {
   modules: ReadonlyArray<ModuleSpec>;
@@ -143,7 +158,53 @@ function isChildGroup(child: ChildSpec): child is ChildGroupSpec {
   return "kind" in child && child.kind === "group";
 }
 
-export function Rail() {
+function loadCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(RAIL_COLLAPSED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function useRailCollapsed(): [boolean, () => void] {
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const narrow = useMediaQuery("(max-width: 831px)");
+  const [drawer, setDrawer] = useState(false);
+  const route = useTaskStore((state) => state.route);
+  useEffect(() => {
+    if (!drawer) return;
+    const dismiss = (event: Event) => {
+      if (!(event.target instanceof Element && event.target.closest("[data-rail]"))) setDrawer(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [drawer]);
+  useEffect(() => setDrawer(false), [route, narrow]);
+  useEscapeKey(() => setDrawer(false), narrow && drawer);
+  if (narrow) return [!drawer, () => setDrawer((open) => !open)];
+
+  const toggle = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    try {
+      window.localStorage.setItem(RAIL_COLLAPSED_STORAGE_KEY, String(next));
+    } catch {
+      // Manual sidebar state is optional.
+    }
+  };
+  return [collapsed, toggle];
+}
+
+interface RailProps {
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+}
+
+export function Rail({ collapsed, onToggleCollapsed }: RailProps) {
   const messages = useMessages();
   const route = useTaskStore((state) => state.route);
   const navigate = useTaskStore((state) => state.navigate);
@@ -203,17 +264,34 @@ export function Rail() {
     const observer = new ResizeObserver(revealActive);
     observer.observe(rail);
     return () => observer.disconnect();
-  }, [route.module, route.page, activeModuleOpen]);
+  }, [route.module, route.page, activeModuleOpen, collapsed]);
 
   const isOpen = (id: ModuleId) => expanded.has(id);
+
+  if (collapsed) {
+    return (
+      <CollapsedRail
+        modules={[...tree.modules, ...tree.workspace]}
+        route={route}
+        onNavigate={navigate}
+        onExpand={onToggleCollapsed}
+      />
+    );
+  }
 
   return (
     <nav
       ref={railRef}
+      data-rail
       className={styles.rail}
       aria-label={messages.rail.modulesAria}
     >
-      <div className={styles.label}>{messages.rail.modules}</div>
+      <div className={`${styles.label} ${styles.labelTop}`}>
+        {messages.rail.modules}
+        <IconButton size="sm" label={messages.rail.collapse} onClick={onToggleCollapsed}>
+          <PanelLeft size={16} />
+        </IconButton>
+      </div>
       {tree.modules.map((mod) => (
         <ModuleNode
           key={mod.id}
@@ -225,7 +303,6 @@ export function Rail() {
         />
       ))}
 
-      <div className={styles.sep} />
       <div className={styles.label}>{messages.rail.workspace}</div>
       {tree.workspace.map((mod) => (
         <ModuleNode
@@ -241,7 +318,7 @@ export function Rail() {
       <div className={styles.footer}>
         <a
           className={styles.githubLink}
-          href="https://github.com/oodadoudou/Transoria"
+          href={GITHUB_URL}
           target="_blank"
           rel="noreferrer"
           aria-label={messages.rail.githubAria}
@@ -256,6 +333,103 @@ export function Rail() {
           <span className={styles.watermarkAuthor}>Dadoudouoo</span>
         </div>
       </div>
+    </nav>
+  );
+}
+
+interface CollapsedRailProps {
+  modules: ReadonlyArray<ModuleSpec>;
+  route: Route;
+  onNavigate: (route: Route) => void;
+  onExpand: () => void;
+}
+
+function CollapsedRail({ modules, route, onNavigate, onExpand }: CollapsedRailProps) {
+  const messages = useMessages();
+  const [flyout, setFlyout] = useState<{ id: ModuleId; top: number; left: number } | null>(null);
+  const railRef = useRef<HTMLElement>(null);
+  useEscapeKey(() => setFlyout(null), flyout !== null);
+
+  useEffect(() => {
+    if (!flyout) return;
+    const close = (event: PointerEvent) => {
+      if (!railRef.current?.contains(event.target as Node)) setFlyout(null);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [flyout]);
+
+  const open = (id: ModuleId, button: HTMLElement) => {
+    const box = button.getBoundingClientRect();
+    setFlyout({ id, top: box.top, left: box.right });
+  };
+  const go = (target: Route) => {
+    setFlyout(null);
+    onNavigate(target);
+  };
+
+  return (
+    <nav ref={railRef} className={`${styles.rail} ${styles.mini}`} aria-label={messages.rail.modulesAria}>
+      <IconButton label={messages.rail.expand} onClick={onExpand}>
+        <PanelLeft size={16} />
+      </IconButton>
+      {modules.map((mod) => {
+        const Icon = MODULE_ICONS[mod.id];
+        const active = route.module === mod.id;
+        const children = mod.children;
+        return (
+          <div
+            key={mod.id}
+            className={styles.miniItem}
+            onMouseLeave={() => setFlyout(null)}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setFlyout(null);
+            }}
+          >
+            <button
+              type="button"
+              className={`${styles.miniButton} ${active ? styles.active : ""}`.trim()}
+              aria-label={mod.label}
+              aria-current={active ? "page" : undefined}
+              aria-haspopup={children ? "menu" : undefined}
+              aria-expanded={children ? flyout?.id === mod.id : undefined}
+              title={children ? undefined : mod.label}
+              onMouseEnter={(event) => children && open(mod.id, event.currentTarget)}
+              onClick={(event) => (children ? open(mod.id, event.currentTarget) : go(defaultPageFor(mod.id)))}
+            >
+              <Icon size={18} aria-hidden />
+            </button>
+            {children && flyout?.id === mod.id ? (
+              <div className={styles.flyout} style={{ top: flyout.top, left: flyout.left }}>
+                <div className={styles.flyoutPanel} style={{ maxHeight: `calc(100vh - ${flyout.top + 8}px)` }}>
+                  <div className={styles.flyoutTitle}>{mod.label}</div>
+                  {children.map((child) =>
+                    isChildGroup(child) ? (
+                      <div key={child.id} className={styles.flyoutGroup}>
+                        {child.children.map((page) => (
+                          <ChildButton key={page.page} child={page} moduleId={mod.id} route={route} onNavigate={go} />
+                        ))}
+                      </div>
+                    ) : (
+                      <ChildButton key={child.page} child={child} moduleId={mod.id} route={route} onNavigate={go} />
+                    ),
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+      <a
+        className={styles.miniStar}
+        href={GITHUB_URL}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={messages.rail.githubAria}
+        title={messages.rail.githubAria}
+      >
+        <Star size={18} fill="currentColor" aria-hidden />
+      </a>
     </nav>
   );
 }
@@ -285,7 +459,6 @@ function ModuleNode({
         aria-current={active ? "page" : undefined}
         onClick={() => onNavigate(defaultPageFor(spec.id))}
       >
-        <span className={styles.ind} />
         <span className={styles.label2}>{spec.label}</span>
       </button>
     );
@@ -363,7 +536,6 @@ function ChildButton({
         } as Route)
       }
     >
-      <span className={styles.ind} />
       <span className={styles.label2}>{child.label}</span>
     </button>
   );
@@ -392,7 +564,7 @@ function ChildGroup({ group, moduleId, route, onNavigate }: ChildGroupProps) {
     <div className={styles.subgroup}>
       <button
         type="button"
-        className={`${styles.row} ${styles.child} ${styles.subgroupToggle} ${active ? styles.subgroupActive : ""}`.trim()}
+        className={`${styles.row} ${styles.child} ${styles.subgroupToggle}`}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >

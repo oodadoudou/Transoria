@@ -1,30 +1,21 @@
-.wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .row {
-  display: grid;
-  grid-template-columns: 1fr auto;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
 }
 
 .labelWrap {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .label {
-  font-size: 12.5px;
   color: var(--ink);
-  font-weight: 500;
+  font-size: var(--text-sm);
 }
-
-
-
 
 .controls {
   display: inline-flex;
@@ -38,19 +29,31 @@
 }
 
 .switch {
+  position: relative;
+  flex: none;
   width: 36px;
   height: 20px;
-  border-radius: 999px;
-  background: var(--hairline);
-  border: 0;
   padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: var(--hairline-strong);
   cursor: pointer;
-  position: relative;
   transition: background 160ms ease;
-  flex-shrink: 0;
 }
 
-.switch.on {
+.switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+/* Grows the touch area without changing what is drawn. */
+.switch::after {
+  content: '';
+  position: absolute;
+  inset: -6px -4px;
+}
+
+.on {
   background: var(--action);
 }
 
@@ -61,12 +64,11 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--panel);
   transition: left 160ms ease;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
-.switch.on .thumb {
+.on .thumb {
   left: 18px;
+  background: var(--action-fg);
 }
-

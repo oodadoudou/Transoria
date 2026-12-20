@@ -1,37 +1,35 @@
 .segment {
   display: inline-flex;
-  background: var(--panel-soft);
-  border: 0;
-  border-radius: 9px;
-  padding: 3px;
+  flex-wrap: wrap;
   gap: 2px;
 }
 
 .item {
-  background: transparent;
-  border: 0;
-  font-family: inherit;
-  color: var(--ink-soft);
-  font-size: 12.5px;
-  font-weight: 500;
-  height: calc(var(--control-height) - 6px);
-  padding: 0 12px;
-  border-radius: 7px;
-  cursor: pointer;
+  height: var(--control-height-sm);
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1;
   white-space: nowrap;
-  transition: background 160ms ease, color 160ms ease;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
 }
 
-.item:hover:not(.itemActive) {
-  background: var(--hover-wash);
+.itemActive {
+  background: var(--active-wash);
+  color: var(--ink);
+  font-weight: 500;
 }
 
-.itemActive,
-.itemActive:hover {
-  background: var(--action);
-  color: var(--action-fg);
+@media (hover: hover) {
+  .item:hover:not(.itemActive) {
+    background: var(--hover-wash);
+    color: var(--ink);
+  }
 }
 
 .item:active {
-  transform: scale(0.96);
+  background: var(--active-wash);
 }

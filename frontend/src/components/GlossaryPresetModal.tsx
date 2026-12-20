@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEffect, useState } from "react";
 import { useMessages } from "@/locales";
@@ -74,7 +75,7 @@ export function GlossaryPresetModal({
             onClick={onClose}
             aria-label={labels.close}
           >
-            ×
+            <X size={16} aria-hidden />
           </button>
         </div>
         <div className={styles.body}>

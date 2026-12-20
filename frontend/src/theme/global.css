@@ -1,3 +1,5 @@
+@layer reset, base;
+
 *,
 *::before,
 *::after {
@@ -9,7 +11,8 @@
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
-*:hover {
+/* Zero specificity, so a hovered scroller keeps its own scrollbar style. */
+:where(*:hover) {
   scrollbar-color: var(--scrollbar-thumb-hover) transparent;
 }
 
@@ -30,26 +33,22 @@ html {
   text-rendering: optimizeLegibility;
 }
 
-/*
- * Desktop body density: 13.5 px / 500 — comparable to macOS system text.
- * Marketing-web 17 px is too large for a tool that surfaces tables, logs,
- * sliders, and stat grids.
- */
 body {
   font-family: inherit;
-  font-size: 13.5px;
-  font-weight: 500;
+  font-size: var(--text-md);
   line-height: 1.5;
   color: var(--ink);
   background: var(--canvas);
 }
 
-button {
-  font-family: inherit;
-  cursor: pointer;
-  border: 0;
-  background: transparent;
-  color: inherit;
+@layer reset {
+  button {
+    font-family: inherit;
+    cursor: pointer;
+    border: 0;
+    background: transparent;
+    color: inherit;
+  }
 }
 
 button:focus-visible,
@@ -90,11 +89,10 @@ textarea {
   height: var(--control-height);
   padding: 0 10px;
   border: 1px solid var(--field-border);
-  border-radius: var(--control-radius);
+  border-radius: var(--radius-md);
   background-color: var(--field-bg);
   color: var(--ink);
-  font-size: var(--control-font-size);
-  font-weight: 500;
+  font-size: var(--text-sm);
   outline: none;
   transition:
     border-color 140ms ease,
@@ -105,22 +103,6 @@ textarea {
   height: auto;
   padding: 8px 10px;
   line-height: 1.55;
-}
-
-:where(select:not([multiple])) {
-  appearance: none;
-  -webkit-appearance: none;
-  padding-right: 30px;
-  background-image: var(--select-chevron);
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  cursor: pointer;
-  text-overflow: ellipsis;
-}
-
-:where(select[multiple]) {
-  height: auto;
-  padding: 4px;
 }
 
 :where(input, select, textarea):hover:not(:disabled, :focus-visible, [readonly]) {
@@ -142,7 +124,13 @@ textarea {
   opacity: 0.8;
 }
 
-input[type='checkbox'] {
+input[type='search']::-webkit-search-cancel-button {
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
   appearance: none;
   -webkit-appearance: none;
   display: inline-grid;
@@ -152,39 +140,44 @@ input[type='checkbox'] {
   height: 16px;
   margin: 0;
   flex: 0 0 auto;
-  border: 1.5px solid var(--checkbox-border);
-  border-radius: 5px;
-  background: var(--checkbox-bg);
-  color: var(--checkbox-mark);
+  border: 1.5px solid var(--muted);
+  border-radius: 4px;
+  background: var(--field-bg);
+  color: var(--action-fg);
   cursor: pointer;
   transition:
     background 120ms ease,
-    border-color 120ms ease,
-    box-shadow 120ms ease;
+    border-color 120ms ease;
 }
 
-input[type='checkbox']::before {
+input[type='radio'] {
+  border-radius: 50%;
+}
+
+input[type='checkbox']::before,
+input[type='radio']::before {
   content: '';
   width: 9px;
   height: 9px;
   transform: scale(0);
-  transform-origin: center;
   background: currentColor;
   clip-path: polygon(14% 46%, 0 61%, 38% 100%, 100% 18%, 84% 4%, 36% 72%);
-  transition: transform 120ms ease;
 }
 
-input[type='checkbox']:hover:not(:disabled) {
-  border-color: var(--checkbox-border-hover);
+input[type='radio']::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  clip-path: none;
 }
 
-input[type='checkbox']:checked,
+input:is([type='checkbox'], [type='radio']):checked,
 input[type='checkbox']:indeterminate {
-  border-color: var(--checkbox-checked-border);
-  background: var(--checkbox-checked-bg);
+  border-color: var(--action);
+  background: var(--action);
 }
 
-input[type='checkbox']:checked::before,
+input:is([type='checkbox'], [type='radio']):checked::before,
 input[type='checkbox']:indeterminate::before {
   transform: scale(1);
 }
@@ -192,23 +185,16 @@ input[type='checkbox']:indeterminate::before {
 input[type='checkbox']:indeterminate::before {
   width: 8px;
   height: 2px;
-  border-radius: 999px;
   clip-path: none;
 }
 
-input[type='checkbox']:disabled {
+input:is([type='checkbox'], [type='radio']):disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }
 
 ::selection {
   background: var(--text-selection-bg);
-  color: var(--text-selection-fg);
-}
-
-::-moz-selection {
-  background: var(--text-selection-bg);
-  color: var(--text-selection-fg);
 }
 
 .tnum {

@@ -1,54 +1,21 @@
 .overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  z-index: 100;
+  composes: overlay from './modal.module.css';
 }
 
 .modal {
-  background: var(--panel, #fff);
-  border-radius: 14px;
-  border: 1px solid var(--hairline, #ece8e2);
-  width: 100%;
-  max-width: 480px;
-  max-height: calc(100vh - 48px);
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
+  composes: surface from './modal.module.css';
 }
 
 .header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--hairline, #ece8e2);
+  composes: header from './modal.module.css';
 }
 
 .title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink, #2c2620);
+  composes: title from './modal.module.css';
 }
 
 .closeButton {
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 22px;
-  cursor: pointer;
-  color: var(--muted, #7a7166);
-  padding: 0 6px;
-  line-height: 1;
-}
-
-.closeButton:hover {
-  color: var(--ink, #2c2620);
+  composes: close from './modal.module.css';
 }
 
 .body {
@@ -68,7 +35,7 @@
 
 .stat {
   background: var(--panel-soft);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -76,18 +43,15 @@
 }
 
 .statValue {
-  font-size: 18px;
+  font-size: var(--text-lg);
   font-weight: 600;
   color: var(--ink);
-  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
 
 .statLabel {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   font-weight: 600;
 }
 
@@ -98,15 +62,13 @@
 }
 
 .sectionLabel {
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
+  font-size: var(--text-xs);
   color: var(--muted);
   font-weight: 600;
 }
 
 .empty {
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--muted);
   font-style: italic;
 }
@@ -125,7 +87,7 @@
   grid-template-columns: 1fr 100px 30px;
   gap: 10px;
   align-items: center;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
 }
 
 .barLabel {
@@ -150,7 +112,7 @@
 
 .barCount {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   text-align: right;
   font-variant-numeric: tabular-nums;
 }

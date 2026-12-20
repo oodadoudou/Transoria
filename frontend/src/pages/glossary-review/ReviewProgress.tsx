@@ -1,3 +1,7 @@
+import { X } from "lucide-react";
+import { IconButton } from "@/components/IconButton";
+import { SearchField } from "@/components/SearchField";
+import { Select } from "@/components/Select";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEffect, useMemo, useState } from "react";
 import { format, useMessages } from "@/locales";
@@ -27,8 +31,8 @@ import { ChunkStatusGrid } from "@/components/ChunkStatusGrid";
 import { LiveRequestCounter } from "@/components/LiveRequestCounter";
 import { FailedSubtasksModal } from "@/components/FailedSubtasksModal";
 import { CompletionWithFailuresDialog } from "@/components/CompletionWithFailuresDialog";
-import styles from "../glossary/RunPage.module.css";
-import { formatDuration, NUM, Stat } from "../glossary/RunStats";
+import styles from "../shared/run.module.css";
+import { formatDuration, NUM, Stat } from "../shared/RunStats";
 import reportStyles from "./ReportModal.module.css";
 import { ImportFinalGlossaryConfirmModal } from "./ImportFinalGlossaryConfirmModal";
 import {
@@ -243,16 +247,13 @@ export function ReviewProgress({ label }: { label?: string }) {
   return (
     <>
       {showFailures ? (
-        <div className={styles.failuresPillRow}>
+        <div className={styles.links}>
           <Button
             variant="ghost"
             onClick={() => setFailedModalOpen(true)}
           >
             {`${failedModalMessages.triggerPrefix}${snapshot.failures.length}${failedModalMessages.triggerSuffix}`}
           </Button>
-          <span className={styles.failuresHint}>
-            {failedModalMessages.continueHint}
-          </span>
         </div>
       ) : null}
 
@@ -290,7 +291,7 @@ export function ReviewProgress({ label }: { label?: string }) {
           />
           <div className={styles.statGrid}>
             <Stat label={run.stats.completed} value={NUM.format(completed)} />
-            <Stat label={run.stats.failed} value={NUM.format(failed)} />
+            <Stat label={run.stats.failed} value={NUM.format(failed)} bad={failed > 0} />
             <Stat label={run.stats.remaining} value={NUM.format(remaining)} />
             <Stat
               label={run.stats.elapsed}
@@ -321,24 +322,24 @@ export function ReviewProgress({ label }: { label?: string }) {
           </div>
         ) : null}
         {snapshot.subtasks.length > 0 ? (
-          <>
-            <LiveRequestCounter
-              progress={snapshot.progress}
-              label={run.liveCounter.progressLabel}
-              inflightLabel={run.liveCounter.inflightLabel}
-              longestLabel={run.liveCounter.longestLabel}
-            />
-            <ChunkStatusGrid
-              subtasks={snapshot.subtasks}
-              itemLabel={run.liveCounter.chunksLabel}
-              statusLabels={messages.status}
-            />
-          </>
+          <ChunkStatusGrid
+            subtasks={snapshot.subtasks}
+            itemLabel={run.liveCounter.chunksLabel}
+            statusLabels={messages.status}
+            aside={
+              <LiveRequestCounter
+                progress={snapshot.progress}
+                label={run.liveCounter.progressLabel}
+                inflightLabel={run.liveCounter.inflightLabel}
+                longestLabel={run.liveCounter.longestLabel}
+              />
+            }
+          />
         ) : null}
       </Panel>
 
       {canViewReport ? (
-        <div className={styles.failuresPillRow}>
+        <div className={styles.links}>
           <Button
             variant="ghost"
             onClick={() => void handleUseFinalGlossary()}
@@ -352,7 +353,6 @@ export function ReviewProgress({ label }: { label?: string }) {
           </Button>
         </div>
       ) : null}
-
 
       {reportOpen && report ? (
         <ReportModal
@@ -467,24 +467,28 @@ function ReportModal({ report, onClose, onRestoreDelete }: ReportModalProps) {
       <div className={reportStyles.modal}>
         <header className={reportStyles.header}>
           <h2>{labels.title}</h2>
-          <button type="button" onClick={onClose}>
-            {labels.close}
-          </button>
+          <IconButton label={labels.close} onClick={onClose}>
+            <X size={16} />
+          </IconButton>
         </header>
         <div className={reportStyles.toolbar}>
-          <input
+          <SearchField
+            label={messages.common.search}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={labels.searchPlaceholder}
+            onChange={setQuery}
           />
-          <select value={action} onChange={(event) => setAction(event.target.value)}>
+          <Select
+            aria-label={labels.columns.action}
+            value={action}
+            onChange={(event) => setAction(event.target.value)}
+          >
             <option value="all">{labels.actionAll}</option>
             <option value="modify">{labels.actionModify}</option>
             <option value="delete">{labels.actionDelete}</option>
             <option value="category">{labels.actionCategory}</option>
             <option value="modify_category">{labels.actionModifyCategory}</option>
             <option value="name_consistency">{labels.actionNameConsistency}</option>
-          </select>
+          </Select>
         </div>
         {rows.length === 0 ? (
           <p className={reportStyles.empty}>{labels.empty}</p>

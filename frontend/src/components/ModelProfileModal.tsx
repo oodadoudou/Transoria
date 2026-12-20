@@ -1,3 +1,6 @@
+import { askConfirm } from "./confirm";
+import { X } from "lucide-react";
+import { Select } from "@/components/Select";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMessages } from "@/locales";
@@ -261,17 +264,16 @@ export function ModelProfileModal({
   // Snapshot of the initial draft for the unsaved-changes guard.
   const baselineRef = useRef<Draft>(draft);
 
-  const handleCancel = () => {
+  const handleCancel = async () => {
     if (saving) return;
     if (JSON.stringify(draft) !== JSON.stringify(baselineRef.current)) {
-      const confirmed = window.confirm(m.unsavedChangesConfirm);
-      if (!confirmed) return;
+      if (!(await askConfirm(m.unsavedChangesConfirm))) return;
     }
     requestSeq.current += 1;
     setProbeBusy(null);
     onCancel();
   };
-  useEscapeKey(handleCancel, !saving);
+  useEscapeKey(() => void handleCancel(), !saving);
 
   useEffect(
     () => () => {
@@ -300,6 +302,7 @@ export function ModelProfileModal({
         if (cancelled) return;
         const joined = r.api_keys.join("\n");
         setDraft((prev) => ({ ...prev, api_keys: joined }));
+        baselineRef.current = { ...baselineRef.current, api_keys: joined };
       })
       .catch((err) => {
         if (!cancelled) setError(asBridgeError(err));
@@ -498,7 +501,7 @@ export function ModelProfileModal({
             onClick={handleCancel}
             aria-label={m.cancelAction}
           >
-            ×
+            <X size={16} aria-hidden />
           </button>
         </div>
 
@@ -702,7 +705,8 @@ function FormStep({
             );
           })()}
           {fetchedModels && fetchedModels.length > 0 ? (
-            <select
+            <Select
+              variant="field"
               className={styles.modelPicker}
               aria-label={model.modelId}
               value={
@@ -720,7 +724,7 @@ function FormStep({
                     : entry.id}
                 </option>
               ))}
-            </select>
+            </Select>
           ) : null}
         </div>
         <TextField

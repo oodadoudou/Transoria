@@ -1,6 +1,6 @@
 .shell {
   height: 100dvh;
-  padding: 12px 24px;
+  padding: 0 var(--page-gutter);
   background: var(--canvas);
   overflow: hidden;
 }
@@ -9,27 +9,20 @@
   height: 100%;
   min-height: 0;
   display: grid;
-  column-gap: 28px;
-  row-gap: 12px;
-}
-
-.withInspector {
-  grid-template-columns: 200px minmax(560px, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: var(--side-width) minmax(0, 1fr);
+  grid-template-rows: var(--header-height) minmax(0, 1fr) auto;
   grid-template-areas:
     'topbar topbar'
     'rail   main'
     'rail   status';
+  column-gap: var(--page-gutter);
 }
 
-.minimal {
-  grid-template-columns: 200px minmax(560px, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas:
-    'topbar topbar'
-    'rail   main';
+.collapsed {
+  grid-template-columns: var(--side-width-collapsed) minmax(0, 1fr);
 }
 
+/* Reaches the window edge so the scrollbar sits there while content keeps its gutter. */
 .main {
   grid-area: main;
   display: flex;
@@ -37,22 +30,51 @@
   gap: 24px;
   min-width: 0;
   min-height: 0;
-  max-width: 980px;
-  padding: 4px 18px 32px 0;
+  margin-right: calc(var(--page-gutter) * -1);
+  padding: 0 calc(var(--page-gutter) - var(--scrollbar-size)) 24px 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-color: auto;
   scrollbar-gutter: stable;
+  scrollbar-width: auto;
 }
 
-.mainWide {
-  max-width: 1360px;
+/* A fixed width keeps the right edge of every page in the same place. */
+.main::-webkit-scrollbar {
+  width: var(--scrollbar-size);
 }
 
+.main::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--scrollbar-thumb);
+}
+
+.main > * {
+  width: 100%;
+  max-width: 1440px;
+}
+
+/* The inner gutter keeps row washes and focus rings from being cut at the left edge. */
 .mainFrame {
+  margin-left: -10px;
+  padding-left: 10px;
+  padding-right: var(--page-gutter);
+  padding-bottom: 20px;
   overflow: hidden;
-  padding-bottom: 8px;
+  scrollbar-gutter: auto;
 }
 
-.withInspector .main {
-  gap: clamp(24px, calc(24px + (100vh - 600px) * 0.07), 40px);
+.mainRun {
+  padding-bottom: 0;
+}
+
+/* At desktop zoom the 960px minimum window can be only 640 CSS pixels wide. */
+@media (max-width: 831px) {
+  .shell {
+    --page-gutter: 16px;
+  }
+
+  .app {
+    grid-template-columns: var(--side-width-collapsed) minmax(0, 1fr);
+  }
 }

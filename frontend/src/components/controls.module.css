@@ -1,0 +1,131 @@
+/* Layered: every composing module re-emits these rules, so a page's own override must win whatever the load order. */
+@layer base {
+  /* Looks shared by page-local buttons and toggles; compose these instead of restyling. */
+  .textButton {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: none;
+    height: var(--control-height);
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--ink-soft);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background 120ms ease,
+      color 120ms ease;
+  }
+
+  .textButton:disabled {
+    cursor: not-allowed;
+    opacity: 0.42;
+  }
+
+  .toggle {
+    composes: textButton;
+    height: var(--control-height-sm);
+    padding: 0 9px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+
+  .iconButton {
+    composes: textButton;
+    width: var(--control-height);
+    padding: 0;
+    color: var(--muted);
+  }
+
+  .toggleActive {
+    background: var(--active-wash);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  @media (hover: hover) {
+    .textButton:hover:not(:disabled, .toggleActive) {
+      background: var(--hover-wash);
+      color: var(--ink);
+    }
+  }
+
+  .textButton:active:not(:disabled) {
+    background: var(--active-wash);
+  }
+
+  .menu {
+    z-index: 200;
+    padding: 4px;
+    border-radius: var(--radius-lg);
+    background: var(--panel);
+    box-shadow: var(--shadow-float);
+  }
+
+  .menuItem {
+    composes: textButton;
+    justify-content: flex-start;
+    width: 100%;
+    text-align: left;
+  }
+
+  /* Actions for the current selection, floating above the list's end. */
+  .floatingBar {
+    position: absolute;
+    bottom: 16px;
+    left: 50%;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 32px);
+    min-height: 48px;
+    padding: 8px 8px 8px 16px;
+    border-radius: var(--radius-lg);
+    background: var(--panel);
+    box-shadow: var(--shadow-float);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    transform: translateX(-50%);
+  }
+
+  .emptyState {
+    display: grid;
+    place-items: center;
+    padding: 48px 24px;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+
+  .helpMark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--hover-wash);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: help;
+  }
+
+  .helpMark:hover,
+  .helpMark:focus-visible,
+  .helpMark[aria-expanded='true'] {
+    background: var(--active-wash);
+    color: var(--ink);
+  }
+}

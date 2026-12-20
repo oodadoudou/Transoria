@@ -1,36 +1,19 @@
 .overlay {
-  position: fixed;
-  inset: 0;
+  composes: overlay from './modal.module.css';
   z-index: 120;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(0, 0, 0, 0.42);
 }
 
 .modal {
-  width: min(720px, 100%);
-  max-height: calc(100vh - 48px);
-  display: flex;
-  flex-direction: column;
-  background: var(--panel, #fff);
-  border: 1px solid var(--hairline, #ece8e2);
-  border-radius: 8px;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.2);
-  overflow: hidden;
+  composes: surface from './modal.module.css';
+  max-width: 720px;
 }
 
 .header {
-  padding: 20px 22px 16px;
-  border-bottom: 1px solid var(--hairline, #ece8e2);
+  composes: header from './modal.module.css';
 }
 
 .title {
-  margin: 0;
-  color: var(--ink, #2c2620);
-  font-size: 18px;
-  font-weight: 650;
+  composes: title from './modal.module.css';
 }
 
 .errorBanner {
@@ -39,10 +22,10 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  color: var(--text-warn, #6b3a1f);
-  background: var(--surface-warn, #fdf2ec);
-  border-radius: 8px;
-  font-size: 12.5px;
+  color: var(--warning);
+  background: var(--surface-warn);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
 }
 
 .errorBanner code {
@@ -70,14 +53,14 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  color: var(--ink, #2c2620);
-  font-size: 13px;
-  font-weight: 650;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .sectionHeader small {
-  color: var(--muted, #7a7166);
-  font-size: 11.5px;
+  color: var(--muted);
+  font-size: var(--text-xs);
   font-weight: 500;
 }
 
@@ -88,6 +71,7 @@
 }
 
 .providerCard {
+  border: 0;
   min-height: 74px;
   display: flex;
   flex-direction: column;
@@ -95,34 +79,33 @@
   justify-content: center;
   gap: 5px;
   padding: 12px 14px;
-  border: 1px solid var(--hairline, #ece8e2);
-  border-radius: 8px;
-  background: var(--panel-soft, #f5f0e9);
-  color: var(--ink, #2c2620);
+  border-radius: var(--radius-md);
+  background: var(--panel-soft);
+  color: var(--ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
 .providerCard:hover {
-  border-color: var(--hairline-strong, #d8d2c7);
-  background: var(--panel, #fff);
+  border-color: var(--hairline-strong);
+  background: var(--panel);
 }
 
 .providerCardSelected {
-  border-color: var(--action, #3d3530);
-  background: var(--primary-soft, rgba(61, 53, 48, 0.08));
+  border-color: var(--action);
+  background: var(--active-wash);
 }
 
 .providerName {
-  font-size: 13.5px;
-  font-weight: 650;
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .providerMeta {
   max-width: 100%;
-  color: var(--muted, #7a7166);
-  font-size: 11.5px;
+  color: var(--muted);
+  font-size: var(--text-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -136,8 +119,8 @@
 }
 
 .label {
-  color: var(--muted, #7a7166);
-  font-size: 12px;
+  color: var(--muted);
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -145,17 +128,10 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  padding: 9px 11px;
-  border: 1px solid var(--hairline-strong, #d8d2c7);
-  border-radius: 8px;
-  background: var(--panel, #fff);
-  color: var(--ink, #2c2620);
-  font: inherit;
-  font-size: 13px;
 }
 
 .input:focus {
-  outline: 2px solid var(--focus, rgba(74, 118, 168, 0.35));
+  outline: 2px solid var(--action);
   outline-offset: 1px;
 }
 
@@ -165,8 +141,8 @@
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
-  color: var(--muted, #7a7166);
-  font-size: 12px;
+  color: var(--muted);
+  font-size: var(--text-xs);
 }
 
 .summaryLine span,
@@ -178,7 +154,7 @@
 }
 
 .summaryLine strong {
-  color: var(--ink, #2c2620);
+  color: var(--ink);
   font-weight: 600;
 }
 
@@ -190,19 +166,15 @@
 
 .empty {
   padding: 12px;
-  color: var(--muted, #7a7166);
-  background: var(--surface-quiet, #faf7f2);
-  border-radius: 8px;
-  font-size: 12.5px;
+  color: var(--muted);
+  background: var(--panel-soft);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
 }
 
 .footer {
-  display: flex;
-  align-items: center;
+  composes: footer from './modal.module.css';
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 22px;
-  border-top: 1px solid var(--hairline, #ece8e2);
 }
 
 @media (max-width: 640px) {

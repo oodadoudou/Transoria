@@ -4,7 +4,7 @@ import { useModuleSettings } from "@/store/useSettingsStore";
 import type { Language } from "@/bridge";
 import { Panel } from "@/components/Panel";
 import { NumberField } from "@/components/NumberField";
-import { Segmented } from "@/components/Segmented";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { LanguageSelect } from "@/components/LanguageSelect";
 import { SettingsToolbar } from "@/components/SettingsToolbar";
 import { FolderPickerRow } from "@/components/FolderPickerRow";
@@ -13,9 +13,6 @@ import {
   SettingsFieldFrame,
   SettingsFieldStack,
 } from "@/components/SettingsField";
-import styles from "./SettingsPage.module.css";
-
-type Toggle = "on" | "off";
 
 export function SettingsPage() {
   const messages = useMessages();
@@ -34,19 +31,33 @@ export function SettingsPage() {
 
   if (!draft) {
     return (
-      <Panel
-        title={settings.title}
-        subtitle={settings.sub}
-        subtitleSingleLine
-      />
+      <Panel title={settings.title} subtitle={settings.sub} />
     );
   }
 
   return (
     <>
-      <Panel title={settings.title} subtitle={settings.sub} subtitleSingleLine>
-        <div className={styles.fieldGrid}>
+      <Panel
+        title={settings.title}
+        subtitle={settings.sub}
+        titleExtra={
+          <SettingsToolbar
+            saveState={moduleSettings.saveState}
+            lastError={moduleSettings.lastError}
+            onSave={() => {
+              void moduleSettings.saveNow({ explicit: true });
+            }}
+            onReset={() => {
+              void moduleSettings.reset();
+            }}
+          />
+        }
+      />
+
+      <Panel label={messages.settingsGroups.files}>
+        <SettingsFieldStack>
           <FolderPickerRow
+            row
             label={settings.inputFolder}
             value={draft.input_folder}
             variant="input"
@@ -54,16 +65,30 @@ export function SettingsPage() {
             historyKey="translation:input_folder"
           />
           <FolderPickerRow
+            row
             label={settings.outputFolder}
             value={draft.output_folder}
             variant="output"
             onChange={(path) => moduleSettings.update("output_folder", path)}
             historyKey="translation:output_folder"
           />
-        </div>
+          <SettingsField
+            label={settings.openOutputOnComplete}
+            hint={settings.openOutputOnCompleteHint}
+          >
+            <ToggleSwitch
+              bare
+              label={settings.openOutputOnComplete}
+              checked={draft.auto_open_output_folder}
+              onChange={(on) =>
+                moduleSettings.update("auto_open_output_folder", on)
+              }
+            />
+          </SettingsField>
+        </SettingsFieldStack>
       </Panel>
 
-      <Panel>
+      <Panel label={messages.settingsGroups.languages}>
         <SettingsFieldStack>
           <SettingsField label={messages.language.sourceLabel}>
             <LanguageSelect
@@ -85,40 +110,16 @@ export function SettingsPage() {
               }}
             />
           </SettingsField>
-        </SettingsFieldStack>
-      </Panel>
-
-      <Panel>
-        <SettingsFieldStack>
-          <SettingsField
-            label={settings.openOutputOnComplete}
-            hint={settings.openOutputOnCompleteHint}
-          >
-            <Segmented<Toggle>
-              ariaLabel={settings.openOutputOnComplete}
-              options={[
-                { id: "on", label: settings.on },
-                { id: "off", label: settings.off },
-              ]}
-              value={draft.auto_open_output_folder ? "on" : "off"}
-              onChange={(v) =>
-                moduleSettings.update("auto_open_output_folder", v === "on")
-              }
-            />
-          </SettingsField>
           <SettingsField
             label={messages.bilingual.label}
             hint={messages.bilingual.hint}
           >
-            <Segmented<Toggle>
-              ariaLabel={messages.bilingual.label}
-              options={[
-                { id: "on", label: settings.on },
-                { id: "off", label: settings.off },
-              ]}
-              value={draft.bilingual_enabled ? "on" : "off"}
-              onChange={(v) =>
-                moduleSettings.update("bilingual_enabled", v === "on")
+            <ToggleSwitch
+              bare
+              label={messages.bilingual.label}
+              checked={draft.bilingual_enabled}
+              onChange={(on) =>
+                moduleSettings.update("bilingual_enabled", on)
               }
             />
           </SettingsField>
@@ -127,19 +128,21 @@ export function SettingsPage() {
               label={messages.bilingual.dedupeLabel}
               hint={messages.bilingual.dedupeHint}
             >
-              <Segmented<Toggle>
-                ariaLabel={messages.bilingual.dedupeLabel}
-                options={[
-                  { id: "on", label: settings.on },
-                  { id: "off", label: settings.off },
-                ]}
-                value={draft.bilingual_dedupe_identical ? "on" : "off"}
-                onChange={(v) =>
-                  moduleSettings.update("bilingual_dedupe_identical", v === "on")
+              <ToggleSwitch
+                bare
+                label={messages.bilingual.dedupeLabel}
+                checked={draft.bilingual_dedupe_identical}
+                onChange={(on) =>
+                  moduleSettings.update("bilingual_dedupe_identical", on)
                 }
               />
             </SettingsField>
           ) : null}
+        </SettingsFieldStack>
+      </Panel>
+
+      <Panel label={messages.settingsGroups.requests}>
+        <SettingsFieldStack>
           <SettingsFieldFrame>
             <NumberField
               label={settings.precedingLines}
@@ -172,7 +175,7 @@ export function SettingsPage() {
         </SettingsFieldStack>
       </Panel>
 
-      <Panel title={settings.advancedTitle} subtitle={settings.advancedSub}>
+      <Panel label={settings.advancedTitle} labelHelp={settings.advancedSub}>
         <SettingsFieldStack>
           <SettingsFieldFrame>
             <NumberField
@@ -188,17 +191,6 @@ export function SettingsPage() {
           </SettingsFieldFrame>
         </SettingsFieldStack>
       </Panel>
-
-      <SettingsToolbar
-        saveState={moduleSettings.saveState}
-        lastError={moduleSettings.lastError}
-        onSave={() => {
-          void moduleSettings.saveNow({ explicit: true });
-        }}
-        onReset={() => {
-          void moduleSettings.reset();
-        }}
-      />
     </>
   );
 }

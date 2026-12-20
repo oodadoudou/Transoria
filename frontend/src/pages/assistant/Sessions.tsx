@@ -1,6 +1,9 @@
+import { History, Pencil, Trash2 } from "lucide-react";
+import { askConfirm } from "@/components/confirm";
 import { useEffect, useRef, useState } from "react";
 import type { AssistantSessionSummary } from "@/bridge";
-import { EditIcon, HistoryIcon, TrashIcon } from "@/components/Icon";
+import { IconButton } from "@/components/IconButton";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { format, useMessages } from "@/locales";
 import { compactNumber } from "./Dialogs";
 import styles from "./AssistantPage.module.css";
@@ -30,18 +33,15 @@ export function Sessions({ sessions, activeId, activeRunning, onSelect, onRename
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent) => {
-      if (!anchorRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !editing) setOpen(false);
+      const target = event.target as Element;
+      if (!anchorRef.current?.contains(target) && !target.closest("[data-confirm-dialog]")) setOpen(false);
     };
     document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", escape);
     return () => {
       document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", escape);
     };
-  }, [open, editing]);
+  }, [open]);
+  useEscapeKey(() => (editing ? setEditing(null) : setOpen(false)), open);
 
   const toggle = (id: string) =>
     setChecked((current) => {
@@ -58,16 +58,9 @@ export function Sessions({ sessions, activeId, activeRunning, onSelect, onRename
 
   return (
     <div className={styles.menuAnchor} ref={anchorRef}>
-      <button
-        type="button"
-        className={`${styles.headerButton} ${open ? styles.headerButtonActive : ""}`.trim()}
-        aria-label={m.sessions}
-        title={m.sessions}
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <HistoryIcon size={15} />
-      </button>
+      <IconButton label={m.sessions} active={open} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <History size={16} />
+      </IconButton>
       {open ? (
         <div className={styles.historyMenu} role="dialog" aria-label={m.sessions}>
           <div className={styles.sessionsHead}>
@@ -82,19 +75,17 @@ export function Sessions({ sessions, activeId, activeRunning, onSelect, onRename
                   />
                 </label>
                 <span className={styles.sessionsTitle}>{format(m.selected, { n: picked.length })}</span>
-                <button
-                  type="button"
-                  className={styles.action}
-                  aria-label={m.deleteSessions}
-                  title={m.deleteSessions}
-                  onClick={() => {
-                    if (!window.confirm(format(m.confirmDelete, { n: picked.length }))) return;
+                <IconButton
+                  size="sm"
+                  label={m.deleteSessions}
+                  onClick={async () => {
+                    if (!(await askConfirm(format(m.confirmDelete, { n: picked.length })))) return;
                     onDelete(picked);
                     setChecked(new Set());
                   }}
                 >
-                  <TrashIcon size={14} />
-                </button>
+                  <Trash2 size={14} />
+                </IconButton>
               </>
             ) : (
               <span className={styles.sessionsTitle}>{m.sessions}</span>
@@ -125,7 +116,6 @@ export function Sessions({ sessions, activeId, activeRunning, onSelect, onRename
                     onBlur={commit}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && !event.nativeEvent.isComposing) commit();
-                      if (event.key === "Escape") setEditing(null);
                     }}
                   />
                 ) : (
@@ -146,27 +136,22 @@ export function Sessions({ sessions, activeId, activeRunning, onSelect, onRename
                 )}
                 {editing?.id === item.session_id ? null : (
                   <>
-                    <button
-                      type="button"
+                    <IconButton size="sm" className={styles.sessionEdit} label={m.rename}
+                      onClick={() => setEditing({ id: item.session_id, title: item.title })}>
+                      <Pencil size={14} />
+                    </IconButton>
+                    <IconButton
+                      size="sm"
                       className={styles.sessionEdit}
-                      aria-label={m.rename}
-                      title={m.rename}
-                      onClick={() => setEditing({ id: item.session_id, title: item.title })}
-                    >
-                      <EditIcon size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.sessionEdit}
+                      label={m.deleteSessions}
                       aria-label={m.deleteSessions + " · " + item.title}
-                      title={m.deleteSessions}
                       disabled={!deletable.has(item.session_id)}
-                      onClick={() => {
-                        if (window.confirm(format(m.confirmDeleteChat, { title: item.title }))) onDelete([item.session_id]);
+                      onClick={async () => {
+                        if (await askConfirm(format(m.confirmDeleteChat, { title: item.title }))) onDelete([item.session_id]);
                       }}
                     >
-                      <TrashIcon size={13} />
-                    </button>
+                      <Trash2 size={14} />
+                    </IconButton>
                   </>
                 )}
               </li>

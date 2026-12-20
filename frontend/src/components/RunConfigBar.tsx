@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import styles from "./RunConfigBar.module.css";
 
 export interface RunConfigBarItem {
@@ -21,18 +22,16 @@ export function RunConfigBar({ items }: RunConfigBarProps) {
         <button
           key={item.id}
           type="button"
-          className={`${styles.item} ${item.active === undefined ? "" : item.active ? styles.itemActive : styles.itemInactive}`}
+          className={`${styles.item} ${item.active === false ? styles.itemInactive : ""}`.trim()}
           onClick={item.onClick}
-          title={[item.primary, item.secondary].filter(Boolean).join("\n")}
+          title={[item.actionLabel, item.primary, item.secondary].filter(Boolean).join("\n")}
         >
           <span className={styles.label}>{item.label}</span>
           <span className={styles.value}>
             <span className={styles.primary}>{item.primary}</span>
-            {item.secondary ? (
-              <span className={styles.secondary}>{item.secondary}</span>
-            ) : null}
+            <ChevronDown size={14} aria-hidden />
           </span>
-          <span className={styles.action}>{item.actionLabel}</span>
+          {item.secondary ? <span className={styles.secondary}>{item.secondary}</span> : null}
         </button>
       ))}
     </div>

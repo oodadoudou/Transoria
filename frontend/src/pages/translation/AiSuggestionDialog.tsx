@@ -1,6 +1,8 @@
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReviewBlocked, ReviewSuggestion } from "@/bridge";
 import { Button } from "@/components/Button";
+import { IconButton } from "@/components/IconButton";
 import { ModalOverlay } from "@/components/ModalOverlay";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { format, useMessages } from "@/locales";
@@ -75,9 +77,9 @@ export function AiSuggestionDialog({
           </h2>
           <span className={styles.issue}>{m.aiReviewIssues[current.issue]}</span>
           <span className={styles.segment}>{current.segment_id}</span>
-          <button type="button" className={styles.close} aria-label={m.aiReviewClose} onClick={onClose}>
-            ×
-          </button>
+          <IconButton label={m.aiReviewClose} className={styles.close} onClick={onClose}>
+            <X size={16} />
+          </IconButton>
         </div>
         <section className={styles.block}>
           <div className={styles.label}>{m.editorSrcLabel}</div>
@@ -121,27 +123,21 @@ export function AiSuggestionDialog({
         ) : null}
         <div className={styles.actions}>
           <span className={styles.nav}>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={m.aiReviewPrev}
-              title={m.aiReviewPrev}
+            <IconButton
+              label={m.aiReviewPrev}
               disabled={position === 0}
               onClick={() => setIndex(position - 1)}
             >
-              ←
-            </Button>
+              <ChevronLeft size={16} />
+            </IconButton>
             <span className={styles.count}>{`${position + 1} / ${total}`}</span>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={m.aiReviewNext}
-              title={m.aiReviewNext}
+            <IconButton
+              label={m.aiReviewNext}
               disabled={position >= total - 1}
               onClick={() => setIndex(position + 1)}
             >
-              →
-            </Button>
+              <ChevronRight size={16} />
+            </IconButton>
           </span>
           {blocked ? (
             <Button variant="ghost" onClick={() => void copy(blocked.segment_id, blocked.suggested_dst)}>

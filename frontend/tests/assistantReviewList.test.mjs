@@ -35,7 +35,7 @@ const question = (n) => ({
 });
 const draw = (props) => renderToStaticMarkup(createElement(Proposals, {
   sessionId: "s", rejected: [], notice: null, blocked: false, proposals: [], uncertainties: [], busy: false,
-  onResolve() {}, onAcceptQuestions() {}, onClose() {}, ...props,
+  tab: "proposals", onTab() {}, onResolve() {}, onAcceptQuestions() {}, onClose() {}, ...props,
 }));
 const cards = (html) => html.match(/<article/g)?.length ?? 0;
 const many = (make) => Array.from({ length: 3000 }, (_, n) => make(n));
@@ -44,7 +44,7 @@ for (const [name, props] of [
   ["suggestions", { proposals: many(proposal) }],
   ["conflicts", { proposals: many((n) => proposal(n, { conflict_dst: "别的" })) }],
   ["competing versions", { proposals: many((n) => proposal(n, { alternative: true, segment_id: `1/0:${n >> 1}` })) }],
-  ["questions", { initialTab: "uncertainties", uncertainties: many(question) }],
+  ["questions", { tab: "uncertainties", uncertainties: many(question) }],
 ]) {
   test(`a whole book of ${name} draws only the first cards but keeps every place and count`, () => {
     const html = draw(props);
@@ -68,7 +68,7 @@ test("the card being read and the card last selected are drawn wherever they are
 test("a gender question offers each record with its source sentence and nothing to edit or rename", () => {
   const row = (relation, quote) => ({ kind: "person", name: "윤하", translation: "允河", relation, related: "", quote, basis: "src" });
   const item = { ...question(1), relations: [row("男性", "남자인 윤하"), row("女性", "여자인 윤하")] };
-  const props = { initialTab: "uncertainties", onResolveUncertainty() {} };
+  const props = { tab: "uncertainties", onResolveUncertainty() {} };
   const html = draw({ ...props, uncertainties: [item] });
   for (const text of ["男性", "남자인 윤하", "女性", "여자인 윤하"]) assert.ok(html.includes(text), text);
   const actions = (markup) => markup.match(/<article[\s\S]*<\/article>/)[0].match(/aria-label="[^"]*"/g);

@@ -75,7 +75,42 @@ export function previewAtZoom(markup: string, zoom: number, wrap: boolean, fixed
   return scaled.replace("</style>", "</style><style>body{overflow-wrap:anywhere}pre,code{white-space:pre-wrap;overflow-wrap:anywhere}</style>");
 }
 
-export function interactivePreview(markup: string, token: string): string {
+/** Dark counterpart of an opaque or translucent rgb() colour: lightness flips, hue stays. */
+export function darkColor(value: string): string | null {
+  const parts = /^rgba?\(([^)]+)\)$/.exec(value)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+  if (!parts || parts.length < 3 || parts.some((part) => !Number.isFinite(part)) || parts[3] === 0) return null;
+  const [red, green, blue] = parts.slice(0, 3).map((part) => 224 - part * .76);
+  const channel = (sum: number) => Math.round(Math.max(0, Math.min(255, sum)));
+  const mixed = [
+    channel(-.574 * red + 1.43 * green + .144 * blue),
+    channel(.426 * red + .43 * green + .144 * blue),
+    channel(.426 * red + 1.43 * green - .856 * blue),
+  ];
+  return `rgba(${mixed.join(",")},${parts[3] ?? 1})`;
+}
+
+/** Recolours text, boxes, rules and line art for a dark page; pictures keep their colours. Returns the book's own values for the inspector. */
+function darkenPage(convert: (value: string) => string | null): WeakMap<Element, Record<string, string>> {
+  const sides = ["top", "right", "bottom", "left"];
+  const originals = new WeakMap<Element, Record<string, string>>();
+  // An empty preview can run its controller in <head> while the chapter loads.
+  if (!document.body) return originals;
+  const changes = [document.documentElement, ...document.body.querySelectorAll<HTMLElement>("*"), document.body].map((node) => {
+    const style = getComputedStyle(node);
+    const drawn = node instanceof SVGElement && !node.closest("svg")?.querySelector("image");
+    const names = ["color", "background-color", ...sides.filter((side) => parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0).map((side) => `border-${side}-color`), ...(drawn ? ["fill", "stroke"] : [])];
+    const picture = style.getPropertyValue("background-image");
+    originals.set(node, { color: style.getPropertyValue("color"), "background-color": style.getPropertyValue("background-color") });
+    return { node, picture: picture.includes("url(") && node.textContent?.trim() ? picture : "", values: names.map((name) => [name, convert(style.getPropertyValue(name))] as const) };
+  });
+  for (const { node, picture, values } of changes) {
+    for (const [name, value] of values) if (value) node.style.setProperty(name, value, "important");
+    if (picture) node.style.setProperty("background-image", `linear-gradient(rgba(31,29,25,.8),rgba(31,29,25,.8)),${picture}`, "important");
+  }
+  return originals;
+}
+
+export function interactivePreview(markup: string, token: string, dark = false): string {
   const nonce = token.replace(/[^a-zA-Z0-9]/g, "");
   const safe = markup.replace(/default-src (?:'none'|&#x27;none&#x27;);/, `default-src 'none'; script-src 'nonce-${nonce}';`);
   const script = `(() => {
@@ -86,6 +121,7 @@ export function interactivePreview(markup: string, token: string): string {
     const wheelState = {time:0,turn:-Infinity,amount:0};
     const wheelTurn = ${wheelNavigation.toString()};
     const paginateColumns = ${columnPageOffsets.toString()};
+    const originals = ${dark ? `(${darkenPage.toString()})(${darkColor.toString()})` : "new WeakMap()"};
     const send = (data) => parent.postMessage({type:'epub-preview',token,...data}, '*');
     const fixed = document.querySelector('meta[name="transoria-rendition"]')?.content.includes('pre-paginated');
     const pages = () => fixed ? 1 : mode === 'paged' && offsets.length ? offsets.length : Math.max(1, Math.ceil(document.documentElement.scrollWidth / innerWidth - 0.01));
@@ -246,7 +282,7 @@ export function interactivePreview(markup: string, token: string): string {
       event.preventDefault();
       const style = getComputedStyle(target);
       const properties = ['font-family','font-size','font-weight','color','background-color','line-height','text-align','margin','padding','display','width','height','writing-mode','text-orientation','direction','grid-template-columns','gap'];
-      send({event:'inspect',line:Number(target.dataset.transoriaLine),tag:target.tagName,styles:Object.fromEntries(properties.map((key)=>[key,style.getPropertyValue(key)]))});
+      send({event:'inspect',line:Number(target.dataset.transoriaLine),tag:target.tagName,styles:Object.fromEntries(properties.map((key)=>[key,originals.get(target)?.[key] ?? style.getPropertyValue(key)]))});
     });
     addEventListener('keydown', (event) => {
       if((event.ctrlKey||event.metaKey) && event.key.toLowerCase()==='f') {event.preventDefault();send({event:'find'});}

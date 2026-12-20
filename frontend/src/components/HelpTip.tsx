@@ -47,6 +47,7 @@ export function HelpTip({ children, ariaLabel = "Help" }: HelpTipProps) {
     >
       <button
         type="button"
+        data-help
         className={styles.trigger}
         aria-label={ariaLabel}
         aria-describedby={open ? id : undefined}

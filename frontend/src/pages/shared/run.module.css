@@ -1,0 +1,94 @@
+.progressCard {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: clamp(28px, calc(28px + (100vh - 600px) * 0.07), 48px);
+  margin-bottom: clamp(16px, calc(16px + (100vh - 600px) * 0.06), 36px);
+}
+
+.statGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px 20px;
+}
+
+.statLabel {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.stat b {
+  color: var(--ink);
+  font-size: clamp(18px, calc(18px + (100vh - 600px) * 0.03), 25px);
+  font-weight: 600;
+}
+
+.stat .bad {
+  color: var(--danger);
+}
+
+.delta {
+  margin-left: 4px;
+  color: var(--success);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.startupNotice {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.roundStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.roundStrip b {
+  margin-right: 8px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-left: -8px;
+}
+
+.taskId {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.taskId code {
+  margin-left: 8px;
+  font-family: var(--font-mono);
+  user-select: text;
+}
+
+.inputError {
+  margin-top: 8px;
+  color: var(--danger);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.stageTabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

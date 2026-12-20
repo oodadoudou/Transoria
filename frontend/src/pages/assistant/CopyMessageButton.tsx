@@ -1,4 +1,5 @@
 import { Copy } from "lucide-react";
+import { IconButton } from "@/components/IconButton";
 import { useMessages } from "@/locales";
 import { useToastStore } from "@/store/useToastStore";
 import styles from "./AssistantPage.module.css";
@@ -16,8 +17,8 @@ export function CopyMessageButton({ text, label }: { text: string; label: string
   };
 
   return (
-    <button className={styles.copyMessage} type="button" aria-label={label} title={label} onClick={copy}>
+    <IconButton size="sm" className={styles.copyMessage} label={label} onClick={copy}>
       <Copy size={14} aria-hidden="true" />
-    </button>
+    </IconButton>
   );
 }

@@ -1,64 +1,31 @@
 .overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  z-index: 100;
-  overflow-y: auto;
+  composes: overlay from './modal.module.css';
 }
 
 .modal {
-  background: var(--panel, #fff);
-  border-radius: 14px;
-  border: 1px solid var(--hairline, #ece8e2);
-  width: 100%;
+  composes: surface from './modal.module.css';
   max-width: 720px;
-  max-height: calc(100vh - 48px);
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
 }
 
 .header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 18px 22px;
-  border-bottom: 1px solid var(--hairline, #ece8e2);
+  composes: header from './modal.module.css';
 }
 
 .title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--ink, #2c2620);
+  composes: title from './modal.module.css';
 }
 
 .closeButton {
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 22px;
-  cursor: pointer;
-  color: var(--muted, #7a7166);
-  padding: 0 6px;
-  line-height: 1;
-}
-
-.closeButton:hover {
-  color: var(--ink, #2c2620);
+  composes: close from './modal.module.css';
 }
 
 .errorBanner {
   margin: 12px 22px 0;
   padding: 10px 12px;
-  background: var(--surface-warn, #fdf2ec);
-  color: var(--text-warn, #6b3a1f);
-  border-radius: 8px;
-  font-size: 12.5px;
+  background: var(--surface-warn);
+  color: var(--warning);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
   display: flex;
   gap: 10px;
   align-items: center;
@@ -84,9 +51,9 @@
 
 .stepTitle {
   margin: 0 0 4px;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
-  color: var(--ink, #2c2620);
+  color: var(--ink);
 }
 
 .templateGrid {
@@ -101,9 +68,9 @@
   align-items: flex-start;
   gap: 4px;
   padding: 14px 16px;
-  background: var(--panel-soft, #f5f0e9);
+  background: var(--panel-soft);
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   cursor: pointer;
   font: inherit;
   text-align: left;
@@ -114,20 +81,18 @@
 
 .templateCard:hover {
   background: var(--panel);
-  border-color: var(--hairline-strong, #d8d2c7);
+  border-color: var(--hairline-strong);
 }
 
 .templateName {
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
-  color: var(--ink, #2c2620);
+  color: var(--ink);
 }
 
 .templateMeta {
-  font-size: 11px;
-  color: var(--muted, #7a7166);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-size: var(--text-xs);
+  color: var(--muted);
 }
 
 .section {
@@ -135,7 +100,6 @@
   flex-direction: column;
   gap: 12px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--hairline, #ece8e2);
 }
 
 .section:last-of-type {
@@ -144,7 +108,7 @@
 
 .formatRow {
   display: grid;
-  grid-template-columns: minmax(160px, max-content) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 460px);
   align-items: center;
   gap: 12px;
 }
@@ -158,16 +122,14 @@
 }
 
 .formatLabel {
-  font-size: 12.5px;
-  color: var(--muted, #7a7166);
-  font-weight: 500;
+  font-size: var(--text-md);
+  color: var(--ink);
 }
 
 .formatRow [role="radiogroup"] {
   max-width: 100%;
   width: fit-content;
   flex-wrap: wrap;
-  justify-self: end;
 }
 
 .reasoning {
@@ -186,16 +148,18 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding-left: 172px;
+  width: min(460px, 100%);
+  margin-left: auto;
 }
 
 .modelPicker {
   align-self: flex-start;
-  margin-left: 172px;
-  max-width: calc(100% - 172px);
+  width: min(460px, 100%);
+  margin-left: auto;
 }
 
 .actionRow {
+  margin-left: -8px;
   display: flex;
   gap: 10px;
   align-items: center;
@@ -205,35 +169,26 @@
 .statusFail {
   margin-top: 8px;
   padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
 }
 
 .statusWarning {
   margin-top: 8px;
-  color: var(--text-warn, #6b3a1f);
-  font-size: 12.5px;
+  color: var(--warning);
+  font-size: var(--text-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .statusOk {
-  background: var(--surface-ok, #ecf6ec);
-  color: var(--text-ok, #2c5e2e);
+  background: var(--surface-ok);
+  color: var(--success);
 }
 
 .statusFail {
-  background: var(--surface-warn, #fdf2ec);
-  color: var(--text-warn, #6b3a1f);
-}
-
-.providerHint {
-  margin-top: 8px;
-  padding: 8px 12px;
-  background: var(--surface-quiet, #faf7f2);
-  border-radius: 8px;
-  font-size: 12.5px;
-  color: var(--muted, #7a7166);
+  background: var(--surface-warn);
+  color: var(--warning);
 }
 
 .details {
@@ -242,14 +197,13 @@
    * divider — NumberFields have intrinsic height that already
    * gives the section visual room, but compact rows need help. */
   padding: 12px 0 18px;
-  border-bottom: 1px solid var(--hairline, #ece8e2);
 }
 
 .details summary {
   cursor: pointer;
   font-weight: 600;
-  font-size: 13px;
-  color: var(--ink, #2c2620);
+  font-size: var(--text-sm);
+  color: var(--ink);
   list-style: none;
   display: flex;
   align-items: center;
@@ -258,8 +212,8 @@
 
 .details summary::before {
   content: "▸";
-  font-size: 11px;
-  color: var(--muted, #7a7166);
+  font-size: var(--text-xs);
+  color: var(--muted);
 }
 
 .details[open] summary::before {
@@ -279,12 +233,8 @@
 }
 
 .footer {
-  display: flex;
-  align-items: center;
+  composes: footer from './modal.module.css';
   justify-content: space-between;
-  padding: 14px 22px;
-  border-top: 1px solid var(--hairline, #ece8e2);
-  gap: 12px;
 }
 
 .footerRight {
@@ -295,17 +245,10 @@
 
 .optionalRow {
   padding: 10px 0;
-  border-top: 1px solid var(--hairline, #ece8e2);
 }
 
 .optionalInput {
   width: 96px;
-  font: inherit;
-  font-size: 12.5px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--hairline-strong, #d8d2c7);
-  background: var(--panel);
   text-align: right;
 }
 
@@ -317,17 +260,11 @@
 }
 
 .customHeadersInput {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 12px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--hairline-strong, #d8d2c7);
-  background: var(--panel);
   resize: vertical;
 }
 
 .customHeadersError {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--danger);
   font-family: var(--font-mono);
 }
@@ -338,11 +275,10 @@
     gap: 6px;
   }
 
-  .formatRow [role="radiogroup"] {
-    justify-self: start;
+  .fetchButtonRow,
+  .modelPicker {
+    width: 100%;
   }
 
-  .fetchButtonRow { padding-left: 0; }
-  .modelPicker { margin-left: 0; max-width: 100%; }
   .footer { flex-wrap: wrap; }
 }

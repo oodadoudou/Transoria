@@ -35,20 +35,18 @@ export function LiveRequestCounter({
   const inflightFlash = useFlashOnChange(inflight);
 
   return (
-    <div className={styles.row}>
+    <>
       <span className={`${styles.chip} ${doneFlash ? styles.flash : ""}`.trim()}>
         {label
           .replace("{done}", String(done))
           .replace("{total}", String(total))}
       </span>
       <span
-        className={`${styles.chip} ${inflight > 0 ? styles.inflight : ""} ${
-          inflightFlash ? styles.flash : ""
-        }`.trim()}
+        className={`${styles.chip} ${inflightFlash ? styles.flash : ""}`.trim()}
       >
         {inflightText}
       </span>
-    </div>
+    </>
   );
 }
 

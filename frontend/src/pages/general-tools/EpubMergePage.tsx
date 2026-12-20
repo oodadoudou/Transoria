@@ -1,8 +1,7 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   BridgeError,
-  dialogsBridge,
   epubMergeBridge,
   type EpubMergeAction,
   type EpubMergeArtifacts,
@@ -13,7 +12,6 @@ import {
 import { FolderPickerRow } from "@/components/FolderPickerRow";
 import { CompactPath } from "@/components/CompactPath";
 import { HelpTip } from "@/components/HelpTip";
-import { Panel } from "@/components/Panel";
 import { Button } from "@/components/Button";
 import { useMessages } from "@/locales";
 import {
@@ -26,13 +24,13 @@ import {
 import { useToastStore } from "@/store/useToastStore";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
-import {
-  EpubToolActionDock,
-  EpubToolAdvancedSettings,
-  EpubToolSelectField,
-  EpubToolStage,
-  EpubToolWorkspace,
-} from "./EpubToolWorkflow";
+import { Field } from "@/components/Field";
+import { OptionGroup } from "@/components/Options";
+import { Segmented } from "@/components/Segmented";
+import { ToggleSwitch } from "@/components/ToggleSwitch";
+import { GripVertical } from "lucide-react";
+import { Outcome, ToolEmpty, ToolLayout, ToolProgress, ToolStats, toolStyles } from "./ToolLayout";
+import { OutputFiles, ToolResults } from "./ToolResults";
 import styles from "./EpubMergePage.module.css";
 
 const NUM = new Intl.NumberFormat("en");
@@ -62,6 +60,7 @@ function defaultOptions(): EpubMergeOptions {
 export function EpubMergePage() {
   const messages = useMessages();
   const text = messages.epubMergeTool;
+  const sections = messages.generalTools.sections;
   const [inputDir, setInputDir] = useLocalState(INPUT_DIR_LOCAL_KEY, "");
   const [outputDir, setOutputDir] = useLocalState(OUTPUT_DIR_LOCAL_KEY, "");
   const [outputFilename, setOutputFilename] = useSessionState(
@@ -78,7 +77,6 @@ export function EpubMergePage() {
   const [artifacts, setArtifacts] = useState<EpubMergeArtifacts | null>(null);
   const [report, setReport] = useState<EpubMergeReport | null>(null);
   const [showReport, setShowReport] = useState(false);
-  const [artifactFeedback, setArtifactFeedback] = useState<string | null>(null);
   const [draggingActionId, setDraggingActionId] = useState<string | null>(null);
   const snapshot = useRunSnapshot("epub_merge");
   usePollRunSnapshot("epub_merge");
@@ -175,7 +173,6 @@ export function EpubMergePage() {
     setArtifacts(null);
     setReport(null);
     setShowReport(false);
-    setArtifactFeedback(null);
     try {
       const requestedOutput = composeOutputPath(
         outputDir,
@@ -208,7 +205,6 @@ export function EpubMergePage() {
     setArtifacts(null);
     setReport(null);
     setShowReport(false);
-    setArtifactFeedback(null);
     try {
       const requestId = `epub-merge-${Date.now().toString(36)}`;
       const outputPath =
@@ -294,448 +290,266 @@ export function EpubMergePage() {
   };
 
   return (
-    <EpubToolWorkspace>
-      <Panel
-        title={text.title}
-        subtitle={text.sub}
-      >
-        <div className={styles.folderGrid}>
-          <FolderPickerRow
-            label={text.inputFolder}
-            value={inputDir}
-            variant="input"
-            onChange={setInputDir}
-            historyKey="general_tools:epub_merge:input_folder"
+    <ToolLayout
+      title={text.title}
+      help={text.sub}
+      error={actionError}
+      status={
+        stage === "progress" ? (
+          messages.status[snapshot.status]
+        ) : stage === "result" && report ? (
+          <Outcome status={report.outcome} text={text} />
+        ) : plan ? (
+          <CompactPath
+            value={composeOutputPath(outputDir, outputFilename, inputDir) || plan.output_path}
+            copyLabel={messages.common.copyPath}
           />
-          <FolderPickerRow
-            label={text.outputFolder}
-            value={outputDir}
-            variant="output"
-            onChange={setOutputDir}
-            historyKey="general_tools:epub_merge:output_folder"
-            help={<HelpTip>{text.outputFolderHint}</HelpTip>}
-          />
-        </div>
-        <div className={styles.fileRow}>
-          <EpubToolSelectField
-            label={text.outputFormat}
-            value={outputFormat}
-            onChange={(event) =>
-              setOptions((prev) => ({
-                ...prev,
-                output_format: event.target.value === "txt" ? "txt" : "epub",
-              }))
-            }
-          >
-            <option value="epub">{text.outputFormatEpub}</option>
-            <option value="txt">{text.outputFormatTxt}</option>
-          </EpubToolSelectField>
-          <label className={`${styles.field} ${styles.compactField}`}>
-            <span className={styles.labelWithHelp}>
-              {text.outputFilename}
-              <HelpTip>{text.outputFilenameHint}</HelpTip>
-            </span>
-            <input
-              value={outputFilename}
-              onChange={(event) => setOutputFilename(event.target.value)}
+        ) : null
+      }
+      options={
+        <>
+          <OptionGroup title={sections.source} fields>
+            <FolderPickerRow
+              label={text.inputFolder}
+              value={inputDir}
+              variant="input"
+              onChange={setInputDir}
+              historyKey="general_tools:epub_merge:input_folder"
             />
-          </label>
-        </div>
-        <EpubToolAdvancedSettings label={messages.common.advancedSettings}>
-          <div className={styles.optionsGrid}>
-            <label className={styles.option}>
-            <input
-              type="checkbox"
+            <ToggleSwitch
+              label={text.recursive}
               checked={options.recursive}
-              onChange={(event) =>
-                setOptions((prev) => ({
-                  ...prev,
-                  recursive: event.target.checked,
-                }))
-              }
+              onChange={(recursive) => setOptions((prev) => ({ ...prev, recursive }))}
             />
-            {text.recursive}
-            </label>
-            {outputFormat === "epub" ? (
-              <>
-              <label className={styles.option}>
-                <input
-                  type="checkbox"
-                  checked={options.smart_cover}
-                  onChange={(event) =>
-                    setOptions((prev) => ({
-                      ...prev,
-                      smart_cover: event.target.checked,
-                    }))
-                  }
-                />
-                {text.smartCover}
-              </label>
-              <label className={styles.option}>
-                <input
-                  type="checkbox"
-                  checked={options.keep_original_images}
-                  onChange={(event) =>
-                    setOptions((prev) => ({
-                      ...prev,
-                      keep_original_images: event.target.checked,
-                    }))
-                  }
-                />
-                {text.keepOriginalImages}
-              </label>
-              </>
-            ) : null}
-          </div>
-        </EpubToolAdvancedSettings>
-      </Panel>
-
-      <EpubToolStage>
-      {stage === "idle" || stage === "preview" ? (
-      <Panel
-        label={text.previewLabel}
-      >
-        {plan ? (
-          <>
-            <div className={styles.summaryGrid}>
-              <Stat label={text.epubsFound} value={NUM.format(plan.totals.epub_files)} />
-              <Stat label={text.txtFound} value={NUM.format(plan.totals.txt_files ?? 0)} />
-              <Stat
-                label={text.selectedCount}
-                value={`${NUM.format(selectedCount)} / ${NUM.format(actions.length)}`}
-              />
-              <Stat label={text.structure} value={NUM.format(structureIssueCount)} />
-              <Stat
-                label={text.outputFile}
-                value={
-                  <CompactPath
-                    value={
-                      composeOutputPath(outputDir, outputFilename, inputDir) ||
-                      plan.output_path
-                    }
-                    copyLabel={messages.common.copyPath}
-                    emptyLabel="-"
-                  />
-                }
+          </OptionGroup>
+          <OptionGroup title={sections.merge} fields>
+            <div className={toolStyles.line}>
+              <span>{text.outputFormat}</span>
+              <Segmented<"epub" | "txt">
+                options={[
+                  { id: "epub", label: text.outputFormatEpub },
+                  { id: "txt", label: text.outputFormatTxt },
+                ]}
+                value={outputFormat}
+                onChange={(output_format) => setOptions((prev) => ({ ...prev, output_format }))}
               />
             </div>
-            {actions.length > 0 ? (
-              <div className={styles.tableWrap}>
-                <div className={styles.tableHelp}>
-                  <HelpTip>{text.orderHint}</HelpTip>
-                </div>
-                <table className={styles.table}>
-                  <thead>
-                    <tr>
-                      <th>{text.select}</th>
-                      <th>{text.order}</th>
-                      <th>{text.source}</th>
-                      <th>{text.size}</th>
-                      <th>{text.structure}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {actions.map((action, index) => (
-                      <tr
-                        key={action.id}
-                        className={
-                          draggingActionId === action.id
-                            ? styles.dragging
-                            : undefined
-                        }
-                        onDragOver={(event) => {
-                          if (!draggingActionId || isRunning) return;
-                          event.preventDefault();
-                          event.dataTransfer.dropEffect = "move";
-                        }}
-                        onDrop={(event) => {
-                          if (!draggingActionId || isRunning) return;
-                          event.preventDefault();
-                          const rect = event.currentTarget.getBoundingClientRect();
-                          const insertAfter =
-                            event.clientY > rect.top + rect.height / 2;
-                          moveActionByDrag(
-                            draggingActionId,
-                            action.id,
-                            insertAfter,
-                          );
-                          setDraggingActionId(null);
-                        }}
-                      >
-                        <td>
+            {outputFormat === "epub" ? (
+              <>
+                <ToggleSwitch
+                  label={text.smartCover}
+                  checked={options.smart_cover}
+                  onChange={(smart_cover) => setOptions((prev) => ({ ...prev, smart_cover }))}
+                />
+                <ToggleSwitch
+                  label={text.keepOriginalImages}
+                  checked={options.keep_original_images}
+                  onChange={(keep_original_images) => setOptions((prev) => ({ ...prev, keep_original_images }))}
+                />
+              </>
+            ) : null}
+          </OptionGroup>
+          <OptionGroup title={sections.output} fields>
+            <FolderPickerRow
+              label={text.outputFolder}
+              value={outputDir}
+              variant="output"
+              onChange={setOutputDir}
+              historyKey="general_tools:epub_merge:output_folder"
+              help={text.outputFolderHint}
+            />
+            <Field label={text.outputFilename} help={text.outputFilenameHint}>
+              <input
+                type="text"
+                value={outputFilename}
+                onChange={(event) => setOutputFilename(event.target.value)}
+              />
+            </Field>
+          </OptionGroup>
+          {stage === "result" && artifacts ? (
+            <ToolResults
+              text={text}
+              folder={artifacts.output_folder}
+              files={artifacts.output_files}
+              reveal={text.revealOutput}
+              report={report ? {
+                label: showReport ? text.hideReport : text.viewReport,
+                onClick: () => setShowReport((open) => !open),
+              } : undefined}
+            />
+          ) : null}
+        </>
+      }
+      actions={
+        <>
+          <Button variant="quiet" onClick={handleStop} disabled={!isRunning}>
+            {text.stop}
+          </Button>
+          <Button variant="quiet" onClick={handlePreview} disabled={!inputDir || isRunning}>
+            {text.scan}
+          </Button>
+          <Button onClick={handleExecute} disabled={!plan || selectedCount < 1 || isRunning}>
+            {text.execute}
+          </Button>
+        </>
+      }
+    >
+      {stage === "idle" ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
+
+      {stage === "preview" && plan ? (
+        <>
+          <ToolStats
+            items={[
+              { label: text.epubsFound, value: NUM.format(plan.totals.epub_files) },
+              { label: text.txtFound, value: NUM.format(plan.totals.txt_files ?? 0) },
+              { label: text.selectedCount, value: `${NUM.format(selectedCount)} / ${NUM.format(actions.length)}` },
+              { label: text.structure, value: NUM.format(structureIssueCount) },
+            ]}
+          />
+          {actions.length > 0 ? (
+            <div className={toolStyles.tableWrap}>
+              <table className={toolStyles.table}>
+                <thead>
+                  <tr>
+                    <th className={toolStyles.check} aria-label={text.select} />
+                    <th className={styles.orderCell}>
+                      <span className={styles.orderHead}>{text.order}<HelpTip>{text.orderHint}</HelpTip></span>
+                    </th>
+                    <th>{text.source}</th>
+                    <th>{text.size}</th>
+                    <th>{text.structure}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {actions.map((action, index) => (
+                    <tr
+                      key={action.id}
+                      className={draggingActionId === action.id ? styles.dragging : undefined}
+                      onDragOver={(event) => {
+                        if (!draggingActionId || isRunning) return;
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                      }}
+                      onDrop={(event) => {
+                        if (!draggingActionId || isRunning) return;
+                        event.preventDefault();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        const insertAfter = event.clientY > rect.top + rect.height / 2;
+                        moveActionByDrag(draggingActionId, action.id, insertAfter);
+                        setDraggingActionId(null);
+                      }}
+                    >
+                      <td className={toolStyles.check}>
+                        <input
+                          type="checkbox"
+                          aria-label={text.select}
+                          checked={action.selected}
+                          onChange={(event) => patchAction(action.id, { selected: event.target.checked })}
+                        />
+                      </td>
+                      <td className={styles.orderCell}>
+                        <div className={styles.order}>
+                          <button
+                            type="button"
+                            className={styles.dragHandle}
+                            draggable={!isRunning}
+                            disabled={isRunning}
+                            onDragStart={(event) => {
+                              setDraggingActionId(action.id);
+                              event.dataTransfer.effectAllowed = "move";
+                              event.dataTransfer.setData("text/plain", action.id);
+                            }}
+                            onDragEnd={() => setDraggingActionId(null)}
+                            aria-label={`${text.order} ${index + 1}`}
+                          >
+                            <GripVertical size={14} aria-hidden />
+                          </button>
                           <input
-                            type="checkbox"
-                            checked={action.selected}
-                            onChange={(event) =>
-                              patchAction(action.id, {
-                                selected: event.target.checked,
-                              })
-                            }
+                            className={styles.orderInput}
+                            type="number"
+                            min={1}
+                            max={actions.length}
+                            value={index + 1}
+                            onFocus={(event) => event.currentTarget.select()}
+                            onChange={(event) => moveActionToOrder(index, event.target.value)}
+                            disabled={isRunning}
+                            aria-label={`${text.order} ${index + 1}`}
                           />
-                        </td>
-                        <td>
-                          <div className={styles.orderControls}>
-                            <button
-                              type="button"
-                              className={styles.dragHandle}
-                              draggable={!isRunning}
-                              disabled={isRunning}
-                              onDragStart={(event) => {
-                                setDraggingActionId(action.id);
-                                event.dataTransfer.effectAllowed = "move";
-                                event.dataTransfer.setData(
-                                  "text/plain",
-                                  action.id,
-                                );
-                              }}
-                              onDragEnd={() => setDraggingActionId(null)}
-                              aria-label={`${text.order} ${index + 1}`}
-                            >
-                              ::
-                            </button>
-                            <input
-                              className={styles.orderInput}
-                              type="number"
-                              min={1}
-                              max={actions.length}
-                              value={index + 1}
-                              onFocus={(event) => event.currentTarget.select()}
-                              onChange={(event) =>
-                                moveActionToOrder(index, event.target.value)
-                              }
-                              disabled={isRunning}
-                              aria-label={`${text.order} ${index + 1}`}
-                            />
-                          </div>
-                        </td>
-                        <td>
-                          <CompactPath
-                            value={action.source_path}
-                            displayMode="filename"
-                            copyLabel={messages.common.copyPath}
-                          />
-                        </td>
-                        <td>{formatBytes(action.size_bytes)}</td>
-                        <td>
-                          {action.structure_check
-                            ? outcomeLabel(action.structure_check.status, text)
-                            : "-"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className={styles.empty}>{text.noActions}</p>
-            )}
-          </>
-        ) : (
-          <p className={styles.empty}>{text.noPlan}</p>
-        )}
-      </Panel>
+                        </div>
+                      </td>
+                      <td>
+                        <CompactPath value={action.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
+                      </td>
+                      <td className={toolStyles.number}>{formatBytes(action.size_bytes)}</td>
+                      <td>
+                        {action.structure_check ? <Outcome status={action.structure_check.status} text={text} /> : "-"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <ToolEmpty>{text.noActions}</ToolEmpty>
+          )}
+        </>
       ) : null}
 
       {stage === "progress" ? (
-      <Panel label={text.progressLabel}>
-        <div className={styles.summaryGrid}>
-          <Stat label={text.statusLabel} value={`${snapshot.status} · ${percent}%`} />
-          <Stat label={text.processedFiles} value={NUM.format(snapshot.progress.completed)} />
-          <Stat label={text.failedFiles} value={NUM.format(snapshot.progress.failed)} />
-        </div>
-      </Panel>
+        <>
+          <ToolStats
+            items={[
+              { label: text.processedFiles, value: NUM.format(snapshot.progress.completed) },
+              { label: text.failedFiles, value: NUM.format(snapshot.progress.failed) },
+            ]}
+          />
+          <ToolProgress percent={percent} />
+        </>
       ) : null}
 
-      {stage === "result" ? (
-      <Panel label={text.artifactsLabel}>
-        {artifacts ? (
-          <>
-            <div className={styles.summaryGrid}>
-              <Stat label={text.mergedCount} value={NUM.format(artifacts.merged_count)} />
-              <Stat
-                label={text.outputFiles}
-                value={NUM.format(artifacts.output_files.length)}
-              />
-              {report ? <Stat label={text.result} value={outcomeLabel(report.outcome, text)} /> : null}
-            </div>
-            <div className={styles.artifactActions}>
-              <Button
-                variant="ghost"
-                onClick={() =>
-                  void openOutputFolder(artifacts.output_folder, setArtifactFeedback)
-                }
-              >
-                {text.openOutputFolder}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => void dialogsBridge.revealFile(artifacts.output_files[0])}
-                disabled={artifacts.output_files.length === 0}
-              >
-                {text.revealOutput}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() =>
-                  void copyOutputPaths(
-                    artifacts.output_files,
-                    text.copyOutputPathsDone,
-                    setArtifactFeedback,
-                  )
-                }
-                disabled={artifacts.output_files.length === 0}
-              >
-                {text.copyOutputPaths}
-              </Button>
-              {artifactFeedback ? (
-                <span className={styles.artifactFeedback}>{artifactFeedback}</span>
-              ) : null}
-            </div>
-            {artifacts.output_files.length > 0 ? (
-              <div className={styles.artifactList}>
-                {artifacts.output_files.map((path) => (
-                  <CompactPath
-                    key={path}
-                    value={path}
-                    copyLabel={messages.common.copyPath}
-                  />
-                ))}
-              </div>
-            ) : null}
-            {report ? (
-              <div className={styles.reportToggle}>
-                <Button variant="ghost" onClick={() => setShowReport((prev) => !prev)}>
-                  {showReport ? text.hideReport : text.viewReport}
-                </Button>
-              </div>
-            ) : null}
-            {showReport && report ? (
-              <div className={styles.tableWrap}>
-                <table className={styles.table}>
-                  <thead>
-                    <tr>
-                      <th>{text.source}</th>
-                      <th>{text.result}</th>
-                      <th>{text.chapters}</th>
-                      <th>{text.resources}</th>
-                      <th>{text.fonts}</th>
-                      <th>{text.warnings}</th>
+      {stage === "result" && artifacts ? (
+        <>
+          <ToolStats
+            items={[
+              { label: text.mergedCount, value: NUM.format(artifacts.merged_count) },
+              { label: text.outputFiles, value: NUM.format(artifacts.output_files.length) },
+            ]}
+          />
+          {showReport && report ? (
+            <div className={toolStyles.tableWrap}>
+              <table className={toolStyles.table}>
+                <thead>
+                  <tr>
+                    <th>{text.source}</th>
+                    <th>{text.result}</th>
+                    <th>{text.chapters}</th>
+                    <th>{text.resources}</th>
+                    <th>{text.fonts}</th>
+                    <th>{text.warnings}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.result.processed_files.map((row) => (
+                    <tr key={row.source_path}>
+                      <td>
+                        <CompactPath value={row.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
+                      </td>
+                      <td>{row.status}</td>
+                      <td className={toolStyles.number}>{NUM.format(row.chapters)}</td>
+                      <td className={toolStyles.number}>{NUM.format(row.resources)}</td>
+                      <td className={toolStyles.number}>{NUM.format(row.fonts_removed)}</td>
+                      <td>{row.warnings.join("\n") || "-"}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {report.result.processed_files.map((row) => (
-                      <tr key={row.source_path}>
-                        <td>
-                          <CompactPath
-                            value={row.source_path}
-                            displayMode="filename"
-                            copyLabel={messages.common.copyPath}
-                          />
-                        </td>
-                        <td>{row.status}</td>
-                        <td>{NUM.format(row.chapters)}</td>
-                        <td>{NUM.format(row.resources)}</td>
-                        <td>{NUM.format(row.fonts_removed)}</td>
-                        <td>{row.warnings.join("\n") || "-"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-          </>
-        ) : (
-          <p className={styles.empty}>-</p>
-        )}
-      </Panel>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <OutputFiles files={artifacts.output_files} />
+          )}
+        </>
       ) : null}
-      </EpubToolStage>
-
-      <EpubToolActionDock
-        statusLabel={text.statusLabel}
-        status={
-          stage === "preview"
-            ? `${text.selectedCount} ${NUM.format(selectedCount)} / ${NUM.format(actions.length)}`
-            : stage === "progress"
-              ? `${snapshot.status} · ${percent}%`
-              : stage === "result" && report
-                ? outcomeLabel(report.outcome, text)
-                : text.previewLabel
-        }
-        actions={
-          <>
-            <Button variant="ghost" onClick={handlePreview} disabled={!inputDir || isRunning}>
-              {text.scan}
-            </Button>
-            <Button
-              onClick={handleExecute}
-              disabled={!plan || selectedCount < 1 || isRunning}
-            >
-              {text.execute}
-            </Button>
-            <Button variant="ghost" onClick={handleStop} disabled={!isRunning}>
-              {text.stop}
-            </Button>
-          </>
-        }
-        error={actionError ? (
-          <span className={styles.actionError}>
-            <code>{actionError.code}</code> {actionError.message}
-          </span>
-        ) : undefined}
-      />
-    </EpubToolWorkspace>
-  );
-}
-
-function outcomeLabel(
-  status: string,
-  text: { success: string; successWithWarnings: string; failed: string },
-): string {
-  if (status === "ok" || status === "success") return text.success;
-  if (status === "warning" || status === "success_with_warnings") return text.successWithWarnings;
-  return text.failed;
-}
-
-async function openOutputFolder(
-  folder: string,
-  setFeedback: (message: string | null) => void,
-) {
-  try {
-    await dialogsBridge.openDirectory(folder);
-    setFeedback(null);
-  } catch (error) {
-    setFeedback(
-      BridgeError.isBridgeError(error)
-        ? `${error.code}: ${error.message}`
-        : String(error),
-    );
-  }
-}
-
-async function copyOutputPaths(
-  paths: string[],
-  successMessage: string,
-  setFeedback: (message: string | null) => void,
-) {
-  try {
-    await navigator.clipboard.writeText(paths.join("\n"));
-    setFeedback(successMessage);
-  } catch (error) {
-    setFeedback(
-      BridgeError.isBridgeError(error)
-        ? `${error.code}: ${error.message}`
-        : String(error),
-    );
-  }
-}
-
-function Stat({ label, value }: { label: string; value: ReactNode }) {
-  return (
-    <div className={styles.stat}>
-      <span className={styles.statLabel}>{label}</span>
-      <span className={styles.statValue}>{value}</span>
-    </div>
+    </ToolLayout>
   );
 }
 

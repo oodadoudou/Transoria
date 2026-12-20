@@ -1,6 +1,6 @@
 import { useMessages } from "@/locales";
 import type { Language } from "@/bridge";
-import styles from "./LanguageSelect.module.css";
+import { Select } from "./Select";
 
 const LANGUAGE_IDS: Language[] = [
   "kr",
@@ -27,26 +27,28 @@ interface LanguageSelectProps {
   value: Language;
   onChange: (next: Language) => void;
   ariaLabel: string;
+  variant?: "plain" | "field";
 }
 
 export function LanguageSelect({
   value,
   onChange,
   ariaLabel,
+  variant,
 }: LanguageSelectProps) {
   const messages = useMessages();
   return (
-    <select
+    <Select
       aria-label={ariaLabel}
-      className={styles.select}
+      variant={variant}
       value={value}
-      onChange={(e) => onChange(e.target.value as Language)}
+      onChange={(event) => onChange(event.target.value as Language)}
     >
       {LANGUAGE_IDS.map((id) => (
         <option key={id} value={id}>
           {messages.language.options[id]}
         </option>
       ))}
-    </select>
+    </Select>
   );
 }
