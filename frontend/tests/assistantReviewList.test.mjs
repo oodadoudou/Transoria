@@ -78,3 +78,13 @@ test("a gender question offers each record with its source sentence and nothing 
   const closed = draw({ ...props, uncertainties: [{ ...item, status: "relation_confirmed", resolution: "윤하 · 男性" }] });
   assert.ok(closed.includes("已确认") || closed.includes("Confirmed"));
 });
+
+test("doubts can be copied one by one and all open ones at once, even while the assistant is busy", () => {
+  const list = [question(1), question(2), { ...question(3), status: "kept" }];
+  const html = draw({ tab: "uncertainties", uncertainties: list, busy: true });
+  assert.equal(html.match(/<button[^>]*aria-label="复制"[^>]*>/g).length, 3);
+  const all = html.match(/<button[^>]*>(?:(?!<\/button>).)*复制全部 2/s)[0];
+  assert.doesNotMatch(all, /disabled/);
+  assert.doesNotMatch(draw({ tab: "uncertainties", uncertainties: [list[2]] }), /复制全部/);
+  assert.doesNotMatch(draw({ proposals: [proposal(1)] }), /复制全部/);
+});

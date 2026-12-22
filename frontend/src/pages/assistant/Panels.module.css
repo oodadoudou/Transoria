@@ -598,6 +598,10 @@
   padding: 12px 8px 12px 12px;
   margin-left: -12px;
   overflow-wrap: anywhere;
+  /* The desktop window turns selection off on body. */
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: auto;
 }
 
 .uncertaintyQuestion {

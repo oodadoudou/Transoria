@@ -1,6 +1,6 @@
 import { discussionKey } from "./discussionTopic";
 import { AskButton, DiscussionContext } from "./DiscussionContext";
-import { ArrowLeft, BookA, Check, MessageCircleQuestion, Pencil, X } from "lucide-react";
+import { ArrowLeft, BookA, Check, Copy, MessageCircleQuestion, Pencil, X } from "lucide-react";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { AssistantProposal, AssistantUncertainty, ReviewIssue, TextProposal } from "@/bridge";
 import { Button } from "@/components/Button";
@@ -8,6 +8,8 @@ import { CheckboxRow } from "@/components/CheckboxRow";
 import { IconButton } from "@/components/IconButton";
 import { Select } from "@/components/Select";
 import { format, useMessages } from "@/locales";
+import { useCopy } from "./CopyMessageButton";
+import { doubtContent, doubtText } from "./doubtText";
 import { nameReplacement } from "./nameReplacement";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { splitDiff } from "../translation/AiReviewPanel";
@@ -385,6 +387,8 @@ export function Proposals({
   const checked = openQuestions.filter(q => selected.has(questionKey(q)));
   const targets = checked.length ? checked : openQuestions;
   const eligible = targets.filter(q => q.bulk_dst).length;
+  const copy = useCopy();
+  const copyDoubts = (items: AssistantUncertainty[]) => void copy(items.map((item) => doubtText(item, m)).join("\n\n"));
   const chosenIds = new Set([...selected].flatMap(k => idsByUnit.get(k) ?? [k]));
   const keysToAsk = tab === "uncertainties" ? checked.map(questionKey)
     : (filter === "rejected" ? rejected : proposals).filter(p =>
@@ -457,6 +461,12 @@ export function Proposals({
           <Button variant="ghost" disabled={busy || !pendingCount}
             onClick={() => onResolve("accept", visible.map((item) => item.id))}>
             {m.acceptAll} {visible.length}
+          </Button>
+        ) : null}
+        {tab === "uncertainties" && openUncertainties > 0 && !checked.length ? (
+          <Button variant="ghost" icon={<Copy size={16} />}
+            onClick={() => copyDoubts(uncertainties.filter((item) => item.status === "open"))}>
+            {m.copyAllDoubts} {openUncertainties}
           </Button>
         ) : null}
         {tab === "uncertainties" && openQuestions.length > 0 && !checked.length ? (
@@ -541,6 +551,7 @@ export function Proposals({
       {tab === "uncertainties" && checked.length > 0 ? (
         <div className={styles.selectionBar}>
           <span role="status">{format(m.selected, { n: checked.length })}</span>
+          <Button variant="ghost" icon={<Copy size={16} />} onClick={() => copyDoubts(checked)}>{m.copySelectedDoubts}</Button>
           {askSelected}
           <Button disabled={busy || !eligible} onClick={() => onAcceptQuestions(targets)}>
             {m.askSelected}{eligible !== checked.length ? ` ${eligible}` : ""}
@@ -567,13 +578,6 @@ export function Proposals({
   );
 }
 
-function repeatsReplacement(candidate: string, before: string, replacements: string[]): boolean {
-  if (replacements.includes(candidate)) return true;
-  const parts = candidate.split(/\s*(?:→|->)\s*/);
-  if (parts.length !== 2 || !parts[0] || !before.includes(parts[0])) return false;
-  return replacements.includes(before.replace(parts[0], () => parts[1]));
-}
-
 function UncertaintyCard({
   item, selector, unitKey,
   busy,
@@ -586,6 +590,7 @@ function UncertaintyCard({
   onResolve?: ResolveUncertainty;
 }) {
   const m = useMessages().assistant;
+  const copy = useCopy();
   const [mode, setMode] = useState<"none" | "edit" | "term">("none");
   const [draft, setDraft] = useState(item.dst);
   const [termSrc, setTermSrc] = useState(item.term ?? "");
@@ -596,26 +601,8 @@ function UncertaintyCard({
   const alignment = item.origin === "alignment";
   const isRange = item.alignment_end_id && item.alignment_end_id !== item.segment_id;
   const resolved = item.status !== "open";
-  const statusLabel =
-    item.status === "kept"
-      ? m.resolvedKept
-      : item.status === "edited"
-        ? m.resolvedEdited
-        : item.status === "term_decided"
-          ? m.resolvedTerm
-          : item.status === "relation_confirmed"
-            ? m.confirmed
-            : "";
-
-  const replacements = item.replacements ?? [];
-  const edited = item.status === "edited" && !!item.resolution;
-  const options = (edited ? [item.resolution!] : item.status === "open" ? replacements : []).filter(text => text !== item.dst);
-  const relations = item.relations ?? [];
-  const candidates = item.candidates.filter(text => text !== item.dst && !repeatsReplacement(text, item.dst, options));
-  const evidence = item.evidence?.trim();
-  const quotes = [evidence && !item.dst.includes(evidence) ? evidence : "", item.context_quote?.trim() ?? ""].filter(Boolean);
+  const { tags, relations, src, dst, options, candidates, reason, quotes } = doubtContent(item, m);
   const removed = options.length === 1 ? splitDiff(item.dst, options[0]).before : null;
-  const tag = alignment ? m.alignmentFinding : item.src?.trim() ? "" : m.contextOnly;
   const resolve = !resolved && mode === "none" ? onResolve : undefined;
 
   return (
@@ -623,10 +610,11 @@ function UncertaintyCard({
       <div className={styles.cardHead}>
         {!isRange && selector}
         <h3 className={styles.uncertaintyQuestion} title={item.source_label}>
-          {[statusLabel, tag].filter(Boolean).map(text => <span key={text} className={styles.doubtTag}>{text}</span>)}
+          {tags.map(text => <span key={text} className={styles.doubtTag}>{text}</span>)}
           {item.question}
         </h3>
         <span className={styles.cardActions}>
+          <Action label={m.copyDoubt} onClick={() => void copy(doubtText(item, m))}><Copy size={16} /></Action>
           {!isRange && <AskButton threadKey={"question:" + item.id + ":" + item.segment_id} />}
           {resolve && <>
             {!alignment && !relations.length && <Action label={m.decideTerm} disabled={busy} onClick={() => setMode("term")}><BookA size={16} /></Action>}
@@ -643,13 +631,13 @@ function UncertaintyCard({
           {resolve && <Action label={m.accept} primary disabled={busy}
             onClick={() => resolve(item.id, "confirm_relation", { relation: row.relation })}><Check size={16} /></Action>}
         </div>)}
-        {!relations.length && !!item.src?.trim() && <div>
+        {src && <div>
           <dt>{m.doubtSource}</dt>
-          <dd className={styles.doubtSrc}>{item.src}</dd>
+          <dd className={styles.doubtSrc}>{src}</dd>
         </div>}
-        {!relations.length && item.dst && <div>
+        {dst && <div>
           <dt>{m.doubtTranslation}</dt>
-          <dd>{removed ? <>{removed[0]}<del>{removed[1]}</del>{removed[2]}</> : item.dst}</dd>
+          <dd>{removed ? <>{removed[0]}<del>{removed[1]}</del>{removed[2]}</> : dst}</dd>
         </div>}
         {options.map(text => {
           const added = splitDiff(item.dst, text).after;
@@ -660,14 +648,16 @@ function UncertaintyCard({
               onClick={() => resolve(item.id, "edit", { dst: text })}><Check size={16} /></Action>}
           </div>;
         })}
-        {!resolved && candidates.length > 0 && <div>
+        {candidates.length > 0 && <div>
           <dt>{m.doubtOptions}</dt>
           <dd className={styles.doubtCandidates}>{candidates.map(text => <span key={text}>{text}</span>)}</dd>
         </div>}
       </dl>
 
-      {item.reason && !relations.length && <details className={styles.doubtReason}>
-        <summary><strong>{m.doubtReason}</strong>{item.reason}</summary>
+      {reason && <details className={styles.doubtReason}>
+        <summary onClick={(event) => {
+          if (event.detail && window.getSelection()?.isCollapsed === false) event.preventDefault();
+        }}><strong>{m.doubtReason}</strong>{reason}</summary>
         {item.missing_evidence && <p><strong>{m.missingEvidence}</strong>{item.missing_evidence}</p>}
         {quotes.map(text => <blockquote key={text}>{text}</blockquote>)}
         {item.model_reply && <MiniMarkdown text={item.model_reply} />}
