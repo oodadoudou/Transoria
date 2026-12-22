@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
+import build_comic_component
 import build_macos
 import build_windows
 
@@ -20,6 +21,7 @@ RUNTIME_MODULES = {
     "httpx": "httpx",
     "json-repair": "json_repair",
     "openpyxl": "openpyxl",
+    "pypdf": "pypdf",
     "pillow": "PIL",
     "regex": "regex",
     "tinycss2": "tinycss2",
@@ -99,7 +101,7 @@ def test_build_command_collects_editor_and_platform_modules(builder, monkeypatch
     monkeypatch.setattr(builder, "ICON_PATH", tmp_path / "missing-icon")
     for name in (
         "_require_frontend_dist", "_require_pyinstaller", "_require_runtime_imports",
-        "_note_unbundled_local_state", "_verify_spec_excludes_local_state",
+        "_note_unbundled_local_state", "_verify_spec_excludes_local_state", "require_component",
     ):
         monkeypatch.setattr(builder, name, lambda: None)
     monkeypatch.setattr(builder, "_run", lambda command, **kwargs: commands.append(command))
@@ -244,3 +246,11 @@ def test_windows_build_zips_automatically_only_after_success(
     else:
         build_windows.main()
         assert events == ["package", "smoke", "zip"]
+
+
+def test_an_app_is_not_built_before_its_picture_component(monkeypatch, tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"version": 1, "files": {}}')
+    monkeypatch.setattr(build_comic_component, "MANIFEST", manifest)
+    with pytest.raises(SystemExit, match="build_comic_component.py"):
+        build_comic_component.require_component()

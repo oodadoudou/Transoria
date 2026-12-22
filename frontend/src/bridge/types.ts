@@ -59,8 +59,14 @@ export type SettingsModule =
   | "replacement"
   | "assistant";
 
-export type PromptKind = "translation" | "glossary" | "glossary_review" | "translation_review";
-export type WorkflowPresetKind = Exclude<PromptKind, "translation_review">;
+export type ComicPromptKind = "comic_story" | "comic_terms" | "comic_translation";
+export type PromptKind =
+  | "translation"
+  | "glossary"
+  | "glossary_review"
+  | "translation_review"
+  | ComicPromptKind;
+export type WorkflowPresetKind = Exclude<PromptKind, "translation_review" | ComicPromptKind>;
 
 export interface EpubContentFile {
   path: string;
@@ -123,6 +129,9 @@ export interface AppSettings {
   active_glossary_prompt_id: string | null;
   active_glossary_review_prompt_id: string | null;
   active_translation_review_prompt_id: string | null;
+  active_comic_story_prompt_id: string | null;
+  active_comic_terms_prompt_id: string | null;
+  active_comic_translation_prompt_id: string | null;
   /** Tag of the latest release the user has chosen to ignore. The
    * startup update prompt only appears when ``latest_version`` differs
    * from this value, so a confirmed-or-dismissed release never re-nags. */
@@ -130,6 +139,8 @@ export interface AppSettings {
   /** Hidden dismissal for the Translation Run "next step" guidance card. */
   workflow_next_step_dismissed: boolean;
   first_run_onboarding_dismissed: boolean;
+  /** Comic pages whose first-run tour has been shown. */
+  comic_tour_seen: string[];
 }
 
 export interface PersistedGlossaryEntry {

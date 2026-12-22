@@ -11,6 +11,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -694,6 +695,7 @@ def build_assistant_handlers(
     http_client_factory: Callable[..., httpx.Client] | None = None,
 ) -> dict[str, Handler]:
     store = SessionStore(service.prompts_cache_root / ASSISTANT_DIRNAME)
+    store.drop_abandoned()
     fetch_client = http_client_factory or proxy_aware_http_client_factory(service.settings_store)
     windows: dict[tuple[str, str], int] = {}
     tasks = TaskAccess(load_snapshot=load_snapshot, update_segment=update_segment, regenerate_outputs=regenerate_outputs)
@@ -2303,13 +2305,23 @@ def build_assistant_handlers(
                 session = store.load(session_id)
             except BridgeError:
                 continue
+            except StorageError:
+                # Damaged beyond opening, but it still takes up room.
+                with suppress(OSError):
+                    store.delete(session_id)
+                    deleted.append(session_id)
+                continue
             if session.running:
                 continue
             # A read still under way would keep its file open, and Windows could not remove it.
-            with session.discussion_lock, session.store_lock, session.lock:
+            # A worker that just stopped saves once more under command_lock and would bring the chat back.
+            with session.discussion_lock, session.command_lock, session.store_lock, session.lock:
                 if session.running or session.discussions:
                     continue
-                store.delete(session_id)
+                try:
+                    store.delete(session_id)
+                except OSError:
+                    continue
             deleted.append(session_id)
         return {"deleted": deleted}
 

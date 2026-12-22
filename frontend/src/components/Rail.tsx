@@ -1,6 +1,6 @@
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useEffect, useRef, useState } from "react";
-import { Book, Cpu, Languages, MessageCircle, PanelLeft, Settings, Star, Wrench, type LucideIcon } from "lucide-react";
+import { Book, Cpu, Languages, LayoutPanelLeft, MessageCircle, PanelLeft, Settings, Star, Wrench, type LucideIcon } from "lucide-react";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useMessages } from "@/locales";
 import {
@@ -41,6 +41,7 @@ const MODULE_ICONS: Record<ModuleId, LucideIcon> = {
   model: Cpu,
   translation: Languages,
   glossary: Book,
+  comic: LayoutPanelLeft,
   assistant: MessageCircle,
   "general-tools": Wrench,
   "app-settings": Settings,
@@ -92,6 +93,14 @@ function buildTree(messages: ReturnType<typeof useMessages>): {
           { page: "presets", label: g.presets },
           { page: "prompt", label: g.prompt },
           { page: "settings", label: g.settings },
+        ],
+      },
+      {
+        id: "comic",
+        label: messages.rail.comic,
+        children: [
+          { page: "main", label: messages.pages.comic.main },
+          { page: "settings", label: messages.pages.comic.settings },
         ],
       },
       {
@@ -148,6 +157,7 @@ function isModuleId(value: unknown): value is ModuleId {
     value === "model" ||
     value === "translation" ||
     value === "glossary" ||
+    value === "comic" ||
     value === "assistant" ||
     value === "general-tools" ||
     value === "app-settings"

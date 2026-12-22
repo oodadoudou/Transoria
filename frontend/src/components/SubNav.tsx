@@ -151,6 +151,11 @@ export function crumbFor(
         module: messages.glossary.crumb,
         page: messages.pages.glossary[route.page],
       };
+    case "comic":
+      return {
+        module: messages.rail.comic,
+        page: messages.pages.comic[route.page],
+      };
     case "assistant":
       return {
         module: messages.rail.assistant,

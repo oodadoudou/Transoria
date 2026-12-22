@@ -303,7 +303,7 @@ export function PromptPresetModal({
             />
           )}
 
-          <div className={styles.sectionLabel}>{m.systemTab}</div>
+          <div className={styles.sectionLabel}>{kind.startsWith("comic_") ? messages.comic.planPrompt : m.systemTab}</div>
           <TextField
             label=""
             value={draft.system_prompt}

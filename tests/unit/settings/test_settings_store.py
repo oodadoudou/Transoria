@@ -168,6 +168,18 @@ def test_skipped_update_version_defaults_empty_and_persists(store):
     assert on_disk["app"]["skipped_update_version"] == "v1.2.3"
 
 
+def test_seen_comic_tours_default_empty_and_persist(store):
+    assert store.load_all().app.comic_tour_seen == ()
+
+    _, rejected = store.save_partial_lenient("app", {"comic_tour_seen": ["home", "confirm"]})
+
+    assert rejected == []
+    assert store.load_all().app.comic_tour_seen == ("home", "confirm")
+    _, rejected = store.save_partial_lenient("app", {"comic_tour_seen": "home"})
+    assert [item["field"] for item in rejected] == ["comic_tour_seen"]
+    assert store.load_all().app.comic_tour_seen == ("home", "confirm")
+
+
 def test_first_run_onboarding_dismissal_defaults_false_and_persists(store):
     assert store.load_all().app.first_run_onboarding_dismissed is False
 

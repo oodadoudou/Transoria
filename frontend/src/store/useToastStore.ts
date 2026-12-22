@@ -16,6 +16,7 @@ export interface Toast {
   /** Wall-clock ts when the toast was pushed; used for debouncing
    * identical toasts and ordering visible toasts oldest-on-top. */
   createdAt: number;
+  action?: { label: string; run: () => void };
 }
 
 interface ToastStore {
@@ -25,6 +26,7 @@ interface ToastStore {
     title: string;
     detail?: string;
     durationMs?: number;
+    action?: Toast["action"];
   }) => string;
   dismiss: (id: string) => void;
   clear: () => void;
@@ -41,7 +43,7 @@ const nextId = (): string => {
 
 export const useToastStore = create<ToastStore>((set, get) => ({
   toasts: [],
-  push: ({ variant, title, detail, durationMs }) => {
+  push: ({ variant, title, detail, durationMs, action }) => {
     const id = nextId();
     const toast: Toast = {
       id,
@@ -50,6 +52,7 @@ export const useToastStore = create<ToastStore>((set, get) => ({
       detail,
       durationMs: durationMs ?? DEFAULT_DURATION_MS,
       createdAt: Date.now(),
+      action,
     };
     set((state) => {
       const next = [...state.toasts, toast];

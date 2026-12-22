@@ -18,12 +18,17 @@ from enum import Enum
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from transoria import comic_guides as guides
+
 
 class PromptKind(str, Enum):
     TRANSLATION = "translation"
     GLOSSARY = "glossary"
     GLOSSARY_REVIEW = "glossary_review"
     TRANSLATION_REVIEW = "translation_review"
+    COMIC_STORY = "comic_story"
+    COMIC_TERMS = "comic_terms"
+    COMIC_TRANSLATION = "comic_translation"
 
 
 @dataclass(frozen=True)
@@ -402,8 +407,26 @@ def _seeded_translation_review_en() -> PromptPreset:
     )
 
 
+_COMIC_GUIDES = {
+    PromptKind.COMIC_STORY: (guides.STORY_ZH, guides.STORY_EN),
+    PromptKind.COMIC_TERMS: (guides.TERMS_ZH, guides.TERMS_EN),
+    PromptKind.COMIC_TRANSLATION: (guides.TRANSLATION_ZH, guides.TRANSLATION_EN),
+}
+
+
+def _seeded_comic(kind: PromptKind) -> tuple[PromptPreset, ...]:
+    chinese, english = _COMIC_GUIDES[kind]
+    slug = kind.value.replace("_", "-")
+    return (
+        PromptPreset(id=f"default-{slug}-zh", name="默认", kind=kind, system_prompt=chinese, is_system=True),
+        PromptPreset(id=f"default-{slug}-en", name="Default", kind=kind, system_prompt=english, is_system=True),
+    )
+
+
 def seeded_presets(kind: PromptKind) -> tuple[PromptPreset, ...]:
     """Return all presets seeded into a fresh prompts.<kind>.json."""
+    if kind in _COMIC_GUIDES:
+        return _seeded_comic(kind)
     if kind is PromptKind.TRANSLATION:
         return (_seeded_translation_zh(), _seeded_translation_en())
     if kind is PromptKind.GLOSSARY:
@@ -425,6 +448,8 @@ def _default_preset_id(kind: PromptKind) -> str:
         return DEFAULT_GLOSSARY_PRESET_ID
     if kind is PromptKind.TRANSLATION_REVIEW:
         return DEFAULT_TRANSLATION_REVIEW_PRESET_ID
+    if kind in _COMIC_GUIDES:
+        return _seeded_comic(kind)[0].id
     return DEFAULT_GLOSSARY_REVIEW_PRESET_ID
 
 @dataclass(frozen=True)

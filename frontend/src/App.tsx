@@ -12,6 +12,7 @@ import { ModelModule } from "./pages/model";
 import { TranslationModule } from "./pages/translation";
 import { GlossaryModule } from "./pages/glossary";
 import { AssistantModule } from "./pages/assistant";
+import { ComicModule } from "./pages/comic";
 import { GeneralToolsModule } from "./pages/general-tools";
 import { AppSettingsModule } from "./pages/app-settings";
 import { AllKeysFailedDialog } from "./components/AllKeysFailedDialog";
@@ -152,6 +153,7 @@ function isFramePage(route: Route): boolean {
   return (
     (route.module === "translation" && route.page === "proofreading") ||
     route.module === "assistant" ||
+    (route.module === "comic" && route.page !== "settings") ||
     (route.module === "general-tools" && route.page !== "epubTools" && route.page !== "epubContent")
   );
 }
@@ -164,6 +166,8 @@ function PageBody({ route }: { route: Route }) {
       return <TranslationModule page={route.page} />;
     case "glossary":
       return <GlossaryModule page={route.page} />;
+    case "comic":
+      return <ComicModule page={route.page} />;
     case "assistant":
       return <AssistantModule />;
     case "general-tools":

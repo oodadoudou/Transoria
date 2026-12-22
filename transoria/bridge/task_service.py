@@ -204,6 +204,7 @@ _KIND_TO_TASKKIND: dict[str, TaskKind] = {
     "epub_merge": TaskKind.EPUB_MERGE,
     "epub_convert": TaskKind.EPUB_CONVERT,
     "txt_to_epub": TaskKind.TXT_TO_EPUB,
+    "comic": TaskKind.COMIC,
 }
 
 # Persisted statuses that imply a live executor must exist; if the

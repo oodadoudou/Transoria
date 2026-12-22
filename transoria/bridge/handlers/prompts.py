@@ -36,6 +36,9 @@ ACTIVE_FIELD_BY_KIND = {
     "glossary": "active_glossary_prompt_id",
     "glossary_review": "active_glossary_review_prompt_id",
     "translation_review": "active_translation_review_prompt_id",
+    "comic_story": "active_comic_story_prompt_id",
+    "comic_terms": "active_comic_terms_prompt_id",
+    "comic_translation": "active_comic_translation_prompt_id",
 }
 
 ACTIVE_MODEL_FIELD_BY_KIND = {
@@ -56,8 +59,10 @@ def _expect_kind(payload: Mapping[str, object]) -> PromptKind:
         return PromptKind.GLOSSARY_REVIEW
     if raw == "translation_review":
         return PromptKind.TRANSLATION_REVIEW
+    if raw in ("comic_story", "comic_terms", "comic_translation"):
+        return PromptKind(raw)
     raise BridgeError.invalid_argument(
-        "kind must be 'translation', 'glossary', 'glossary_review', or 'translation_review'.",
+        f"kind must be one of: {', '.join(kind.value for kind in PromptKind)}.",
         field="kind",
     )
 
@@ -69,7 +74,9 @@ def _default_id(kind: PromptKind) -> str:
         return DEFAULT_GLOSSARY_PRESET_ID
     if kind is PromptKind.TRANSLATION_REVIEW:
         return DEFAULT_TRANSLATION_REVIEW_PRESET_ID
-    return DEFAULT_GLOSSARY_REVIEW_PRESET_ID
+    if kind is PromptKind.GLOSSARY_REVIEW:
+        return DEFAULT_GLOSSARY_REVIEW_PRESET_ID
+    return default_preset(kind).id
 
 
 def _summary(preset: PromptPreset) -> dict[str, object]:
@@ -111,7 +118,7 @@ def _resolve_active_thinking_level(
     gone. The caller treats ``None`` as 'no clamp; honor the
     requested flag'."""
 
-    field = ACTIVE_MODEL_FIELD_BY_KIND[kind]
+    field = ACTIVE_MODEL_FIELD_BY_KIND.get(kind, ACTIVE_MODEL_FIELD_BY_KIND[PromptKind.TRANSLATION])
     settings = settings_store.load_all()
     profile_id = getattr(settings.app, field)
     if not isinstance(profile_id, str) or not profile_id:

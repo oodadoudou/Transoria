@@ -21,11 +21,7 @@ interface KindSlice {
   loadError: BridgeError | null;
 }
 
-interface PromptPresetsState {
-  translation: KindSlice;
-  glossary: KindSlice;
-  glossary_review: KindSlice;
-  translation_review: KindSlice;
+interface PromptPresetsState extends Record<PromptKind, KindSlice> {
   mutationError: BridgeError | null;
 
   hydrate: (kind: PromptKind) => Promise<void>;
@@ -62,6 +58,9 @@ const ACTIVE_PROMPT_FIELD: Record<PromptKind, keyof AppSettings> = {
   glossary: "active_glossary_prompt_id",
   glossary_review: "active_glossary_review_prompt_id",
   translation_review: "active_translation_review_prompt_id",
+  comic_story: "active_comic_story_prompt_id",
+  comic_terms: "active_comic_terms_prompt_id",
+  comic_translation: "active_comic_translation_prompt_id",
 };
 
 function asBridgeError(error: unknown): BridgeError {
@@ -113,6 +112,9 @@ export const usePromptPresetsStore = create<PromptPresetsState>((set, get) => {
     glossary: { ...emptySlice },
     glossary_review: { ...emptySlice },
     translation_review: { ...emptySlice },
+    comic_story: { ...emptySlice },
+    comic_terms: { ...emptySlice },
+    comic_translation: { ...emptySlice },
     mutationError: null,
 
     hydrate: async (kind) => {
@@ -174,12 +176,7 @@ export const usePromptPresetsStore = create<PromptPresetsState>((set, get) => {
       set({ mutationError: null });
       try {
         await promptsBridge.delete(id);
-        await Promise.all([
-          refresh("translation"),
-          refresh("glossary"),
-          refresh("glossary_review"),
-          refresh("translation_review"),
-        ]);
+        await Promise.all((Object.keys(ACTIVE_PROMPT_FIELD) as PromptKind[]).map(refresh));
         return true;
       } catch (error) {
         set({ mutationError: asBridgeError(error) });

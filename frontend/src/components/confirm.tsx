@@ -1,14 +1,7 @@
 import { useEffect } from "react";
-import { create } from "zustand";
 import { useMessages } from "@/locales";
 import { ConfirmDialog } from "./ConfirmDialog";
-
-interface Question {
-  body: string;
-  answer: (confirmed: boolean) => void;
-}
-
-const useQuestion = create<{ question: Question | null }>(() => ({ question: null }));
+import { useQuestion } from "./confirmQuestion";
 
 /** In-app replacement for `window.confirm`; a newer question cancels an open one. */
 export function askConfirm(body: string): Promise<boolean> {

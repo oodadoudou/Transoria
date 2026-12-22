@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -225,6 +226,50 @@ def test_sessions_are_listed_renamed_continued_and_deleted_in_batches(tmp_path: 
 
     assert sorted(env.call("delete", {"session_ids": [first, second, "missing"]})["deleted"]) == sorted([first, second])
     assert env.call("sessions")["sessions"] == []
+
+
+def test_deleting_a_chat_leaves_nothing_on_disk_even_when_it_is_damaged(tmp_path: Path) -> None:
+    env = _env(tmp_path, QueuedTransport(responses=[_text_reply("好的。"), _text_reply("嗯。")]))
+    whole, damaged = env.send("看看"), env.send("第二个")
+    root = next(path.parent for path in tmp_path.rglob(whole) if path.is_dir())
+    (root / whole / "blobs").mkdir(exist_ok=True)
+    (root / whole / "blobs" / "old").write_text("x")
+    env.reopen()
+    (root / damaged / "session.json").unlink()
+    (root / damaged / "session.json").mkdir()
+
+    assert sorted(env.call("delete", {"session_ids": [whole, damaged]})["deleted"]) == sorted([whole, damaged])
+    assert list(root.iterdir()) == []
+
+
+def test_a_chat_with_a_file_in_use_stays_listed_until_all_of_it_is_gone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path, QueuedTransport(responses=[_text_reply("好的。")]))
+    session_id = env.send("看看")
+    unlink = Path.unlink
+
+    def in_use(path: Path, *args: object, **kwargs: object) -> None:
+        if path.suffix == ".jsonl":
+            raise PermissionError("in use")
+        unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", in_use)
+        assert env.call("delete", {"session_ids": [session_id]})["deleted"] == []
+    assert [item["session_id"] for item in env.call("sessions")["sessions"]] == [session_id]
+    assert env.call("delete", {"session_ids": [session_id]})["deleted"] == [session_id]
+
+
+def test_remains_that_no_list_shows_are_cleared_at_the_next_start(tmp_path: Path) -> None:
+    env = _env(tmp_path, QueuedTransport(responses=[_text_reply("好的。")]))
+    kept = env.send("看看")
+    root = next(path.parent for path in tmp_path.rglob(kept) if path.is_dir())
+    for name in ("0123456789ab", "ba9876543210", "别的"):
+        (root / name).mkdir()
+        (root / name / "job.json").write_text("{}")
+    for name in (kept, "0123456789ab", "别的"):
+        os.utime(root / name, (0, 0))
+    env.reopen()
+    assert sorted(path.name for path in root.iterdir()) == sorted([kept, "ba9876543210", "别的"])
 
 
 def test_stop_cancels_the_running_request(tmp_path: Path) -> None:

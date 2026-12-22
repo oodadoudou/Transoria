@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from transoria.bridge import BridgeError, build_default_router
+from transoria.workflows.comic.component import ComponentInstaller
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CLIENT_TS = REPO_ROOT / "frontend" / "src" / "bridge" / "client.ts"
@@ -133,6 +134,44 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "proofreading.review_segments",
     "proofreading.review_suggestions",
     "proofreading.resolve_review_suggestions",
+    "comic.environment",
+    "comic.component_install",
+    "comic.component_cancel",
+    "comic.open",
+    "comic.made_from",
+    "comic.choose_books",
+    "comic.list",
+    "comic.configure",
+    "comic.defaults",
+    "comic.set_defaults",
+    "comic.set_image_model",
+    "comic.remember",
+    "comic.plan",
+    "comic.start",
+    "comic.stop",
+    "comic.delete",
+    "comic.export",
+    "comic.snapshot",
+    "comic.texts",
+    "comic.export_texts",
+    "comic.import_texts",
+    "comic.terms",
+    "comic.extract_terms",
+    "comic.set_terms",
+    "comic.adopt_terms",
+    "comic.drop_terms",
+    "comic.read_request_events",
+    "comic.page",
+    "comic.picture",
+    "comic.edit",
+    "comic.replace_texts",
+    "comic.undo_replace",
+    "comic.redo",
+    "comic.add_box",
+    "comic.move_box",
+    "comic.remove_boxes",
+    "comic.add_person",
+    "comic.keep_originals",
     "assistant.send",
     "assistant.poll",
     "assistant.stop",
@@ -294,7 +333,12 @@ EXPECTED_METHODS: tuple[str, ...] = (
 @pytest.fixture(scope="module")
 def router(tmp_path_factory: pytest.TempPathFactory):
     cache_root = tmp_path_factory.mktemp("contract-cache")
-    return build_default_router(cache_root=cache_root)
+    with pytest.MonkeyPatch.context() as patch:
+        # Calling every method must not start a real download.
+        patch.setattr(ComponentInstaller, "install", ComponentInstaller.state)
+        yield build_default_router(cache_root=cache_root)
+
+
 # Test 1 — backend exposes exactly the contract surface
 
 
@@ -332,7 +376,8 @@ def test_backend_registers_full_contract(router):
     # 1 added for optional assistant.draft_relations.
     # 1 added for isolated assistant discussions.
     # 1 added for live per-book relation updates.
-    assert len(actual) == 234
+    # 37 added for comic jobs.
+    assert len(actual) == 272
 
 
 # Test 2 — frontend bridge wraps every backend method
@@ -511,6 +556,50 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
     "assistant.send": {"message": "check names"},
     "assistant.poll": {"session_id": "nope"},
     "assistant.stop": {"session_id": "nope"},
+    "comic.environment": {},
+    "comic.component_install": {},
+    "comic.component_cancel": {},
+    "comic.open": {"path": "/nope"},
+    "comic.made_from": {"paths": ["/nope"]},
+    "comic.choose_books": {"task_id": "nope", "books": []},
+    "comic.list": {},
+    "comic.configure": {"task_id": "nope", "settings": {}},
+    "comic.defaults": {},
+    "comic.set_defaults": {"defaults": {}},
+    "comic.set_image_model": {"profile_id": "", "model_id": ""},
+    "comic.remember": {"task_id": "nope", "place": {}},
+    "comic.plan": {"task_id": "nope", "plan": {"stages": {}}},
+    "comic.start": {"task_id": "nope"},
+    "comic.stop": {"task_id": "nope"},
+    "comic.delete": {"task_id": "nope"},
+    "comic.export": {"task_id": "nope", "folder": "/nope"},
+    "comic.snapshot": {"task_id": "nope"},
+    "comic.texts": {"task_id": "nope"},
+    "comic.export_texts": {"task_id": "nope", "path": "/nope/a.xlsx"},
+    "comic.import_texts": {"task_id": "nope", "path": "/nope/a.xlsx"},
+    "comic.terms": {"task_id": "nope"},
+    "comic.extract_terms": {"task_id": "nope"},
+    "comic.set_terms": {"task_id": "nope", "entries": [{"src": "a", "dst": "b"}]},
+    "comic.adopt_terms": {"task_id": "nope", "entries": []},
+    "comic.drop_terms": {"task_id": "nope", "names": ["a"]},
+    "comic.read_request_events": {"task_id": "nope"},
+    "comic.page": {"task_id": "nope", "path": "1.png"},
+    "comic.picture": {"task_id": "nope", "path": "1.png", "result": False, "width": 100},
+    "comic.edit": {"task_id": "nope", "regions": [{"canvas_id": "1", "region_id": "1"}], "changes": {}},
+    "comic.replace_texts": {
+        "task_id": "nope",
+        "regions": [{"canvas_id": "a", "region_id": "b"}],
+        "result": "translation",
+        "old": "a",
+        "new": "b",
+    },
+    "comic.undo_replace": {"task_id": "nope"},
+    "comic.redo": {"task_id": "nope", "regions": [{"canvas_id": "1", "region_id": "1"}], "result": "patch"},
+    "comic.add_box": {"task_id": "nope", "path": "1.png", "box": [0, 0, 9, 9]},
+    "comic.move_box": {"task_id": "nope", "path": "1.png", "region": {"canvas_id": "1", "region_id": "1"}},
+    "comic.remove_boxes": {"task_id": "nope", "regions": [{"canvas_id": "1", "region_id": "1"}]},
+    "comic.add_person": {"task_id": "nope", "name": "a"},
+    "comic.keep_originals": {"task_id": "nope"},
     "assistant.sessions": {},
     "assistant.rename": {"session_id": "nope", "title": "x"},
     "assistant.delete": {"session_ids": []},

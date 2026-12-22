@@ -4,6 +4,7 @@ export type ModuleId =
   | "model"
   | "translation"
   | "glossary"
+  | "comic"
   | "assistant"
   | "general-tools"
   | "app-settings";
@@ -48,12 +49,15 @@ export type AppSettingsPage = "general";
 
 export type AssistantPage = "chat";
 
+export type ComicPage = "main" | "settings";
+
 export type ModelPage = "general";
 
 export type Route =
   | { module: "model"; page: ModelPage }
   | { module: "translation"; page: TranslationPage }
   | { module: "glossary"; page: GlossaryPage }
+  | { module: "comic"; page: ComicPage }
   | { module: "assistant"; page: AssistantPage }
   | { module: "general-tools"; page: GeneralToolsPage }
   | { module: "app-settings"; page: AppSettingsPage };
@@ -73,6 +77,8 @@ export function defaultPageFor(module: ModuleId): Route {
       return { module: "translation", page: "run" };
     case "glossary":
       return { module: "glossary", page: "run" };
+    case "comic":
+      return { module: "comic", page: "main" };
     case "assistant":
       return { module: "assistant", page: "chat" };
     case "general-tools":
@@ -137,6 +143,8 @@ function coerceRoute(value: unknown): Route {
         return { module: "glossary", page: candidate.page as GlossaryPage };
       }
       return { module: "glossary", page: "run" };
+    case "comic":
+      return { module: "comic", page: candidate.page === "settings" ? "settings" : "main" };
     case "assistant":
       return { module: "assistant", page: "chat" };
     case "general-tools":

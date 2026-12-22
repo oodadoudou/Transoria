@@ -11,6 +11,7 @@ import threading
 import time
 import zipfile
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -44,6 +45,8 @@ RECHECKS_FILE = "rechecks.json"
 REVIEW_LOG_FILE = "review-requests.jsonl"
 _REVIEW_LOG_LOCK = threading.Lock()
 BLOBS_DIRNAME = "blobs"
+_SESSION_ID = re.compile(r"[0-9a-f]{12}")
+_ABANDONED_SECONDS = 3600
 
 
 def _legacy_alignment_end(item: Mapping[str, object]) -> str:
@@ -517,9 +520,30 @@ class SessionStore:
         return None
 
     def delete(self, session_id: str) -> None:
+        directory = self.directory(session_id)
+        listed_by = {META_FILE, SESSION_FILE}
+        for path in directory.iterdir() if directory.is_dir() else ():
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            elif path.name not in listed_by:
+                with suppress(OSError):
+                    path.unlink()
+        # A file still in use keeps the chat in the list, or nobody could ever delete the rest.
+        if directory.is_dir() and any(path.name not in listed_by for path in directory.iterdir()):
+            raise StorageError(f"Cannot delete {session_id}")
         with self._lock:
             self._live.pop(session_id, None)
-        shutil.rmtree(self.directory(session_id), ignore_errors=True)
+        if directory.is_dir():
+            shutil.rmtree(directory)
+
+    def drop_abandoned(self) -> None:
+        """Remains of chats that are in no list, because they were never saved or only deleted in part."""
+        for path in self.root.iterdir() if self.root.is_dir() else ():
+            with suppress(OSError):
+                is_listed = any((path / name).exists() for name in (META_FILE, SESSION_FILE))
+                is_old = time.time() - path.stat().st_mtime > _ABANDONED_SECONDS
+                if _SESSION_ID.fullmatch(path.name) and path.is_dir() and not is_listed and is_old:
+                    shutil.rmtree(path)
 
     @staticmethod
     def _stamp(path: Path) -> tuple[int, ...] | None:

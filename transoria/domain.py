@@ -140,6 +140,7 @@ class TaskKind(str, Enum):
     EPUB_MERGE = "epub_merge"
     EPUB_CONVERT = "epub_convert"
     TXT_TO_EPUB = "txt_to_epub"
+    COMIC = "comic"
 
 
 @dataclass(frozen=True)

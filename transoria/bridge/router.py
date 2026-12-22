@@ -158,6 +158,9 @@ def build_default_router(
     from transoria.bridge.handlers.txt_to_epub import (  # noqa: PLC0415
         register as register_txt_to_epub,
     )
+    from transoria.bridge.comic_service import ComicService  # noqa: PLC0415
+    from transoria.bridge.handlers.comic import register as register_comic  # noqa: PLC0415
+    from transoria.workflows.comic.component import ComponentInstaller  # noqa: PLC0415
     from transoria.bridge.handlers.settings import (  # noqa: PLC0415
         default_store,
         register as register_settings,
@@ -231,6 +234,19 @@ def build_default_router(
         on_selection_changed=task_service.selection_changed,
         on_selection_invalidated=task_service.selection_invalidated,
     )
+    comic_service = ComicService(
+        cache=task_cache,
+        registry=task_registry,
+        profile_store=profile_store,
+        llm_client_factory=proxy_aware_factory,
+        cache_root=cache_root,
+        installer=ComponentInstaller(
+            cache_root.absolute() / "comic_component",
+            proxy=lambda: settings_store.load_all().app.proxy_url,
+        ),
+    )
+    register_comic(router, service=comic_service)
+
     def _allowed_dialog_roots() -> list[Path]:
         # Restrict open_directory / reveal_file to the user's
         # configured output folders so the bridge can't be coerced
@@ -239,7 +255,7 @@ def build_default_router(
             settings = settings_store.load_all()
         except Exception:  # noqa: BLE001
             return [cache_root]
-        roots: list[Path] = [cache_root]
+        roots: list[Path] = [cache_root, *comic_service.exported_paths()]
         for folder in (
             settings.translation.output_folder,
             settings.glossary.output_folder,

@@ -55,6 +55,18 @@ function ToastCard({
           <span className={styles.detail}>{toast.detail}</span>
         ) : null}
       </div>
+      {toast.action ? (
+        <button
+          type="button"
+          className={styles.action}
+          onClick={() => {
+            toast.action?.run();
+            onClose();
+          }}
+        >
+          {toast.action.label}
+        </button>
+      ) : null}
       <button
         type="button"
         className={styles.close}

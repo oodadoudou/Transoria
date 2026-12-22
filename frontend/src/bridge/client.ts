@@ -38,6 +38,7 @@ import type {
   ModelProfileDraft,
   ModelTestResult,
   InlineProbeCredentials,
+  Language,
   ModuleSettings,
   ProviderTemplate,
   ProbeContinuable,
@@ -2056,5 +2057,356 @@ export const updatesBridge = {
       suggested_filename: suggestedFilename,
       target_version: targetVersion,
     });
+  },
+};
+
+export type ComicLayout = "paged" | "strip";
+export type ComicStatus = "pending" | "running" | "stopping" | "stopped" | "completed" | "failed";
+export type ComicStep = "open" | "find" | "read" | "story" | "terms" | "translate" | "check" | "shorten" | "erase" | "paint";
+/** The steps a person can choose a model for and stop after. */
+export type ComicStage = "read" | "story" | "terms" | "translate";
+export type ComicBox = [number, number, number, number];
+
+/** An empty model means the translation model, an empty prompt the usual one. */
+export interface ComicStagePlan {
+  profile_id: string;
+  prompt_id: string;
+  pause: boolean;
+}
+
+export interface ComicPlan {
+  profile_id: string;
+  paint: boolean;
+  /** Read the translation again in its context. */
+  check: boolean;
+  /** Empty means the translation model. */
+  check_model: string;
+  /** The translation prompt as rewritten for this comic; empty means the chosen preset as it is. */
+  prompt: string;
+  stages: Record<ComicStage, ComicStagePlan>;
+}
+
+export interface ComicSettings {
+  source_language: Language;
+  target_language: Language;
+  layout: ComicLayout;
+  right_to_left: boolean;
+}
+
+export type ComicLanguages = Pick<ComicSettings, "source_language" | "target_language">;
+
+/** What a new comic starts with. */
+export interface ComicDefaults extends ComicLanguages {
+  plan: ComicPlan;
+}
+
+export interface ComicPage {
+  path: string;
+  chapter: string;
+  /** The book it belongs to. */
+  book: string;
+  width: number;
+  height: number;
+  editable: boolean;
+  issues: number;
+}
+
+/** One of several comics in a job, named by where it is inside the opened folder. */
+export interface ComicBook {
+  id: string;
+  title: string;
+  kind: "folder" | "epub" | "pdf" | "pictures";
+  pages: number;
+  /** To be translated. */
+  chosen: boolean;
+  /** Why it could not be opened or exported. */
+  error: string;
+  exported: string;
+  kept_pages: number[];
+  texts: number;
+  todo: number;
+  issues: number;
+  not_erased: number;
+  /** Translated to the end. */
+  ready: boolean;
+}
+
+/** Where a person was in a comic. */
+export interface ComicPosition {
+  screen: "confirm" | "texts" | "terms" | "translation" | "export";
+  book: string;
+  /** The page shown last in each book; a comic that is no collection has only "". */
+  pages: Record<string, string>;
+}
+
+export interface ComicSnapshot {
+  task_id: string;
+  title: string;
+  source: string;
+  source_kind: "folder" | "epub" | "pdf" | "pictures" | "library";
+  /** Pages of a PDF with something that cannot be translated. */
+  kept_pages: number[];
+  status: ComicStatus;
+  progress: { step: ComicStep; done: number; total: number; book: string } | null;
+  /** What the run was asked for; empty while nothing runs. */
+  run: "all" | "trial" | "part" | "";
+  /** Another run would do something. */
+  waiting: boolean;
+  error: string;
+  exported: string;
+  export_folder: string;
+  /** An export runs beside the job. */
+  exporting: { done: number; total: number } | null;
+  export_error: string;
+  /** Empty when there is nothing to switch between. */
+  books: ComicBook[];
+  plan: ComicPlan;
+  /** After a trial it waits for the person to like it. */
+  paused_at: ComicStage | "trial" | "";
+  /** The first scenes can be translated alone, for the first time or again. */
+  can_try: boolean;
+  /** Seconds. */
+  spent: Partial<Record<ComicStep, number>>;
+  counts: Partial<Record<"texts" | "unsure" | "terms" | "translated" | "made" | "unread" | "unchecked", number>>;
+  revision: string;
+  layout: ComicLayout;
+  settings: ComicSettings | null;
+  /** Until the comic has settings. */
+  suggested: ComicLanguages | null;
+  place: ComicPosition | null;
+  pages: ComicPage[];
+  people: { id: string; name: string; about: string }[];
+}
+
+export interface ComicRegion {
+  canvas_id: string;
+  region_id: string;
+  kind: string;
+  source_text: string;
+  translation: string;
+  speaker: string;
+  /** False until the story was read this far; an empty speaker then says nothing yet. */
+  speaker_looked_for: boolean;
+  /** The model did not read this scene, so nobody knows who speaks. */
+  speaker_unread: boolean;
+  keep_original: boolean;
+  translated: boolean;
+  /** Already in the target language: `translation` is what the picture says, and nothing is done to it. */
+  as_it_is: boolean;
+  /** Typed by a person. */
+  typed: boolean;
+  wish: string;
+  face: string;
+  /** Percent of the usual size. */
+  size: number;
+  /** Why the translation was changed after it was made. */
+  note: "" | "corrected" | "too_long";
+  history: string[];
+  terms: { src: string; dst: string }[];
+  /** Its picture is being made right now. */
+  painting: boolean;
+  /** Asked for, and waiting for its turn. */
+  queued: boolean;
+  issues: string[];
+}
+
+/** `box` is where the original text is, `area` where the translation goes. */
+export type ComicPageRegion = ComicRegion & { box: ComicBox; area: ComicBox };
+export type ComicText = ComicRegion & { page: string };
+export type ComicChanges = Partial<
+  Pick<ComicRegion, "kind" | "source_text" | "translation" | "speaker" | "keep_original" | "face" | "size" | "wish">
+>;
+export type ComicPlace = Pick<ComicRegion, "canvas_id" | "region_id">;
+
+export interface ComicTerm {
+  src: string;
+  dst: string;
+  kind: string;
+  note: string;
+  /** Kind and note as one text, the way glossaries keep them. */
+  info: string;
+  /** Written or confirmed by a person. */
+  decided: boolean;
+  places: ComicPlace[];
+}
+
+export type ComicTermEntry = Pick<ComicTerm, "src" | "dst" | "kind" | "note">;
+
+export interface ComicJob {
+  task_id: string;
+  title: string;
+  status: ComicStatus;
+  updated_at: string;
+  /** How many books are to be translated, and how many are; 0 for a single comic. */
+  books: number;
+  ready: number;
+}
+
+export interface ComicImageModel {
+  /** Whose address and key are used. */
+  profile_id: string;
+  model_id: string;
+}
+
+export interface ComicEnvironment {
+  component: {
+    state: "unavailable" | "missing" | "downloading" | "installing" | "stopping" | "ready";
+    size: number;
+    done: number;
+    error: "" | "download_failed" | "damaged" | "disk_full" | "cannot_install" | "bad_proxy" | "other_app" | "wrong_file";
+    /** The same file in several places, for a browser. */
+    links: string[];
+  };
+  /** The image model that can be used now. */
+  painter: string | null;
+  /** What was chosen, also when its key is gone. */
+  image_model: ComicImageModel | null;
+  faces: string[];
+}
+
+const places = (regions: ComicPlace[]) => regions.map(({ canvas_id, region_id }) => ({ canvas_id, region_id }));
+
+export const comicBridge = {
+  environment(): Promise<ComicEnvironment> {
+    return call("comic.environment");
+  },
+  setImageModel(model: ComicImageModel | null): Promise<ComicEnvironment> {
+    return call("comic.set_image_model", model ?? { profile_id: "", model_id: "" });
+  },
+  /** With a path it installs that downloaded file instead of downloading one. */
+  installComponent(path = ""): Promise<ComicEnvironment> {
+    return call("comic.component_install", { path });
+  },
+  cancelComponent(): Promise<ComicEnvironment> {
+    return call("comic.component_cancel");
+  },
+  open(paths: string[]): Promise<ComicSnapshot> {
+    return call("comic.open", { paths });
+  },
+  /** The job these files were exported by. */
+  madeFrom(paths: string[]): Promise<{ job: { task_id: string; title: string } | null }> {
+    return call("comic.made_from", { paths });
+  },
+  chooseBooks(taskId: string, books: string[]): Promise<ComicSnapshot> {
+    return call("comic.choose_books", { task_id: taskId, books });
+  },
+  list(): Promise<{ jobs: ComicJob[] }> {
+    return call("comic.list");
+  },
+  /** After the start too: what was made for other languages is kept until they are chosen again. */
+  configure(taskId: string, settings: ComicSettings): Promise<ComicSnapshot> {
+    return call("comic.configure", { task_id: taskId, settings });
+  },
+  remember(taskId: string, place: ComicPosition): Promise<Record<string, never>> {
+    return call("comic.remember", { task_id: taskId, place });
+  },
+  defaults(): Promise<ComicDefaults> {
+    return call("comic.defaults");
+  },
+  setDefaults(defaults: ComicDefaults): Promise<ComicDefaults> {
+    return call("comic.set_defaults", { defaults });
+  },
+  plan(taskId: string, plan: ComicPlan): Promise<ComicSnapshot> {
+    return call("comic.plan", { task_id: taskId, plan });
+  },
+  start(taskId: string, trial = false): Promise<ComicSnapshot> {
+    return call("comic.start", { task_id: taskId, trial });
+  },
+  stop(taskId: string): Promise<ComicSnapshot> {
+    return call("comic.stop", { task_id: taskId });
+  },
+  remove(taskId: string): Promise<{ task_id: string }> {
+    return call("comic.delete", { task_id: taskId });
+  },
+  export(taskId: string, folder: string, books?: string[]): Promise<ComicSnapshot> {
+    return call("comic.export", { task_id: taskId, folder, books });
+  },
+  snapshot(taskId: string): Promise<ComicSnapshot> {
+    return call("comic.snapshot", { task_id: taskId });
+  },
+  texts(taskId: string, book?: string): Promise<{ items: ComicText[] }> {
+    return call("comic.texts", { task_id: taskId, book });
+  },
+  exportTexts(taskId: string, path: string): Promise<{ path: string; count: number }> {
+    return call("comic.export_texts", { task_id: taskId, path });
+  },
+  importTexts(taskId: string, path: string): Promise<ComicSnapshot & { changed: number }> {
+    return call("comic.import_texts", { task_id: taskId, path });
+  },
+  terms(taskId: string): Promise<{ items: ComicTerm[] }> {
+    return call("comic.terms", { task_id: taskId });
+  },
+  extractTerms(taskId: string): Promise<ComicSnapshot> {
+    return call("comic.extract_terms", { task_id: taskId });
+  },
+  /** Without `decided`, a later search may still change what kind of term it is. */
+  setTerms(taskId: string, entries: ComicTermEntry[], decided = true): Promise<ComicSnapshot> {
+    return call("comic.set_terms", { task_id: taskId, entries, decided });
+  },
+  /** Takes over the entries whose original this comic mentions. */
+  adoptTerms(
+    taskId: string,
+    entries: { src: string; dst: string; info: string; regex: boolean; enabled: boolean }[],
+  ): Promise<ComicSnapshot & { used: number }> {
+    return call("comic.adopt_terms", { task_id: taskId, entries });
+  },
+  dropTerms(taskId: string, names: string[]): Promise<ComicSnapshot> {
+    return call("comic.drop_terms", { task_id: taskId, names });
+  },
+  readRequestEvents(taskId: string, query: RequestLogQuery = {}): Promise<RequestLogResult> {
+    return call("comic.read_request_events", { task_id: taskId, ...query });
+  },
+  page(taskId: string, path: string): Promise<{ path: string; error: string; regions: ComicPageRegion[] }> {
+    return call("comic.page", { task_id: taskId, path });
+  },
+  picture(taskId: string, path: string, result: boolean, width: number): Promise<{ data_url: string }> {
+    return call("comic.picture", { task_id: taskId, path, result, width });
+  },
+  edit(taskId: string, regions: ComicPlace[], changes: ComicChanges): Promise<ComicSnapshot> {
+    return call("comic.edit", { task_id: taskId, regions: places(regions), changes });
+  },
+  /** Makes one result of these texts again at once. Without a wish the earlier one stays. */
+  /** One wording for another; `withTerms` also changes how the terms are written. */
+  replaceTexts(
+    taskId: string,
+    regions: ComicPlace[],
+    result: "source_text" | "translation",
+    old: string,
+    now: string,
+    withTerms: boolean,
+  ): Promise<ComicSnapshot & { replaced: number; terms: number }> {
+    return call("comic.replace_texts", { task_id: taskId, regions: places(regions), result, old, new: now, with_terms: withTerms });
+  },
+  /** Takes the last replacement back, except where something was written since. */
+  undoReplace(taskId: string): Promise<ComicSnapshot> {
+    return call("comic.undo_replace", { task_id: taskId });
+  },
+  redo(
+    taskId: string,
+    regions: ComicPlace[],
+    result: "source_text" | "translation" | "patch",
+    wish?: string,
+  ): Promise<ComicSnapshot> {
+    return call("comic.redo", { task_id: taskId, regions: places(regions), result, wish });
+  },
+  addBox(taskId: string, path: string, box: ComicBox): Promise<ComicSnapshot & { added: ComicPlace }> {
+    return call("comic.add_box", { task_id: taskId, path, box });
+  },
+  moveBox(
+    taskId: string,
+    region: ComicPlace,
+    path: string,
+    to: { box: ComicBox } | { area: ComicBox },
+  ): Promise<ComicSnapshot> {
+    return call("comic.move_box", { task_id: taskId, region: places([region])[0], path, ...to });
+  },
+  removeBoxes(taskId: string, regions: ComicPlace[], removed: boolean): Promise<ComicSnapshot> {
+    return call("comic.remove_boxes", { task_id: taskId, regions: places(regions), removed });
+  },
+  addPerson(taskId: string, name: string): Promise<ComicSnapshot & { person: string }> {
+    return call("comic.add_person", { task_id: taskId, name });
+  },
+  keepOriginals(taskId: string, book?: string): Promise<ComicSnapshot> {
+    return call("comic.keep_originals", { task_id: taskId, book });
   },
 };

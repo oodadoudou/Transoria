@@ -1,6 +1,7 @@
 import { List, RefreshCw, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  comicBridge,
   glossaryBridge,
   glossaryReviewBridge,
   translationBridge,
@@ -19,7 +20,7 @@ import { ModalOverlay } from "@/components/ModalOverlay";
 import { classifyFailure } from "./failureType";
 import styles from "./RequestLogPanel.module.css";
 
-type RequestLogKind = "translation" | "glossary" | "glossary_review";
+type RequestLogKind = "translation" | "glossary" | "glossary_review" | "comic";
 
 const LIMIT = 200;
 
@@ -27,6 +28,7 @@ const BRIDGES = {
   translation: translationBridge,
   glossary: glossaryBridge,
   glossary_review: glossaryReviewBridge,
+  comic: comicBridge,
 } as const;
 
 function isTerminalTaskStatus(status: TaskStatus | null | undefined): boolean {
@@ -113,6 +115,15 @@ export function RequestLogPanel({
   const loadSequenceRef = useRef(0);
   const copyFeedbackTimerRef = useRef<number | null>(null);
 
+  const { read, story, terms, translate, check, shorten } = messages.comic.stages;
+  const titles: Record<string, string> = {
+    "comic reading": read,
+    "comic story": story,
+    "comic terms": terms,
+    "comic translation": translate,
+    "comic check": check,
+    "comic shortening": shorten,
+  };
   const statusLabels = useMemo(
     () => ({
       running: copy.statusRunning,
@@ -349,7 +360,7 @@ export function RequestLogPanel({
                       <tbody>
                         {events.map((event) => {
                           const isExpanded = Boolean(expanded[event.request_id]);
-                          const requestTitle = event.label || event.subtask_id;
+                          const requestTitle = titles[event.label ?? ""] || event.label || event.subtask_id;
                           const responseText =
                             event.response_text || event.partial_response_text || "";
                           const errorText = event.error || "";

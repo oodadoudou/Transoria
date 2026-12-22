@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from build_comic_component import require_component
+
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND_DIR = ROOT / "frontend"
@@ -64,6 +66,7 @@ REQUIRED_RUNTIME_IMPORTS = (
     "html5lib",
     "httpx",
     "openpyxl",
+    "pypdf",
     "PIL",
     "regex",
     "tinycss2",
@@ -120,6 +123,7 @@ def main() -> None:
     _require_pyinstaller()
     _require_runtime_imports()
     _note_unbundled_local_state()
+    require_component()
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)

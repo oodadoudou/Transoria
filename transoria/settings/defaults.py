@@ -38,6 +38,9 @@ class AppSettings:
     active_glossary_prompt_id: str | None = None
     active_glossary_review_prompt_id: str | None = None
     active_translation_review_prompt_id: str | None = None
+    active_comic_story_prompt_id: str | None = None
+    active_comic_terms_prompt_id: str | None = None
+    active_comic_translation_prompt_id: str | None = None
     # Latest release tag the user clicked "later" or "update now" on.
     # The startup update prompt suppresses itself until ``latest_version``
     # diverges from this value, so a confirmed-or-dismissed release
@@ -48,6 +51,8 @@ class AppSettings:
     # "Don't show again".
     workflow_next_step_dismissed: bool = False
     first_run_onboarding_dismissed: bool = False
+    # Pages whose first-run tour has been shown; it never comes back by itself.
+    comic_tour_seen: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -227,6 +232,8 @@ _GLOSSARY_REVIEW_TUPLE_STRING_FIELDS: frozenset[str] = frozenset(
     {"selected_reference_paths"}
 )
 
+_APP_TUPLE_STRING_FIELDS: frozenset[str] = frozenset({"comic_tour_seen"})
+
 
 def default_module_settings(
     module: SettingsModule,
@@ -379,7 +386,7 @@ def _coerce(
     if (
         key in _GLOSSARY_REVIEW_TUPLE_STRING_FIELDS
         and isinstance(current, GlossaryReviewSettings)
-    ):
+    ) or (key in _APP_TUPLE_STRING_FIELDS and isinstance(current, AppSettings)):
         if not isinstance(value, (list, tuple)):
             raise ValueError(
                 f"Field {key!r} expects a list of strings, "
@@ -429,6 +436,7 @@ __all__ = [
     "ReplacementSettings",
     "SettingsModule",
     "TranslationSettings",
+    "_APP_TUPLE_STRING_FIELDS",
     "_ASSISTANT_LIST_OF_MAPPING_FIELDS",
     "_GLOSSARY_REVIEW_TUPLE_STRING_FIELDS",
     "_TRANSLATION_LIST_OF_MAPPING_FIELDS",

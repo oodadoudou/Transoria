@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "files": {
+    "darwin-arm64": {
+      "size": 60059900,
+      "unpacked_size": 166979241,
+      "sha256": "e6f52e55c46d4152c518de58cee38ff91596e813e59aca311506fae6934f85dd",
+      "min_macos": "14.0"
+    }
+  }
+}

@@ -12,6 +12,7 @@ import {
   type AssistantTermDecision,
   type AssistantUsage,
 } from "@/bridge";
+import { format, useMessages } from "@/locales";
 import { reloadGate } from "./reloadGate";
 
 const POLL_MS = 700;
@@ -59,6 +60,7 @@ export function useAssistantSession(onProposed: () => Promise<void>, onUncertain
   const [job, setJob] = useState<AssistantJobSnapshot | null>(null);
   const [ambiguousWorks, setAmbiguousWorks] = useState<AmbiguousWork[]>([]);
   const [termDecisions, setTermDecisions] = useState<AssistantTermDecision[]>([]);
+  const m = useMessages().assistant;
   const [error, setError] = useState<string | null>(null);
   const cursorRef = useRef(0);
   const activeSession = useRef<string | null>(null);
@@ -351,9 +353,11 @@ export function useAssistantSession(onProposed: () => Promise<void>, onUncertain
       const result = await run(() => assistantBridge.remove(ids));
       if (!result) return;
       const list = await refreshSessions();
+      const kept = ids.length - result.deleted.length;
+      if (kept > 0) setError(format(m.deleteFailed, { n: kept }));
       if (activeSession.current && result.deleted.includes(activeSession.current)) setSessionId(list[0]?.session_id ?? null);
     },
-    [run, refreshSessions, setSessionId],
+    [run, refreshSessions, setSessionId, m.deleteFailed],
   );
 
   const rename = useCallback(

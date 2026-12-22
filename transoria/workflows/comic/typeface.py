@@ -1,0 +1,340 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from glob import glob
+from itertools import pairwise
+from pathlib import Path
+from statistics import median
+
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
+
+from transoria.domain import Language
+from transoria.workflows.comic.stages import reached_from_edge
+
+
+MAX_FACES = 32
+PLAIN_FONTS = (
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/AssetsV2/com_apple_MobileAsset_Font*/*/AssetData/PingFang.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "C:/Windows/Fonts/msyh*.ttc",
+    "C:/Windows/Fonts/msjh*.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-*.ttc",
+)
+SERIF_FONTS = (
+    "/System/Library/Fonts/Supplemental/Songti.ttc",
+    "C:/Windows/Fonts/simsun.ttc",
+    "C:/Windows/Fonts/mingliu.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSerifCJK-*.ttc",
+)
+KAI_FONTS = (
+    "/System/Library/AssetsV2/com_apple_MobileAsset_Font*/*/AssetData/Kaiti.ttc",
+    "C:/Windows/Fonts/simkai.ttf",
+    "C:/Windows/Fonts/kaiu.ttf",
+)
+ROUND_FONTS = ("/System/Library/AssetsV2/com_apple_MobileAsset_Font*/*/AssetData/Yuanti.ttc",)
+STYLES = {"sans": PLAIN_FONTS, "serif": SERIF_FONTS, "kai": KAI_FONTS, "round": ROUND_FONTS}
+_REGIONS = {"SC": "SC", "GB": "SC", "YaHei": "SC", "SimSun": "SC", "TC": "TC", "JhengHei": "TC", "MingLiU": "TC", "KaiTi": "SC", "DFKai": "TC"}
+_FACE_SAMPLE = "国是有我道"
+
+# As parts of the font size: how tall a line's ink is, and how far each kind of letter moves the pen.
+_TALL_INK, _LATIN_INK = 0.92, 0.83
+_PEN = (
+    (re.compile(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]"), 0.92),
+    (re.compile(r"[\u3041-\u9fff]"), 1.0),
+    (re.compile(r"[^\W_]"), 0.6),
+    (re.compile(r"."), 0.32),
+)
+_GAP_INSIDE_A_LETTER = 0.22
+_LEAST_INK_PX = 0.6
+_BRIDGE = 0.15
+_DOT = 0.12
+_SERIF_BELOW = 0.77
+_SMALLEST_SERIF_PX = 16
+_SLANTS = (0.1, 0.17, 0.25)
+_SLANTED_FROM = 1.2
+_FEWEST_STROKES = 12
+_ADDS_UP = 1.6
+_FLAT = 5
+_MOST_LINES = 8
+_FEW_LETTERS = 3
+# Han letters are full of thin strokes and look lighter than Hangul or Latin ones with the same stems.
+_LIGHTER = 1.15
+_USUAL_STEM = 0.08
+_THINNEST_STEM = 0.045
+_STRONG_CONTRAST = 40
+_MOSTLY = 0.7
+_COLOUR_GRID = 4
+_HOLLOW_STEM = 0.04
+_FAINTEST_INK = 64
+_HAN_LANGUAGES = frozenset({Language.JAPANESE, Language.CHINESE_SIMPLIFIED, Language.CHINESE_TRADITIONAL})
+
+
+@dataclass(frozen=True)
+class Face:
+    path: Path
+    index: int = 0
+
+
+@dataclass(frozen=True)
+class Look:
+    """How the original letters are drawn; zero where it could not be measured."""
+
+    font_px: int = 0
+    stem: float = 0.0
+    serif: bool = False
+    slant: float = 0.0
+
+    @property
+    def is_hollow(self) -> bool:
+        return 0 < self.stem < _HOLLOW_STEM
+
+
+def read_look(strokes: Image.Image, text: str, language: Language) -> Look:
+    ink = _solid(strokes)
+    font_px = _font_px(ink, text, language)
+    upright, level = _widths(strokes), _widths(strokes.transpose(Image.Transpose.TRANSPOSE))
+    if not font_px or not any(map(str.isalnum, text)) or min(len(upright), len(level)) < _FEWEST_STROKES:
+        return Look(font_px)
+    stem = _typical(upright)
+    serif = font_px >= _SMALLEST_SERIF_PX and _typical(level) / stem < _SERIF_BELOW
+    return Look(font_px, stem / font_px, serif, _slant(ink))
+
+
+def removed_strokes(original: Image.Image, erased: Image.Image) -> tuple[Image.Image, Image.Image | None]:
+    """What the eraser took away is exactly the lettering: its letters, full strength 255, and any border around them."""
+    before, after = original.convert("L"), erased.convert("L")
+    found = (ImageChops.subtract(after, before), ImageChops.subtract(before, after))
+    letters, other = sorted(found, key=lambda image: ImageStat.Stat(image).sum[0], reverse=True)
+    if min(letters.getextrema()[1], other.getextrema()[1]) > _STRONG_CONTRAST:
+        letters, other = _full(letters), _full(other)
+        if _surrounds(letters, other):
+            return other, letters
+        return letters, other if _surrounds(other, letters) else None
+    if letters.getextrema()[1] <= _STRONG_CONTRAST:
+        # Red on an equally bright green shows in the colours only.
+        red, green, blue = ImageChops.difference(original.convert("RGB"), erased.convert("RGB")).split()
+        letters = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        if letters.getextrema()[1] <= _STRONG_CONTRAST:
+            return Image.new("L", letters.size), None
+    return _full(letters), None
+
+
+def _full(strokes: Image.Image) -> Image.Image:
+    strongest = strokes.getextrema()[1]
+    return strokes.point(lambda value: value * 255 // strongest) if strongest else strokes
+
+
+def _surrounds(outer: Image.Image, inner: Image.Image) -> bool:
+    enclosed = ImageChops.invert(reached_from_edge(ImageChops.invert(_solid(outer))))
+    within = ImageStat.Stat(ImageChops.multiply(_solid(inner), enclosed)).sum[0]
+    return within > _MOSTLY * ImageStat.Stat(_solid(inner)).sum[0]
+
+
+def inside_of(strokes: Image.Image, original: Image.Image, erased: Image.Image) -> Image.Image | None:
+    """What letters drawn as outlines enclose; None for thin letters, which enclose little or only background."""
+    ink = _solid(strokes)
+    gaps = ImageChops.invert(ink)
+    inside = ImageChops.subtract(gaps, reached_from_edge(gaps))
+    if ImageStat.Stat(inside).sum[0] < ImageStat.Stat(ink).sum[0]:
+        return None
+    painted = ImageStat.Stat(ImageChops.difference(original.convert("RGB"), erased.convert("RGB")), inside).mean
+    return inside if max(painted) > _STRONG_CONTRAST else None
+
+
+def ink_colours(original: Image.Image, strokes: Image.Image) -> Image.Image:
+    """A few colours by position, so that letters that shade from red to black still do."""
+    ink = _above(strokes, 200)
+    box = _above(strokes, _FAINTEST_INK).getbbox() or (0, 0, *ink.size)
+    rgb = original.convert("RGB")
+    usual = tuple(round(value) for value in ImageStat.Stat(rgb, ink).mean)
+    grid = Image.new("RGB", (_COLOUR_GRID, _COLOUR_GRID), usual)
+    width, height = box[2] - box[0], box[3] - box[1]
+    for index in range(_COLOUR_GRID * _COLOUR_GRID):
+        row, column = divmod(index, _COLOUR_GRID)
+        cell = (
+            box[0] + width * column // _COLOUR_GRID,
+            box[1] + height * row // _COLOUR_GRID,
+            box[0] + width * (column + 1) // _COLOUR_GRID,
+            box[1] + height * (row + 1) // _COLOUR_GRID,
+        )
+        if cell[0] >= cell[2] or cell[1] >= cell[3]:
+            continue
+        # One end of a gradient may be faint, so each part has its own idea of a full stroke.
+        part = strokes.crop(cell)
+        fullest = part.getextrema()[1]
+        if fullest > _FAINTEST_INK:
+            colour = ImageStat.Stat(rgb.crop(cell), _above(part, fullest * 4 // 5)).mean
+            grid.putpixel((column, row), tuple(round(value) for value in colour))
+    return grid
+
+
+def installed_styles(target: Language) -> tuple[str, ...]:
+    return tuple(style for style, patterns in STYLES.items() if _faces(patterns, target))
+
+
+def choose_face(look: Look, source: Language, target: Language, otherwise: Face, style: str = "") -> Face:
+    """The installed face whose strokes are as heavy as the original ones, of the `style` a person chose if any."""
+    chosen = _faces(STYLES[style], target) if style in STYLES else ()
+    faces = chosen or (_faces(SERIF_FONTS, target) if look.serif else ()) or _faces(PLAIN_FONTS, target)
+    faces = tuple(face for face in faces if _face_stem(face) >= _THINNEST_STEM)
+    wanted = (look.stem or _USUAL_STEM) * (1 if look.serif or source in _HAN_LANGUAGES else _LIGHTER)
+    return min(faces, key=lambda face: abs(_face_stem(face) - wanted), default=otherwise)
+
+
+def _font_px(ink: Image.Image, text: str, language: Language) -> int:
+    """From the height of the lines, or the width of the columns where that explains the text better."""
+    pens = [next(pen for kind, pen in _PEN if kind.match(char)) for char in text if not char.isspace()]
+    latin = not any(kind.match(char) for kind, _ in _PEN[:2] for char in text)
+    if (box := ink.getbbox()) and pens and set(text) <= set(".… "):
+        return round((box[3] - box[1]) / _DOT)
+    guesses = []
+    in_columns = [ink.transpose(Image.Transpose.TRANSPOSE)] if language in _HAN_LANGUAGES else []
+    for turned in (ink, *in_columns):
+        # Small readings printed beside the columns are close to them, but no part of them.
+        lines = _lines(turned, joins=turned is ink or len(pens) <= _FEW_LETTERS)
+        if not lines:
+            continue
+        if not pens:
+            return round(_line_height(lines) / _TALL_INK)
+        guess = _guess(turned, lines, sum(pens), latin)
+        if guess[0] >= _ADDS_UP:
+            # Lines that lean into each other look like one tall line.
+            top, bottom = lines[0][0], lines[-1][1]
+            for count in range(len(lines), min(_MOST_LINES, len(pens)) + 1):
+                step = (bottom - top) / count
+                even = [(round(top + step * index), round(top + step * (index + 1))) for index in range(count)]
+                guess = min(guess, _guess(turned, even, sum(pens), latin))
+        guesses.append(guess)
+    return round(min(guesses)[1]) if guesses else 0
+
+
+def _guess(ink: Image.Image, lines: list[tuple[int, int]], pens: float, latin: bool) -> tuple[float, float]:
+    """The font size, after how far its height and the length of the text disagree about it."""
+    # A line of dots only, or of small readings, does not count.
+    tallest = max(bottom - top for top, bottom in lines)
+    lines = [(top, bottom) for top, bottom in lines if (bottom - top) * 2 >= tallest]
+    boxes = [ink.crop((0, top, ink.width, bottom)).getbbox() for top, bottom in lines]
+    by_length = max(1, sum(box[2] - box[0] for box in boxes if box)) / pens
+    by_height = _line_height(lines) / (_LATIN_INK if latin else _TALL_INK)
+    ratio = max(by_length, by_height) / min(by_length, by_height)
+    if by_length > by_height:
+        # Letters are never wider than tall, unless there is only a stroke such as a dash.
+        parts = sum(_parts(ink.crop((0, top, ink.width, bottom))) for top, bottom in lines)
+        return ratio, by_length if ratio > _FLAT and parts <= max(1, pens) else by_height
+    return ratio, by_height if ratio < _ADDS_UP else by_length
+
+
+def _parts(line: Image.Image) -> int:
+    row = line.convert("F").resize((line.width, 1), Image.Resampling.BOX)
+    inked = [row.getpixel((x, 0)) > 0 for x in range(line.width)]
+    return sum(now and not before for before, now in pairwise([False, *inked]))
+
+
+def _line_height(lines: list[tuple[int, int]]) -> float:
+    return max(1, median(bottom - top for top, bottom in lines))
+
+
+def _lines(ink: Image.Image, joins: bool = True) -> list[tuple[int, int]]:
+    """Rows with ink, where the narrow gaps inside one letter do not count."""
+    share = ink.convert("F").resize((1, ink.height), Image.Resampling.BOX)
+    amounts = [share.getpixel((0, y)) * ink.width / 255 for y in range(ink.height)]
+    # A comma or a leaning tail may bridge the space between two lines.
+    least = max(_LEAST_INK_PX, _BRIDGE * median([amount for amount in amounts if amount > _LEAST_INK_PX] or [0]))
+    inked = [amount > least for amount in amounts]
+    lines: list[tuple[int, int]] = []
+    start = 0
+    for y, (before, now) in enumerate(pairwise([False, *inked, False])):
+        if now and not before:
+            start = y
+        elif before and not now:
+            tallest = max(y - start, *(bottom - top for top, bottom in lines[-1:]), 0)
+            if joins and lines and start - lines[-1][1] < _GAP_INSIDE_A_LETTER * tallest:
+                start = lines.pop()[0]
+            lines.append((start, y))
+    return lines
+
+
+def _widths(strokes: Image.Image) -> list[float]:
+    """How thick each stroke is along the rows, counting its soft rims by how dark they are."""
+    pixels, width = strokes.tobytes(), strokes.width
+    found = []
+    for start in range(0, len(pixels), width):
+        total = strongest = 0
+        for value in (*pixels[start : start + width], 0):
+            if value > 50:
+                total += value
+                strongest = max(strongest, value)
+            else:
+                if strongest > 115:
+                    found.append(total / 255)
+                total = strongest = 0
+    return found
+
+
+def _typical(widths: list[float]) -> float:
+    """Strokes that run along the rows are far longer than thick; the lower part is not disturbed by them."""
+    return sorted(widths)[len(widths) * 35 // 100]
+
+
+def _slant(ink: Image.Image) -> float:
+    """Upright strokes line up in columns only once the slant is undone."""
+    upright = _raggedness(ink, 0)
+    best = max(_SLANTS, key=lambda slant: _raggedness(ink, slant))
+    return best if _raggedness(ink, best) > _SLANTED_FROM * upright else 0.0
+
+
+def _raggedness(ink: Image.Image, slant: float) -> float:
+    straight = sheared(ink, -slant)
+    columns = straight.convert("F").resize((straight.width, 1), Image.Resampling.BOX)
+    values = [columns.getpixel((x, 0)) for x in range(straight.width)]
+    return sum((one - other) ** 2 for one, other in pairwise(values))
+
+
+def sheared(image: Image.Image, slant: float) -> Image.Image:
+    """Leans to the right around the middle row; the picture gets wider so that nothing is cut off."""
+    extra = image.height
+    matrix = (1, slant, -extra / 2 - slant * image.height / 2, 0, 1, 0)
+    size = (image.width + extra, image.height)
+    return image.transform(size, Image.Transform.AFFINE, matrix, Image.Resampling.BICUBIC)
+
+
+def _solid(strokes: Image.Image) -> Image.Image:
+    return _above(strokes, 127)
+
+
+def _above(image: Image.Image, least: int) -> Image.Image:
+    return image.point(lambda value: 255 if value > least else 0)
+
+
+@lru_cache(maxsize=8)
+def _faces(patterns: tuple[str, ...], target: Language) -> tuple[Face, ...]:
+    """Those of the first installed family made for the target's script."""
+    wanted = "TC" if target is Language.CHINESE_TRADITIONAL else "SC"
+    installed = [[path for path in sorted(glob(pattern))] for pattern in patterns]
+    found = [[face for path in paths for face in _made_for(Path(path), wanted)] for paths in installed]
+    return next((tuple(faces) for faces in found if faces), ())
+
+
+def _made_for(path: Path, wanted: str) -> list[Face]:
+    faces = []
+    for index in range(MAX_FACES):
+        try:
+            family = ImageFont.truetype(str(path), 16, index=index).getname()[0] or ""
+        except OSError:
+            break
+        regions = {_REGIONS[word] for word in re.split(r"[\s-]+", family) if word in _REGIONS}
+        if wanted in regions and not family.startswith("."):
+            faces.append(Face(path, index))
+    return faces
+
+
+@lru_cache(maxsize=64)
+def _face_stem(face: Face) -> float:
+    size = 100
+    sheet = Image.new("L", (size * len(_FACE_SAMPLE), 2 * size))
+    font = ImageFont.truetype(str(face.path), size, index=face.index)
+    ImageDraw.Draw(sheet).text((0, size), _FACE_SAMPLE, font=font, fill=255, anchor="lm")
+    return _typical(_widths(sheet)) / size
