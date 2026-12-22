@@ -12,6 +12,8 @@
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
+问题反馈 QQ 群：**1104197845**
+
 ![Transoria 执行翻译](assets/readme/screenshots/zh-translation-run-v2.webp)
 
 ---
@@ -65,6 +67,4 @@ uv run --no-sync python app.py           # Windows: python app.py
 
 启动本地服务 `python -m transoria.bridge.http_server --no-static`。向 `/api/assistant.create_workspace` 提交包含 `paths` 的 JSON 获取会话，再用 `assistant.list_tools` 查看工具与参数。向 `/api/assistant.call_tool` 提交 `session_id`、`name` 和 `arguments` 即可查询或生成建议。建议可在同一工作区审阅，也可通过 `assistant.proposals` 查看、`assistant.resolve` 采用、`assistant.undo` 撤销。
 
-### 社区
 
-问题反馈 QQ 群：**1104197845**
