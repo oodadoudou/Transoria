@@ -1467,6 +1467,10 @@ export interface Messages {
     reviewProposals: string;
     copyInput: string;
     copyReply: string;
+    copyDoubt: string;
+    copyAllDoubts: string;
+    copySelectedDoubts: string;
+    doubtColon: string;
     copyDraft: string;
     rewind: string;
     confirmRewind: string;

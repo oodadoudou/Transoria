@@ -145,6 +145,10 @@
   gap: 4px;
   padding: 10px 8px 10px 12px;
   border-radius: var(--radius-md);
+  /* The desktop window turns selection off on body. */
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: auto;
 }
 
 .group .card {

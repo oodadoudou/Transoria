@@ -8,6 +8,7 @@ import { createServer } from "vite";
 const root = fileURLToPath(new URL("../src/", import.meta.url));
 let server;
 let Proposals;
+let cardEvents;
 const stored = new Map();
 
 before(async () => {
@@ -22,6 +23,7 @@ before(async () => {
     optimizeDeps: { noDiscovery: true },
   });
   ({ Proposals } = await server.ssrLoadModule("/src/pages/assistant/Proposals.tsx"));
+  ({ cardEvents } = await server.ssrLoadModule("/src/pages/assistant/ProposalCard.tsx"));
 });
 after(() => server.close());
 
@@ -77,4 +79,39 @@ test("a gender question offers each record with its source sentence and nothing 
   assert.equal(actions(html).filter((label) => actions(plain).includes(label)).length, actions(plain).length - 2);
   const closed = draw({ ...props, uncertainties: [{ ...item, status: "relation_confirmed", resolution: "윤하 · 男性" }] });
   assert.ok(closed.includes("已确认") || closed.includes("Confirmed"));
+});
+
+test("doubts can be copied one by one and all open ones at once, even while the assistant is busy", () => {
+  const list = [question(1), question(2), { ...question(3), status: "kept" }];
+  const html = draw({ tab: "uncertainties", uncertainties: list, busy: true });
+  assert.equal(html.match(/<button[^>]*aria-label="复制"[^>]*>/g).length, 3);
+  const all = html.match(/<button[^>]*>(?:(?!<\/button>).)*复制全部 2/s)[0];
+  assert.doesNotMatch(all, /disabled/);
+  assert.doesNotMatch(draw({ tab: "uncertainties", uncertainties: [list[2]] }), /复制全部/);
+  assert.doesNotMatch(draw({ proposals: [proposal(1)] }), /复制全部/);
+});
+
+test("dragging over a card's text does not pick the card, while clicks and shift ranges still do", () => {
+  let text = false;
+  globalThis.window = { getSelection: () => ({ isCollapsed: !text }) };
+  try {
+    const picks = [];
+    const events = cardEvents((event) => picks.push(event.name));
+    const press = (name, extra = {}, control = null) => {
+      let prevented = false;
+      const event = { name, shiftKey: false, target: { closest: () => control }, preventDefault() { prevented = true; }, ...extra };
+      events.onMouseDown(event);
+      events.onClick(event);
+      return prevented;
+    };
+    assert.equal(press("click"), false);
+    text = true;
+    assert.equal(press("drag"), false);
+    assert.equal(press("shift", { shiftKey: true }), true);
+    text = false;
+    assert.equal(press("button", { shiftKey: true }, {}), false);
+    assert.deepEqual(picks, ["click", "shift"]);
+  } finally {
+    delete globalThis.window;
+  }
 });

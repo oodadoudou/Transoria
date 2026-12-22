@@ -23,6 +23,19 @@ function isControl(event: MouseEvent): boolean {
   return (event.target as HTMLElement).closest("button, textarea, a") !== null;
 }
 
+export function cardEvents(onSelect: (event: MouseEvent) => void) {
+  return {
+    // Shift-click picks a range of cards; without this it would also stretch a text selection.
+    onMouseDown: (event: MouseEvent) => {
+      if (event.shiftKey && !isControl(event)) event.preventDefault();
+    },
+    onClick: (event: MouseEvent) => {
+      if (isControl(event) || (!event.shiftKey && window.getSelection()?.isCollapsed === false)) return;
+      onSelect(event);
+    },
+  };
+}
+
 function cardClass(selected: boolean, done: boolean): string {
   return [styles.card, done ? styles.cardDone : "", selected ? styles.cardSelected : ""].filter(Boolean).join(" ");
 }
@@ -157,7 +170,7 @@ export function ProposalCard({
   const ids = [item.id];
 
   return (
-    <article className={cardClass(selected, accepted)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
+    <article className={cardClass(selected, accepted)} data-unit={unitKey} {...cardEvents(onSelect)}>
       <div className={styles.proposalRow}>
         {selector}
         <div className={styles.proposalMain}>
@@ -266,7 +279,7 @@ export function BatchCard({
     : [];
 
   return (
-    <article className={cardClass(selected, pending.length === 0)} data-unit={unitKey} onClick={(event) => !isControl(event) && onSelect(event)}>
+    <article className={cardClass(selected, pending.length === 0)} data-unit={unitKey} {...cardEvents(onSelect)}>
       <div className={styles.cardHead}>
         <button type="button" className={styles.batchName} aria-expanded={expanded} onClick={onToggle} title={m.expand}>
           {expanded ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
