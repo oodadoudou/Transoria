@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Mapping
 
 import pytest
 
 from transoria.bridge import BridgeError, BridgeRouter
+from transoria.bridge.handlers import updates
 from transoria.bridge.handlers.updates import (
     GithubReleaseChecker,
     NullUpdateChecker,
@@ -511,14 +515,14 @@ def test_apply_update_happy_path_writes_bat_and_spawns(monkeypatch, tmp_path):
     assert staging.exists()
     apply_bat = staging / "apply.bat"
     assert apply_bat.exists()
-    bat_text = apply_bat.read_text(encoding="utf-8")
-    install_root_win = str(install_root).replace("/", "\\")
-    staging_win = str(staging).replace("/", "\\")
-    assert install_root_win in bat_text
-    assert staging_win in bat_text
-    assert "1.0.1" in bat_text
-    # A folder with Chinese characters is only read correctly once cmd is on UTF-8.
-    assert 0 < bat_text.index("chcp 65001") < bat_text.index("set ")
+    bat_text = apply_bat.read_text(encoding="ascii")
+    environment = spawned[0]["kwargs"]["env"]
+    assert environment["TRANSORIA_INSTALL"] == str(install_root).replace("/", "\\")
+    assert environment["TRANSORIA_STAGING"] == str(staging).replace("/", "\\")
+    assert environment["TRANSORIA_PAYLOAD"].endswith("\\extracted\\Transoria")
+    assert environment["TRANSORIA_VERSION"] == "1.0.1"
+    # Redirected streams would hide the helper's errors from the user.
+    assert not {"stdin", "stdout", "stderr"} & set(spawned[0]["kwargs"])
     # Excluded dirs appear in the robocopy line so user files survive.
     # ``User Data`` is the portable-Windows cache root (settings,
     # model_profiles, tasks/...) — the central cache lives under it,
@@ -533,9 +537,6 @@ def test_apply_update_happy_path_writes_bat_and_spawns(monkeypatch, tmp_path):
     assert "User Data" in bat_text
     assert "Input" in bat_text
     assert "Output" in bat_text
-    # Bat must not contain forward-slash paths (cmd.exe / robocopy
-    # don't reliably handle them in quoted strings).
-    assert "/extracted/" not in bat_text
     # Spawn was issued exactly once with cmd.exe and the bat path.
     assert len(spawned) == 1
     spawn = spawned[0]
@@ -587,9 +588,40 @@ def test_apply_update_accepts_direct_payload_root(monkeypatch, tmp_path):
         target_version="1.0.1",
     )
 
-    bat_text = (Path(response["staging_root"]) / "apply.bat").read_text(
-        encoding="utf-8"
-    )
-    assert "\\extracted" in bat_text
-    assert "\\extracted\\Transoria" not in bat_text
     assert len(spawned) == 1
+    assert spawned[0]["kwargs"]["env"]["TRANSORIA_PAYLOAD"].endswith("\\extracted")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the real helper")
+@pytest.mark.parametrize("folder", ["Apps", "小说 工具", "A & B (x) 100% !小说!"])
+def test_the_helper_replaces_the_app_and_keeps_user_files(tmp_path: Path, folder: str) -> None:
+    install, staging = tmp_path / folder / "Transoria", tmp_path / "staging"
+    payload = staging / "extracted" / "Transoria"
+    for name in ("User Data", "Input", "Output"):
+        for root in (install, payload):
+            (root / name).mkdir(parents=True)
+            (root / name / "file.txt").write_text("mine" if root is install else "theirs")
+    (install / "VERSION.txt").write_text("old")
+    (payload / "VERSION.txt").write_text("the new one")
+    (staging / "apply.bat").write_text(updates._APPLY_BAT, encoding="ascii")
+
+    finished = subprocess.run(
+        ["cmd.exe", "/c", str(staging / "apply.bat")],
+        cwd=staging,
+        env={
+            **os.environ,
+            "TRANSORIA_PID": "999999999",
+            "TRANSORIA_PAYLOAD": str(payload),
+            "TRANSORIA_INSTALL": str(install),
+            "TRANSORIA_STAGING": str(staging),
+            "TRANSORIA_VERSION": "2.2.0",
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+    )
+
+    assert finished.returncode == 0, finished.stdout
+    assert (install / "VERSION.txt").read_text() == "the new one"
+    assert [(install / name / "file.txt").read_text() for name in ("User Data", "Input", "Output")] == ["mine"] * 3
+    assert sorted(path.name for path in tmp_path.iterdir()) == [folder]

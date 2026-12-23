@@ -206,7 +206,7 @@ class GithubReleaseChecker:
         4. Stream-download the zip (long timeout for slow networks).
         5. Validate (zipfile open) and extract to staging.
         6. Locate the inner ``Transoria/`` payload.
-        7. Materialize ``apply.bat`` with PID + paths interpolated.
+        7. Write ``apply.bat``; PID and paths reach it as environment variables.
         8. Spawn it detached in a fresh console so the user sees progress.
         9. Schedule a graceful App shutdown ~2 s later so the bridge HTTP
            response can flush back to the renderer first.
@@ -279,36 +279,30 @@ class GithubReleaseChecker:
             )
 
         apply_bat = staging / "apply.bat"
-        # Force backslashes so the bat text is valid Windows syntax
-        # regardless of which OS the substitution runs on. In production
-        # (sys.platform=="win32") this is already the form Path emits;
-        # in tests that monkeypatch sys.platform on a POSIX host it
-        # ensures the rendered bat is what Windows would actually run.
-        apply_bat.write_text(
-            _APPLY_BAT_TEMPLATE.format(
-                target_pid=os.getpid(),
-                payload_root=_as_windows_path(payload_root),
-                install_root=_as_windows_path(install_root),
-                staging_root=_as_windows_path(staging),
-                target_version=target_version or "(unknown)",
-            ),
-            encoding="utf-8",
-        )
+        apply_bat.write_text(_APPLY_BAT, encoding="ascii")
+        # Backslashes whichever OS renders this, so tests see what Windows gets.
+        environment = {
+            **os.environ,
+            "TRANSORIA_PID": str(os.getpid()),
+            "TRANSORIA_PAYLOAD": _as_windows_path(payload_root),
+            "TRANSORIA_INSTALL": _as_windows_path(install_root),
+            "TRANSORIA_STAGING": _as_windows_path(staging),
+            "TRANSORIA_VERSION": target_version or "(unknown)",
+        }
 
         # CREATE_NEW_CONSOLE makes the helper's progress visible to the
-        # user; CREATE_NEW_PROCESS_GROUP detaches it from the parent so
-        # the App can exit independently. close_fds + DEVNULL pipes
-        # ensure no inherited handles keep file locks alive.
+        # user, so its streams must stay on that console: redirecting them
+        # would hide errors and make ``pause`` return at once.
+        # CREATE_NEW_PROCESS_GROUP detaches it from the parent so the App
+        # can exit independently.
         CREATE_NEW_CONSOLE = 0x00000010
         CREATE_NEW_PROCESS_GROUP = 0x00000200
         subprocess.Popen(
             ["cmd.exe", "/c", str(apply_bat)],
             cwd=str(staging),
+            env=environment,
             creationflags=CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
             close_fds=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
         )
 
         _schedule_app_shutdown_for_update()
@@ -568,70 +562,62 @@ def _version_parts(value: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
-# Curly-brace placeholders are str.format()-substituted at write time.
-# Batch syntax has no literal `{` / `}`, so no escaping is needed.
-# ``chcp 65001`` comes before any path: the file is UTF-8, and cmd would misread
-# an install folder with Chinese characters in the system code page.
+# Paths arrive as environment variables, never as text in this file: cmd reads a
+# batch file in the system code page and garbles folders with Chinese characters.
+# ``!NAME!`` also keeps ``%``, ``&`` and ``!`` in a folder name intact.
 # Excluded dirs (``User Data``, ``Input``, ``Output``) are matched by
 # name against both the source and destination trees by robocopy.
-_APPLY_BAT_TEMPLATE = """@echo off
-chcp 65001 >nul
+_APPLY_BAT = """@echo off
 setlocal EnableDelayedExpansion
 title Transoria Updater
-
-set "TARGET_PID={target_pid}"
-set "PAYLOAD_ROOT={payload_root}"
-set "INSTALL_ROOT={install_root}"
-set "STAGING_ROOT={staging_root}"
 set /a "WAIT_COUNT=0"
 
 echo.
-echo Transoria updater - applying {target_version}
+echo Transoria updater - applying !TRANSORIA_VERSION!
 echo Waiting for the running app to close...
 :wait
-tasklist /NH /FI "PID eq %TARGET_PID%" 2>nul | find /I "exe" >nul
-if %errorlevel% equ 0 (
+tasklist /NH /FI "PID eq !TRANSORIA_PID!" 2>nul | find /I "exe" >nul
+if !errorlevel! equ 0 (
   set /a "WAIT_COUNT+=1"
   if !WAIT_COUNT! gtr 60 (
     echo.
     echo ERROR: Transoria did not close within 60 seconds.
     echo The downloaded update is staged at:
-    echo   %STAGING_ROOT%
+    echo   !TRANSORIA_STAGING!
     echo You can apply it manually by copying the extracted Transoria folder
     echo over your install while Transoria is closed.
     pause
     exit /b 1
   )
-  timeout /t 1 /nobreak >nul
+  ping -n 2 127.0.0.1 >nul
   goto wait
 )
 
 echo App closed. Releasing file handles...
-timeout /t 2 /nobreak >nul
+ping -n 3 127.0.0.1 >nul
 
-echo Replacing files (preserving User Data, Input, Output)...
-robocopy "%PAYLOAD_ROOT%" "%INSTALL_ROOT%" /E /XD "User Data" Input Output /R:5 /W:2
-set "RC=%errorlevel%"
+echo Replacing files, keeping User Data, Input and Output...
+robocopy "!TRANSORIA_PAYLOAD!" "!TRANSORIA_INSTALL!" /E /XD "User Data" Input Output /R:5 /W:2
+set "RC=!errorlevel!"
 
 REM robocopy: 0 = no copy needed, 1-7 = success-with-info, 8+ = error
-if %RC% gtr 7 (
+if !RC! gtr 7 (
   echo.
-  echo ERROR: file replacement failed (robocopy code %RC%).
+  echo ERROR: file replacement failed, robocopy code !RC!.
   echo The downloaded update is staged at:
-  echo   %STAGING_ROOT%
+  echo   !TRANSORIA_STAGING!
   pause
-  exit /b %RC%
+  exit /b !RC!
 )
 
-echo Cleaning up staging files...
-rmdir /S /Q "%STAGING_ROOT%" 2>nul
-
 echo.
-echo Update applied successfully!
+echo Update applied successfully.
 echo Please double-click Launch_Transoria.bat to start the new version.
 echo This window will close in 5 seconds.
-timeout /t 5 /nobreak >nul
-exit /b 0
+ping -n 6 127.0.0.1 >nul
+
+REM The staging folder holds this file, so removing it has to be the last line.
+cd /d "!TRANSORIA_INSTALL!" & rmdir /S /Q "!TRANSORIA_STAGING!" 2>nul & exit 0
 """
 
 

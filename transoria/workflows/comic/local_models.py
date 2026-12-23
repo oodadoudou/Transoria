@@ -129,7 +129,8 @@ class LocalModel:
         try:
             self._receive(self._process, START_TIMEOUT_SECONDS)
         except ComponentError as exc:
-            if time.monotonic() - started >= START_TIMEOUT_SECONDS:
+            # The watchdog can fire one coarse Windows clock tick before the full time shows.
+            if time.monotonic() - started >= START_TIMEOUT_SECONDS - 0.1:
                 raise ComponentError("The image component took too long to start. Continue to try again.") from exc
             raise ComponentWontStart(str(exc)) from exc
         return self._process
