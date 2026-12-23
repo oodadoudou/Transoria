@@ -76,6 +76,7 @@ export function PageView({ comic, path, frame, marksDoubts = false, picked, numb
       const target = event.target as HTMLElement;
       if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
       if (target.closest("input, textarea, [role=combobox], [role=dialog]")) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       if (event.key === "Escape") showPreview(false);
       const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
       const next = step ? comic.pages[at + step] : undefined;

@@ -9,7 +9,7 @@ from statistics import median
 from PIL import Image, ImageChops, ImageStat
 
 from transoria.formats.comic_folder import StripSlot, export_comic_folder
-from transoria.workflows.comic.canvas import Box, Canvas, PageReader, area, overlap, shift, slot_box, union
+from transoria.workflows.comic.canvas import Box, Canvas, PageReader, overlap, shift, slot_box, union
 from transoria.workflows.comic.lettering import (
     MIN_FONT_PX,
     Lettering,
@@ -48,7 +48,6 @@ from transoria.workflows.comic.writing import is_left_over, stays_as_it_is
 
 MAX_FONT_PX = 160
 HEAVY_STEM = 0.12
-_MUCH_MORE_ROOM = 1.1
 _KEEPS_ORIGINAL = frozenset(
     {"no_text_found", "page_read_only", "unsure_reading", "missing_glyphs", "does_not_fit", "not_erased", "not_repainted"}
 )
@@ -290,12 +289,12 @@ def _depth(changed: Image.Image, original: Image.Image) -> Image.Image:
 
 def _way_back(region: Region, strokes: Image.Image, letters: Box | None) -> tuple[int, int]:
     """From the middle of the room to the middle of the original letters; in a balloon the room is the better middle."""
-    if region.kind == "dialogue" and not region.added:
+    if region.placed or (region.kind == "dialogue" and not region.added):
         return (0, 0)
     size = _area_size(region)
     ink = strokes.point(lambda value: 255 if value > 127 else 0).getbbox()
     is_elsewhere = overlap(region.box, region.area) != region.box
-    if ink is None or letters is None or is_elsewhere or area(region.area) > _MUCH_MORE_ROOM * area(region.box):
+    if ink is None or letters is None or is_elsewhere:
         return (0, 0)
     ink = shift(ink, region.box[0] - region.area[0], region.box[1] - region.area[1])
     across, down = ((ink[side] + ink[side + 2] - letters[side] - letters[side + 2]) // 2 for side in (0, 1))

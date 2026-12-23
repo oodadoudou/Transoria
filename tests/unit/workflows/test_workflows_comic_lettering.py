@@ -440,6 +440,37 @@ def test_no_mark_is_left_alone_in_a_narrow_room(plain: Face, whole: tuple[str, .
                 assert not any(line[0] in ",.!)" or line[-1] == "(" for line in lettering.lines), lettering
 
 
+@pytest.mark.parametrize("is_vertical", [False, True])
+def test_english_words_do_not_make_chinese_smaller(plain: Face, is_vertical: bool) -> None:
+    for width in range(40, 200, 10):
+        room = (300, width) if is_vertical else (width, 300)
+        english, chinese = (
+            fit_text(f"国国国，{word}，国国……国", room, plain, 30, (), is_vertical) for word in ("Love", "国国")
+        )
+        assert english.font_px >= min(chinese.font_px, 17), (width, english, chinese)
+
+
+@pytest.mark.parametrize("kind", ["narration", "aside", "sfx", "sign"])
+def test_a_text_in_a_wide_frame_stays_where_the_original_was(tmp_path: Path, plain: Face, kind: str) -> None:
+    ink = _down(["国有我道国有"], plain)
+    box, room = (260, 150, 330, 430), (100, 100, 700, 700)
+    project = _comic(tmp_path, [(ink, (270, 160), box, room)], kind=kind)
+    _made(project, "r0", "国有我道国有", "国国国")
+    (x, y), after = _middle(ink), _middle(_ink(project, plain, room))
+    assert after == pytest.approx((x + 170, y + 60), abs=6)
+    project.move(PAGE, "r0", area=(90, 90, 710, 710))
+    assert _middle(_ink(project, plain, (90, 90, 710, 710))) == pytest.approx((310, 310), abs=6)
+
+
+def test_a_place_counts_as_chosen_until_the_original_is_framed_elsewhere(tmp_path: Path, plain: Face) -> None:
+    box = (260, 150, 330, 430)
+    project = _comic(tmp_path, [(_down(["国有"], plain), (270, 160), box, box)], kind="aside")
+    assert not project.move(PAGE, "r0", box=(250, 150, 330, 430)).placed
+    assert project.move(PAGE, "r0", area=(200, 100, 400, 500)).placed
+    assert project.move(PAGE, "r0", box=box).placed
+    assert not project.move(PAGE, "r0", box=(600, 150, 670, 430)).placed
+
+
 def test_a_place_a_person_chose_is_kept(tmp_path: Path, plain: Face) -> None:
     ink = _down(["国有我道国"], plain)
     box, chosen = (307, 220, 353, 440), (500, 220, 550, 440)

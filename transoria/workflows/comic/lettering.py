@@ -37,6 +37,7 @@ _NOT_AT_LINE_START = frozenset("，。、；：！？…⋯—～·）》」』�
 _CLAUSE_END = frozenset("，。、；：！？…⋯—～,.;:!?")
 _NOT_AT_LINE_END = frozenset("（《「『【〈“‘([{")
 _WORD = r"[A-Za-z0-9\u00c0-\u024f\u0300-\u036f]+"
+_HAN = r"[\u3041-\u9fff]"
 _UNBREAKABLE = re.compile(rf"[\"']?{_WORD}(?:['’.\-]{_WORD})*(?:[,.!?…]*[\"'])?|…+|⋯+|—+|\s|.", re.S)
 _UNASSIGNED = "\U0010fffe"
 
@@ -262,13 +263,14 @@ def _tokens(whole: tuple[str, ...]) -> re.Pattern[str]:
 
 def _wrap(text: str, width: int, font: _Letters | Columns, whole: tuple[str, ...]) -> list[str]:
     lines: list[list[str]] = [[]]
+    shrinks = _px(font) > MIN_FONT_PX and re.search(_WORD, text) and not re.search(_HAN, text)
     for token in _tokens(whole).findall(text):
         line = lines[-1]
         if line and font.getlength("".join(line) + token) > width:
             carried = _carry(line, token)
             rest = "".join([*carried, token])
             is_torn = rest[0] in _NOT_AT_LINE_START or line[-1][-1] in _NOT_AT_LINE_END
-            if is_torn and _px(font) > MIN_FONT_PX and re.search(_WORD, line[-1] + rest):
+            if is_torn and shrinks:
                 line.extend([*carried, token])  # Too long, so that smaller letters are tried.
                 continue
             lines.append(carried)

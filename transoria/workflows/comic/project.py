@@ -119,6 +119,8 @@ class Region:
     # The room for which no shorter translation was found.
     too_small: Box | None = None
     found: Box | None = None
+    # A person chose where the translation goes.
+    placed: bool = False
     added: bool = False
     removed: bool = False
     locked: tuple[str, ...] = ()
@@ -482,11 +484,14 @@ class ComicProject:
 
         def apply(region: Region) -> Region:
             if box is None or box == region.box:
-                return replace(region, area=self._usable(canvas_id, area or region.area))
+                placed = region.placed or area is not None
+                return replace(region, area=self._usable(canvas_id, area or region.area), placed=placed)
             wanted = self._usable(canvas_id, box)
-            room = region.area if overlap(wanted, region.area) == wanted else wanted
+            is_inside = overlap(wanted, region.area) == wanted
+            room = region.area if is_inside else wanted
             room = self._usable(canvas_id, area) if area else room
-            return replace(region, box=wanted, area=room, found=region.found or region.box)
+            placed = area is not None or (region.placed and is_inside)
+            return replace(region, box=wanted, area=room, found=region.found or region.box, placed=placed)
 
         return self._change(canvas_id, region_id, apply)
 
