@@ -16,6 +16,9 @@
 
 ![Transoria 执行翻译](assets/readme/screenshots/zh-translation-run-v2.webp)
 
+> [!IMPORTANT]
+> 作者保留所有权利。源码仅供展示，未经作者书面许可，禁止任何形式的修改、集成、分发、转售或二次开发。第三方组件适用其各自的许可。
+
 ---
 
 ### 功能
