@@ -20,8 +20,6 @@ from transoria.workflows.comic import component
 from transoria.workflows.comic.component import MANIFEST, MODELS, PROGRAM, ComponentInstaller
 
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in program is a script")
-
 WORKER = f"""#!{sys.executable}
 import json, sys
 source, reply = sys.stdin.buffer, sys.stdout.buffer
@@ -83,6 +81,11 @@ def _archive(folder: Path, worker: str = WORKER) -> bytes:
     (folder / MODELS).mkdir(parents=True)
     (folder / MODELS / "weights").write_bytes(random.Random(1).randbytes(20_000))
     program = folder / PROGRAM
+    if sys.platform == "win32":
+        # This launcher runs the script that lies next to it.
+        launcher = Path(pytest.importorskip("setuptools").__file__).with_name("cli-64.exe")
+        program.write_bytes(launcher.read_bytes())
+        program = program.with_name(f"{program.stem}-script.py")
     program.write_text(worker)
     program.chmod(0o755)
     archive = folder.with_suffix(".tar.xz")

@@ -10,7 +10,8 @@ np = pytest.importorskip("numpy", reason="only the image component has numpy")
 pytest.importorskip("onnxruntime", reason="only the image component has onnxruntime")
 worker = pytest.importorskip("worker", reason="run with transoria/vision on the path")
 
-FONT = Path("/System/Library/Fonts/Supplemental/Comic Sans MS Bold.ttf")
+FONTS = (Path("/System/Library/Fonts/Supplemental/Comic Sans MS Bold.ttf"), Path("C:/Windows/Fonts/comicbd.ttf"))
+FONT = next(filter(Path.exists, FONTS), FONTS[0])
 
 
 def _picture(lines: list[str], pitch: int = 38, ink: str = "black", paper: str = "white", arc: bool = False):
