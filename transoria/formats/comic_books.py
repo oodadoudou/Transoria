@@ -25,6 +25,7 @@ from transoria.formats.comic_folder import (
     natural_path_key,
     open_comic_folder,
 )
+from transoria.utils.paths import long_path
 
 
 FOLDER, EPUB, PDF = "folder", "epub", "pdf"
@@ -60,11 +61,13 @@ def find_books(root: Path, picked: Sequence[Path], skipped: Path) -> tuple[Book,
 
 
 def _under(folder: Path, root: Path, skipped: Path) -> Iterator[Book]:
+    disk, skipped = long_path(folder, always=True), long_path(skipped, always=True)
+
     def fail(error: OSError) -> None:
-        if error.filename == str(folder):
+        if error.filename == str(disk):
             raise ComicFolderError(f"Cannot read folder {error.filename}: {error.strerror}") from error
 
-    for current, dirnames, filenames in os.walk(folder, onerror=fail):
+    for current, dirnames, filenames in os.walk(disk, onerror=fail):
         base = Path(current)
         dirnames[:] = [
             name for name in dirnames if not name.startswith(".") and not (base / name).is_symlink() and base / name != skipped
@@ -72,8 +75,8 @@ def _under(folder: Path, root: Path, skipped: Path) -> Iterator[Book]:
         files = [base / name for name in filenames if not name.startswith(".") and not (base / name).is_symlink()]
         pictures = [path for path in files if path.suffix.lower() in IMAGE_SUFFIXES]
         if pictures:
-            yield Book(_name(base, root), FOLDER, len(pictures), _is_tall(pictures[0]))
-        yield from (_look_at(path, root) for path in files if path.suffix.lower() in BOOK_SUFFIXES)
+            yield Book(_name(folder / base.relative_to(disk), root), FOLDER, len(pictures), _is_tall(pictures[0]))
+        yield from (_look_at(folder / path.relative_to(disk), root) for path in files if path.suffix.lower() in BOOK_SUFFIXES)
 
 
 def _look_at(path: Path, root: Path) -> Book:
@@ -161,7 +164,7 @@ def free_name(parent: Path, name: str, suffix: str, kind: str) -> Path:
     number = 1
     while True:
         target = parent / f"{stem}-{suffix}{f' {number}' if number > 1 else ''}{ending}"
-        if not target.exists():
+        if not long_path(target).exists():
             return target
         number += 1
 

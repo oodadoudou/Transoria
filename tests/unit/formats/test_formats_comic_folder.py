@@ -16,6 +16,7 @@ from PIL import Image, ImageChops, ImageCms, ImageOps, ImageStat, JpegImagePlugi
 
 import transoria.formats.comic_folder as module
 
+from transoria.formats.comic_books import find_books
 from transoria.formats.comic_folder import (
     ComicFolderError,
     export_comic_folder,
@@ -23,6 +24,7 @@ from transoria.formats.comic_folder import (
     open_comic_folder,
     strip_layout,
 )
+from transoria.utils.paths import long_path
 
 
 def _digest(path: Path) -> str:
@@ -853,3 +855,24 @@ def test_apple_layout_hint_is_dropped_with_the_picture_it_describes(tmp_path: Pa
     _, after = _export_repainted(root, "a.png", tmp_path / "out")
 
     assert b"iDOT" not in {chunk.kind for chunk in module._png_chunks(after)[0]}
+
+
+@pytest.mark.parametrize("folders", [("c" * 120,), ("c" * 120, "d" * 120)])
+def test_pages_far_below_a_short_folder(tmp_path: Path, folders: tuple[str, ...]) -> None:
+    root, below = tmp_path / "src", Path(*folders)
+    name = "p" * 100 + ".png"
+    long_path(root / below, always=True).mkdir(parents=True)
+    Image.new("RGB", (32, 32), (9, 9, 9)).save(long_path(root / below, always=True) / name)
+    assert len(str(root / below / name)) > 260
+
+    folder = open_comic_folder(root)
+    relative = (below / name).as_posix()
+    assert folder.root == root
+    assert load_page(folder, folder.page(relative)).size == (32, 32)
+    assert [(book.id, book.pages) for book in find_books(root, [root], tmp_path / "cache")] == [(below.as_posix(), 1)]
+
+    out = export_comic_folder(folder, {relative: Image.new("RGB", (32, 32), (250, 250, 250))}, tmp_path / "out")
+    assert out == tmp_path / "out"
+    with Image.open(long_path(out, always=True) / below / name) as page:
+        assert page.getpixel((5, 5)) == (250, 250, 250)
+    assert not list(tmp_path.glob(".cmx-*"))

@@ -32,11 +32,12 @@ _WINDOWS_LONG_PATH_PREFIX = "\\\\?\\"
 _WINDOWS_LONG_PATH_THRESHOLD = 240
 
 
-def long_path(path: Path) -> Path:
+def long_path(path: Path, *, always: bool = False) -> Path:
     """Return ``path`` with the Windows ``\\?\`` long-path prefix
     when running on Windows and the absolute path is long enough to
     risk hitting the 260-char ``MAX_PATH`` limit. No-op everywhere
-    else and on already-prefixed paths.
+    else and on already-prefixed paths. ``always`` is for a short folder
+    that may hold longer paths.
     """
 
     if sys.platform != "win32":
@@ -49,7 +50,7 @@ def long_path(path: Path) -> Path:
     except OSError:
         absolute = path
     absolute_text = str(absolute)
-    if len(absolute_text) < _WINDOWS_LONG_PATH_THRESHOLD:
+    if not always and len(absolute_text) < _WINDOWS_LONG_PATH_THRESHOLD:
         return path
     # UNC paths use ``\\?\UNC\server\share\...`` instead of just
     # ``\\?\server\share\...`` so the prefix doesn't double the leading

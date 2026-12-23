@@ -27,6 +27,7 @@ from transoria.formats.comic_books import (
 )
 from transoria.formats.comic_folder import IMAGE_SUFFIXES, ComicFolder, ComicFolderError, NoComicPages
 from transoria.runtime.task_record import TaskRecord
+from transoria.utils.paths import long_path
 from transoria.workflows.comic.project import ComicProject
 from transoria.workflows.comic.render import RenderedPages
 
@@ -69,7 +70,7 @@ def look_through(paths: Sequence[Path], directory: Path, skipped: Path) -> Opene
     (book,) = books
     is_whole = book.kind == FOLDER and len(paths) == 1
     source = paths[0] if is_whole else root / book.id
-    return Opened(source, source.name if source.is_dir() else source.stem, book.kind)
+    return Opened(source, source.name if book.kind == FOLDER else source.stem, book.kind)
 
 
 def can_open(path: Path) -> bool:
@@ -177,8 +178,8 @@ def export_one(
     canvases = [canvas for canvas in project.canvases if project.book_of(canvas.id) == book.id]
     pages = _InBook(RenderedPages(project, font, canvases), book.id)
     parent = target_dir / Path(title).parent
-    parent.mkdir(parents=True, exist_ok=True)
-    drop_abandoned_exports(parent)
+    long_path(parent).mkdir(parents=True, exist_ok=True)
+    drop_abandoned_exports(long_path(parent))
     kind = FOLDER if book.kind == PICTURES else book.kind
     target = free_name(parent, Path(title).name, suffix, kind)
     return export_book(kind, unpack_dir(task_dir, book.id), project.books[book.id], pages, target)

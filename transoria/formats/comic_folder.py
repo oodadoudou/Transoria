@@ -15,6 +15,8 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, JpegImagePlugin
 
+from transoria.utils.paths import long_path
+
 
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tif", ".tiff", ".avif"})
 STRIP_WIDTH_TOLERANCE_PX = 8
@@ -114,13 +116,14 @@ class _Chunk:
 
 
 def open_comic_folder(root: Path, *, is_flat: bool = False) -> ComicFolder:
-    if not root.is_dir():
+    disk = long_path(root, always=True)
+    if not disk.is_dir():
         raise ComicFolderError(f"Comic folder does not exist: {root}")
     files, directories = _scan(root, is_flat)
     pages_by_dir: dict[str, list[ComicPage]] = {}
     other_files: dict[str, str] = {}
     for relative in files:
-        path = root / relative
+        path = disk / relative
         page = _read_page(path, relative) if path.suffix.lower() in IMAGE_SUFFIXES else None
         if page is None:
             other_files[relative] = hashlib.sha256(_read_bytes(path, relative)).hexdigest()
@@ -151,7 +154,8 @@ def strip_layout(chapter: ComicChapter) -> tuple[StripSlot, ...]:
 
 def load_page(folder: ComicFolder, page: ComicPage) -> Image.Image:
     try:
-        with Image.open(folder.files.get(page.relative_path) or folder.root / page.relative_path) as image:
+        path = folder.files.get(page.relative_path) or folder.root / page.relative_path
+        with Image.open(long_path(path)) as image:
             image.load()
             return image.transpose(_TO_UPRIGHT[page.orientation]) if page.orientation != 1 else image.copy()
     except _READ_ERRORS as exc:
@@ -170,20 +174,21 @@ def export_comic_folder(
     current_files, current_dirs = _scan(folder.root, folder.is_flat)
     if set(current_files) != set(expected) or current_dirs != folder.directories:
         raise ComicFolderError("Files were added or removed in the comic folder since it was opened")
-    staging = destination.parent / f".cmx-{uuid.uuid4().hex[:8]}"
+    source = long_path(folder.root, always=True)
+    staging = long_path(destination.parent, always=True) / f".cmx-{uuid.uuid4().hex[:8]}"
     try:
         staging.mkdir()
         for directory in folder.directories:
             (staging / directory).mkdir(parents=True, exist_ok=True)
         delivered = dict(expected)
         for relative, digest in expected.items():
-            data = _read_unchanged(folder.root / relative, relative, digest)
+            data = _read_unchanged(source / relative, relative, digest)
             if relative in replacements:
                 data = _edited_bytes(data, pages[relative], replacements[relative])
                 delivered[relative] = hashlib.sha256(data).hexdigest()
             (staging / relative).write_bytes(data)
         _verify(staging, delivered)
-        _move_into_new_folder(staging, destination)
+        _move_into_new_folder(staging, staging.parent / destination.name)
     except OSError as exc:
         raise ComicFolderError(f"Cannot write the export to {destination}: {exc.strerror or exc}") from exc
     finally:
@@ -218,6 +223,7 @@ def _scan(root: Path, is_flat: bool) -> tuple[list[str], frozenset[str]]:
     def fail(error: OSError) -> None:
         raise ComicFolderError(f"Cannot read folder {error.filename}: {error.strerror}") from error
 
+    root = long_path(root, always=True)
     files: list[str] = []
     directories: set[str] = set()
     for current, dirnames, filenames in os.walk(root, onerror=fail):
@@ -514,9 +520,9 @@ def _verify(staging: Path, delivered: Mapping[str, str]) -> None:
 
 
 def _check_destination(root: Path, destination: Path) -> None:
-    parent = destination.parent
+    parent = long_path(destination.parent)
     try:
-        if os.path.lexists(destination):
+        if os.path.lexists(long_path(destination)):
             raise ComicFolderError(f"Export destination already exists: {destination}")
         if not parent.is_dir():
             raise ComicFolderError(f"Export parent folder does not exist: {parent}")
