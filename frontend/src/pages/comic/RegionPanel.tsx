@@ -48,9 +48,10 @@ function Lettering({ comic, regions }: { comic: ComicSnapshot; regions: ComicTex
   const t = useMessages().comic;
   const { edit } = useTextActions(comic);
   const [environment] = useEnvironment();
-  const { size, face } = regions[0];
+  const { size, face, direction } = regions[0];
   const isOneSize = regions.every((region) => region.size === size);
   const isOneFace = regions.every((region) => region.face === face);
+  const isOneDirection = regions.every((region) => region.direction === direction);
   const resize = (by: number) => {
     for (const now of new Set(regions.map((region) => region.size))) {
       const members = regions.filter((region) => region.size === now);
@@ -71,6 +72,7 @@ function Lettering({ comic, regions }: { comic: ComicSnapshot; regions: ComicTex
         <Select
           variant="field"
           aria-label={t.face}
+          className={styles.letteringChoice}
           value={isOneFace ? face : MIXED}
           onChange={({ target }) => target.value !== MIXED && void edit(regions, { face: target.value })}
         >
@@ -82,6 +84,22 @@ function Lettering({ comic, regions }: { comic: ComicSnapshot; regions: ComicTex
             </option>
           ))}
         </Select>
+        {comic.settings?.target_language.startsWith("zh") ? (
+          <Select
+            variant="field"
+            aria-label={t.direction}
+            className={styles.letteringChoice}
+            value={isOneDirection ? direction : MIXED}
+            onChange={({ target }) =>
+              target.value !== MIXED && void edit(regions, { direction: target.value as ComicText["direction"] })
+            }
+          >
+            {isOneDirection ? null : <option value={MIXED}>—</option>}
+            <option value="">{t.directions.auto}</option>
+            <option value="vertical">{t.directions.vertical}</option>
+            <option value="horizontal">{t.directions.horizontal}</option>
+          </Select>
+        ) : null}
       </div>
     </div>
   );

@@ -1,17 +1,27 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import accumulate
+from math import inf
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+from transoria.workflows.comic.columns import Columns
+from transoria.workflows.comic.lines import on_one_line
 from transoria.workflows.comic.typeface import Face, sheared
 
 
 MIN_FONT_PX = 12
 LINE_SPACING = 1.25
+COLUMN_SPACING = 1.3
+KEPT_LINES_SHARE = 0.8
+SHORTEST_LINE = 3
+# In squares of a letter, like how far each line is from the average.
+CUT_AT_SPACE, CUT_IN_TEXT = 1, 20
 OUTLINE_SHARE = 0.08
 ROOM_SHARES = (1.0, 0.92, 0.84, 0.76, 0.68, 0.6)
 SMALLEST_SHARE = 0.6
@@ -24,6 +34,7 @@ SYMBOL_FONTS = (
 )
 _EMOJI_STYLE = "\ufe0f"
 _NOT_AT_LINE_START = frozenset("，。、；：！？…⋯—～·）》」』】〉”’,.;:!?)]}%")
+_CLAUSE_END = frozenset("，。、；：！？…⋯—～,.;:!?")
 _NOT_AT_LINE_END = frozenset("（《「『【〈“‘([{")
 _WORD = r"[A-Za-z0-9\u00c0-\u024f\u0300-\u036f]+"
 _UNBREAKABLE = re.compile(rf"[\"']?{_WORD}(?:['’.\-]{_WORD})*(?:[,.!?…]*[\"'])?|…+|⋯+|—+|\s|.", re.S)
@@ -35,6 +46,8 @@ class Lettering:
     lines: tuple[str, ...]
     font_px: int
     fits: bool
+    is_vertical: bool = False
+    starts_even: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,24 +73,48 @@ class _Letters:
 
 @lru_cache(maxsize=20000)
 def fit_text(
-    text: str, size: tuple[int, int], face: Face, max_font_px: int, whole: tuple[str, ...] = ()
+    text: str,
+    size: tuple[int, int],
+    face: Face,
+    max_font_px: int,
+    whole: tuple[str, ...] = (),
+    is_vertical: bool = False,
+    rows: int = 0,
 ) -> Lettering:
     """Largest font at which the text fits the area; `fits` is False if even the smallest does not.
 
-    The words in `whole` are never split between two lines.
+    The words in `whole` are never split between two lines. Lines given by the text stay whole
+    unless the letters would become much smaller by it. `rows` is how many the original has, if known.
     """
-    low, high = MIN_FONT_PX, max(MIN_FONT_PX, min(max_font_px, size[1]))
-    best = _measure(text, size, face, low, whole)
+    high = max(MIN_FONT_PX, min(max_font_px, size[0] if is_vertical else size[1]))
+    best = _largest(high, lambda font_px: _measure(text, size, face, font_px, whole, is_vertical))
+    if not best.fits:
+        return fit_text(on_one_line(text), size, face, max_font_px, whole, is_vertical, rows) if "\n" in text else best
+    if text.count("\n") >= max(rows, 1):
+        # Lines the original does not have are no reason for small letters.
+        unbroken = fit_text(on_one_line(text), size, face, max_font_px, whole, is_vertical, rows)
+        if best.font_px < KEPT_LINES_SHARE * unbroken.font_px:
+            return unbroken
+    kept = _largest(high, lambda font_px: _measure(text, size, face, font_px, None, is_vertical))
+    if (rows == 1 or "\n" in text) and kept.fits and kept.font_px >= KEPT_LINES_SHARE * best.font_px:
+        return kept
+    length = size[1] if is_vertical else size[0]
+    room = (size[0] - best.font_px) // _column_step(best.font_px) + 1 if is_vertical else size[1] // _line_height(best.font_px)
+    wanted = 0 if "\n" in text else min(rows, room, len(text) // SHORTEST_LINE)
+    return replace(best, lines=_balanced(text, length, _writing(face, best.font_px, is_vertical), whole, wanted))
+
+
+def _largest(high: int, measure: Callable[[int], Lettering]) -> Lettering:
+    low = MIN_FONT_PX
+    best = measure(low)
     while best.fits and low < high:
         middle = (low + high + 1) // 2
-        attempt = _measure(text, size, face, middle, whole)
+        attempt = measure(middle)
         if attempt.fits:
             best, low = attempt, middle
         else:
             high = middle - 1
-    if not best.fits:
-        return best
-    return replace(best, lines=_balanced(text, size[0], _Letters(face, best.font_px), whole))
+    return best
 
 
 def fit_beside(
@@ -88,6 +125,7 @@ def fit_beside(
     face: Face,
     whole: tuple[str, ...] = (),
     has_border: bool = False,
+    rows: int = 0,
 ) -> Lettering:
     """The largest text in the middle of the room that touches none of the lines; the usual one if there is none."""
     if not _touches(lines, usual, face, has_border):
@@ -97,7 +135,7 @@ def fit_beside(
     for width in ROOM_SHARES:
         for height in ROOM_SHARES:
             smaller = (max(1, round(room[0] * width)), max(1, round(room[1] * height)))
-            attempt = fit_text(text, smaller, face, usual.font_px, whole)
+            attempt = fit_text(text, smaller, face, usual.font_px, whole, usual.is_vertical, rows)
             if attempt.fits and attempt.font_px > size and not _touches(lines, attempt, face, has_border):
                 best, size = attempt, attempt.font_px
     return best
@@ -106,6 +144,10 @@ def fit_beside(
 def _touches(lines: Image.Image, lettering: Lettering, face: Face, has_border: bool) -> bool:
     letters = _line_masks(lettering, lines.size, face, 0.0, _border_px(lettering) if has_border else 0)
     return ImageChops.multiply(letters, lines).getbbox() is not None
+
+
+def letters_box(lettering: Lettering, size: tuple[int, int], face: Face) -> tuple[int, int, int, int] | None:
+    return _line_masks(lettering, size, face, 0.0, 0).getbbox()
 
 
 def _border_px(lettering: Lettering) -> int:
@@ -133,14 +175,17 @@ def draw_lettering(
 
 
 def _line_masks(lettering: Lettering, size: tuple[int, int], face: Face, slant: float, stroke: int) -> Image.Image:
+    if lettering.is_vertical:
+        return _column_masks(lettering, size, face, stroke)
     whole = Image.new("L", size)
     letters = _Letters(face, lettering.font_px)
     step = _line_height(lettering.font_px)
     top = (size[1] - step * len(lettering.lines)) / 2 + step / 2
+    widest = max((letters.getlength(line) for line in lettering.lines), default=0)
     for index, line in enumerate(lettering.lines):
         strip = Image.new("L", (size[0], 2 * step))
         draw = ImageDraw.Draw(strip)
-        left = (size[0] - letters.getlength(line)) / 2
+        left = (size[0] - (widest if lettering.starts_even else letters.getlength(line))) / 2
         for font, part in letters.parts(line):
             draw.text((left, step), part, font=font, fill=255, anchor="lm", stroke_width=stroke)
             left += font.getlength(part)
@@ -152,6 +197,21 @@ def _line_masks(lettering: Lettering, size: tuple[int, int], face: Face, slant: 
         line_mask = Image.new("L", size)
         line_mask.paste(strip, place)
         whole = ImageChops.lighter(whole, line_mask)
+    return whole
+
+
+def _column_masks(lettering: Lettering, size: tuple[int, int], face: Face, stroke: int) -> Image.Image:
+    """Columns from right to left that start at the same height."""
+    whole = Image.new("L", size)
+    columns = Columns(_Letters(face, lettering.font_px))
+    step = _column_step(lettering.font_px)
+    longest = max((columns.getlength(line) for line in lettering.lines), default=0)
+    top = round((size[1] - longest) / 2) - columns.margin(stroke)
+    right = (size[0] + step * (len(lettering.lines) - 1)) / 2
+    for index, line in enumerate(lettering.lines):
+        mask = Image.new("L", size)
+        mask.paste(columns.mask(line, stroke), (round(right - index * step) - columns.margin(stroke), top))
+        whole = ImageChops.lighter(whole, mask)
     return whole
 
 
@@ -171,13 +231,23 @@ def _has(face: Face, char: str) -> bool:
     return bytes(font.getmask(char)) != bytes(font.getmask(_UNASSIGNED))
 
 
-def _measure(text: str, size: tuple[int, int], face: Face, font_px: int, whole: tuple[str, ...]) -> Lettering:
-    font = _Letters(face, font_px)
+def _writing(face: Face, font_px: int, is_vertical: bool) -> _Letters | Columns:
+    letters = _Letters(face, font_px)
+    return Columns(letters) if is_vertical else letters
+
+
+def _measure(
+    text: str, size: tuple[int, int], face: Face, font_px: int, whole: tuple[str, ...] | None, is_vertical: bool
+) -> Lettering:
+    """Without `whole` the lines are taken as they are."""
+    font = _writing(face, font_px, is_vertical)
+    length, depth = (size[1], size[0]) if is_vertical else size
     lines: list[str] = []
     for paragraph in text.splitlines():
-        lines.extend(_wrap(paragraph.strip(), size[0], font, whole))
-    fits = _line_height(font_px) * len(lines) <= size[1] and all(font.getlength(line) <= size[0] for line in lines)
-    return Lettering(tuple(lines), font_px, fits)
+        lines.extend([paragraph.strip()] if whole is None else _wrap(paragraph.strip(), length, font, whole))
+    taken = _column_step(font_px) * (len(lines) - 1) + font_px if is_vertical else _line_height(font_px) * len(lines)
+    fits = taken <= depth and all(font.getlength(line) <= length for line in lines)
+    return Lettering(tuple(lines), font_px, fits, is_vertical)
 
 
 @lru_cache(maxsize=256)
@@ -186,7 +256,7 @@ def _tokens(whole: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile("|".join([*map(re.escape, words), _UNBREAKABLE.pattern]), re.S) if words else _UNBREAKABLE
 
 
-def _wrap(text: str, width: int, font: _Letters, whole: tuple[str, ...]) -> list[str]:
+def _wrap(text: str, width: int, font: _Letters | Columns, whole: tuple[str, ...]) -> list[str]:
     lines: list[list[str]] = [[]]
     for token in _tokens(whole).findall(text):
         line = lines[-1]
@@ -199,21 +269,50 @@ def _wrap(text: str, width: int, font: _Letters, whole: tuple[str, ...]) -> list
     return [joined for line in lines if (joined := "".join(line).strip())]
 
 
-def _balanced(text: str, width: int, font: _Letters, whole: tuple[str, ...]) -> tuple[str, ...]:
-    """The narrowest wrapping with as few lines, so no single character is left on the last line."""
+def _balanced(
+    text: str, width: int, font: _Letters | Columns, whole: tuple[str, ...], rows: int = 0
+) -> tuple[str, ...]:
+    """As few lines as possible but at least `rows`, of about even length and cut where one would pause."""
     lines: list[str] = []
-    for paragraph in text.splitlines():
-        best = _wrap(paragraph.strip(), width, font, whole)
-        low, high = 1, width
-        while low < high:
-            middle = (low + high) // 2
-            attempt = _wrap(paragraph.strip(), middle, font, whole)
-            if len(attempt) <= len(best) and all(font.getlength(line) <= middle for line in attempt):
-                best, high = attempt, middle
-            else:
-                low = middle + 1
-        lines.extend(best)
+    for paragraph in filter(None, map(str.strip, text.splitlines())):
+        fewest = _wrap(paragraph, width, font, whole)
+        lines.extend(_cut(_tokens(whole).findall(paragraph), max(rows, len(fewest)), width, font) or fewest)
     return tuple(lines)
+
+
+def _cut(tokens: list[str], rows: int, width: int, font: _Letters | Columns) -> list[str]:
+    """The best way to make exactly so many lines; none if there is no allowed one."""
+    size = font.letters.size if isinstance(font, Columns) else font.size
+    ends = [0.0, *accumulate(map(font.getlength, tokens))]
+    average = ends[-1] / rows
+    best: dict[int, tuple[float, list[str]]] = {0: (0.0, [])}
+    for row in range(rows):
+        reached: dict[int, tuple[float, list[str]]] = {}
+        for start, (cost, lines) in best.items():
+            for end in range(start + 1, len(tokens) + 1):
+                if ends[end] - ends[start] > width + size:
+                    break
+                line = "".join(tokens[start:end]).strip()
+                if not line or (end == len(tokens)) != (row == rows - 1) or font.getlength(line) > width:
+                    continue
+                total = cost + ((ends[end] - ends[start] - average) / size) ** 2 + _cut_cost(tokens, end)
+                if total < reached.get(end, (inf, []))[0]:
+                    reached[end] = (total, [*lines, line])
+        best = reached
+    return best[len(tokens)][1] if len(tokens) in best else []
+
+
+def _cut_cost(tokens: list[str], place: int) -> float:
+    if place == len(tokens):
+        return 0
+    before, after = tokens[place - 1], tokens[place]
+    if after[0] in _NOT_AT_LINE_START or before[-1] in _NOT_AT_LINE_END:
+        return inf
+    if before.isspace():
+        return 0 if place > 1 and tokens[place - 2][-1] in _CLAUSE_END else CUT_AT_SPACE
+    if after.isspace():
+        return inf  # The space goes with the line before.
+    return 0 if before[-1] in _CLAUSE_END or before[-1] in "）》」』】〉”’)]}" else CUT_IN_TEXT
 
 
 def _carry(line: list[str], token: str) -> list[str]:
@@ -232,6 +331,10 @@ def _carry(line: list[str], token: str) -> list[str]:
 
 def _line_height(font_px: int) -> int:
     return round(font_px * LINE_SPACING)
+
+
+def _column_step(font_px: int) -> int:
+    return round(font_px * COLUMN_SPACING)
 
 
 @lru_cache(maxsize=64)

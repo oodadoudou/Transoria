@@ -38,6 +38,7 @@ from transoria.workflows.comic.stages import (
     Shortener,
     StoryReader,
     TermReader,
+    TranslationStopped,
     Translator,
     checked_string,
     painted_patch,
@@ -331,6 +332,7 @@ async def _translate_lines(
         lines = tuple(index.line(str(number), region) for number, (_, region) in enumerate(batch, 1))
         # A model that is shown the old translation keeps to it, so only a person's own request brings it along.
         lines = lines if only.again else tuple(replace(line, translation="") for line in lines)
+        stopped: Exception | None = None
         try:
             answers = await translator.translate(lines, before, *languages, index.notes(batch))
             if not isinstance(answers, dict):
@@ -338,7 +340,11 @@ async def _translate_lines(
             failure = ""
         except ComicStageError as exc:
             answers, failure = {}, str(exc)
+        except TranslationStopped as exc:
+            answers, failure, stopped = exc.answers, "", exc.cause
         for line, (canvas_id, region) in zip(lines, batch, strict=True):
+            if stopped and line.id not in answers:
+                continue
             basis, instead_of = region.basis("translation"), only.replaces(region, "translation")
             try:
                 answer = checked_string(answers.get(line.id), "the translator")
@@ -353,6 +359,8 @@ async def _translate_lines(
                     canvas_id, region.id, answer, basis, index.names, mentions, instead_of, is_wanted
                 ):
                     outdated.add((canvas_id, region.id))
+        if stopped:
+            raise stopped
     return frozenset(outdated)
 
 

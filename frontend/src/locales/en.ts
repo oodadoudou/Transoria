@@ -1712,8 +1712,10 @@ export const en: Messages = {
     earlier: "Earlier translations",
     restore: "Take this one back",
     nextStep: "Next",
+    direction: "Direction",
+    directions: { auto: "Auto direction", vertical: "Vertical", horizontal: "Horizontal" },
     faces: {
-      auto: "Auto",
+      auto: "Auto font",
       sans: "Sans",
       serif: "Serif",
       kai: "Script",

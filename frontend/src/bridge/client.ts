@@ -2217,6 +2217,7 @@ export interface ComicRegion {
   typed: boolean;
   wish: string;
   face: string;
+  direction: "" | "vertical" | "horizontal";
   /** Percent of the usual size. */
   size: number;
   /** Why the translation was changed after it was made. */
@@ -2236,7 +2237,7 @@ export interface ComicRegion {
 export type ComicPageRegion = ComicRegion & { box: ComicBox; area: ComicBox };
 export type ComicText = ComicRegion & { page: string };
 export type ComicChanges = Partial<
-  Pick<ComicRegion, "kind" | "source_text" | "translation" | "speaker" | "keep_original" | "face" | "size" | "wish">
+  Pick<ComicRegion, "kind" | "source_text" | "translation" | "speaker" | "keep_original" | "face" | "size" | "direction" | "wish">
 >;
 export type ComicPlace = Pick<ComicRegion, "canvas_id" | "region_id">;
 

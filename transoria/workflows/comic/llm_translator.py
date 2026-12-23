@@ -14,7 +14,8 @@ from transoria.llm.config import ModelConfig
 from transoria.llm.retry import is_transient_llm_error, retry_async
 from transoria.prompts import PromptKind
 from transoria.workflows.comic.guide import Guide
-from transoria.workflows.comic.stages import ComicStageError, StoryNotes, TextLine
+from transoria.workflows.comic.lines import tidy
+from transoria.workflows.comic.stages import ComicStageError, StoryNotes, TextLine, TranslationStopped
 
 
 # Rate limits are counted per minute; six waits add up to about one.
@@ -30,6 +31,10 @@ a remark, sign or sound.
 - speaker is who says or thinks the line. When none is given, do not invent one. A sound effect without a speaker is \
 the noise or the movement itself: write it as a sound effect, not as words somebody says.
 - Write names and terms exactly as listed.
+- A \\n in the text is where a line ends in the picture, and the translation is set the same way. Lines that stand on \
+their own, as in a list, a title or a sign, stay on their own: one translated line for each. Where a sentence merely \
+runs on, break its translation where one would pause, into about as many lines of about even length and never more, \
+and never inside a word or name.
 - before is a translation the person wants replaced by a better one, and wish is what they want of the new one.
 
 Answer with one JSON object per line and nothing else: {"<id>": "<translation>"}
@@ -51,16 +56,27 @@ class LlmComicTranslator:
         notes: StoryNotes = StoryNotes(),
     ) -> dict[str, str]:
         prompt = f"{self.guide.rules(source, target)}\n\n{ANSWER_FORM}"
-        answers = await self._answers(prompt, lines, before, notes)
+        try:
+            answers, stopped = await self._answers(prompt, lines, before, notes), None
+        except TranslationStopped as exc:
+            answers, stopped = exc.answers, exc.cause
         if not answers:
-            raise ComicStageError("the model gave no usable translation")
-        return {line_id: normalize_target_script(text, target) for line_id, text in answers.items()}
+            raise stopped or ComicStageError("the model gave no usable translation")
+        answers = {line_id: normalize_target_script(tidy(text), target) for line_id, text in answers.items()}
+        if stopped:
+            raise TranslationStopped(answers, stopped) from stopped
+        return answers
 
     def release(self) -> None:
         return None
 
     async def _answers(
-        self, prompt: str, lines: tuple[TextLine, ...], before: tuple[TextLine, ...], notes: StoryNotes
+        self,
+        prompt: str,
+        lines: tuple[TextLine, ...],
+        before: tuple[TextLine, ...],
+        notes: StoryNotes,
+        may_split: bool = True,
     ) -> dict[str, str]:
         answers: dict[str, str] = {}
         rest = lines
@@ -70,19 +86,33 @@ class LlmComicTranslator:
                 rest = _unanswered(lines, answers)
                 if not rest:
                     break
+            if not answers and may_split and len(lines) > 1:
+                # Fewer at once are easier to number right.
+                return await self._more(answers, _halves(lines), prompt, before, notes, False)
             return answers
         except LlmRequestError as exc:
             if not is_filtered(exc):
-                raise
+                raise TranslationStopped(answers, exc) from exc
             answers = {**answers, **read_answers(getattr(exc, "partial_response", ""), rest)}
         # One refused sentence must not take the others with it, so narrow down to it.
         rest = _unanswered(lines, answers)
-        if before and rest:
-            return {**answers, **await self._answers(prompt, rest, (), StoryNotes(names=notes.names))}
-        if len(rest) > 1:
-            half = len(rest) // 2
-            for part in (rest[:half], rest[half:]):
-                answers = {**answers, **await self._answers(prompt, part, (), StoryNotes(names=notes.names))}
+        parts = (rest,) if before and rest else _halves(rest) if len(rest) > 1 else ()
+        return await self._more(answers, parts, prompt, (), StoryNotes(names=notes.names))
+
+    async def _more(
+        self,
+        answers: dict[str, str],
+        parts: tuple[tuple[TextLine, ...], ...],
+        prompt: str,
+        before: tuple[TextLine, ...],
+        notes: StoryNotes,
+        may_split: bool = True,
+    ) -> dict[str, str]:
+        for part in parts:
+            try:
+                answers = {**answers, **await self._answers(prompt, part, before, notes, may_split)}
+            except TranslationStopped as exc:
+                raise TranslationStopped({**answers, **exc.answers}, exc.cause) from exc.cause
         return answers
 
     async def _ask(
@@ -95,6 +125,11 @@ class LlmComicTranslator:
             log_label="comic translation",
         )
         return await ask_model(self.client, request)
+
+
+def _halves(lines: tuple[TextLine, ...]) -> tuple[tuple[TextLine, ...], ...]:
+    half = len(lines) // 2
+    return lines[:half], lines[half:]
 
 
 async def ask_model(client: LlmClient, request: ChatRequest) -> str:
@@ -114,7 +149,7 @@ def read_answers(raw: str, lines: tuple[TextLine, ...]) -> dict[str, str]:
     wanted = {line.id for line in lines}
     answers: dict[str, str] = {}
     for item in json_objects(raw):
-        if not wanted.issuperset(item) or not answers.keys().isdisjoint(item):
+        if not wanted.issuperset(item) or any(answers.get(key, value) != value for key, value in item.items()):
             return {}
         texts = {key: value for key, value in item.items() if isinstance(value, str) and value.strip()}
         answers = {**answers, **texts}
@@ -136,9 +171,11 @@ def json_objects(raw: str) -> list[dict[str, object]]:
 
 
 def _without_repeats(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    if len(dict(pairs)) != len(pairs):
+    """The same answer given twice does no harm; two different ones leave open which is meant."""
+    found = dict(pairs)
+    if any(found[key] != value for key, value in pairs):
         raise ValueError("repeated id")
-    return dict(pairs)
+    return found
 
 
 def _unanswered(lines: tuple[TextLine, ...], answers: dict[str, str]) -> tuple[TextLine, ...]:

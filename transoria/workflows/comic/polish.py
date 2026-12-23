@@ -9,7 +9,7 @@ from pathlib import Path
 
 from transoria.workflows.comic.asked import Only, is_meant
 from transoria.workflows.comic.at_once import Overlap
-from transoria.workflows.comic.project import ComicProject, Region, is_storable
+from transoria.workflows.comic.project import ComicProject, ComicSettings, Region, is_storable
 from transoria.workflows.comic.render import fits
 from transoria.workflows.comic.stages import Checker, ComicStageError, Shortener, TightLine
 from transoria.workflows.comic.story import Report, StoryIndex, has_work, missing_names, name_rules
@@ -45,7 +45,8 @@ def is_unchecked(project: ComicProject, region: Region) -> bool:
 def is_too_long(project: ComicProject, region: Region, font_path: Path) -> bool:
     """Nothing shorter was looked for yet, so another run may still make it fit."""
     is_open = _is_of_a_model(project, region) and region.too_small != region.area
-    return is_open and not fits(region, region.translation or "", font_path)
+    # Setting it the other way is no wish for other words.
+    return is_open and not fits(replace(region, direction=""), region.translation or "", font_path, project.settings)
 
 
 def _is_of_a_model(project: ComicProject, region: Region) -> bool:
@@ -151,7 +152,7 @@ async def shorten_translation(
     if only.again == "patch":
         return True
     tight = [
-        _Tight(canvas_id, region, region.translation or "", _most(region, font_path))
+        _Tight(canvas_id, region, region.translation or "", _most(region, font_path, project.settings))
         for canvas_id, region in translated_lines(project)
         if is_meant(canvas_id, region, only) and is_too_long(project, region, font_path)
     ]
@@ -193,7 +194,7 @@ async def _shorten(project: ComicProject, shortener: Shortener, font_path: Path,
                 if text and is_storable(text) and len(text) < len(line.text)
                 if was_left_over or not is_left_over(source, text, settings)
             ]
-            fitting = [text for text in shorter if fits(region, text, font_path)]
+            fitting = [text for text in shorter if fits(region, text, font_path, settings)]
             if fitting:
                 project.save_translation(
                     line.canvas_id, region.id, max(fitting, key=len), region.basis("translation"), index.names, mentions,
@@ -205,11 +206,11 @@ async def _shorten(project: ComicProject, shortener: Shortener, font_path: Path,
         project.save_too_small(line.canvas_id, line.region.id, line.region.translation or "", line.region.area)
 
 
-def _most(region: Region, font_path: Path) -> int:
+def _most(region: Region, font_path: Path, settings: ComicSettings) -> int:
     """How many characters of this translation would fit."""
     text = region.translation or ""
     low, high = 0, len(text)
     while low < high:
         middle = (low + high + 1) // 2
-        low, high = (middle, high) if fits(region, text[:middle], font_path) else (low, middle - 1)
+        low, high = (middle, high) if fits(region, text[:middle], font_path, settings) else (low, middle - 1)
     return low

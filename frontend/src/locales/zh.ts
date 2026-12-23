@@ -1674,8 +1674,10 @@ export const zh: Messages = {
     earlier: "以前的译文",
     restore: "换回这句",
     nextStep: "下一步",
+    direction: "方向",
+    directions: { auto: "自动方向", vertical: "竖排", horizontal: "横排" },
     faces: {
-      auto: "自动",
+      auto: "自动字体",
       sans: "黑体",
       serif: "宋体",
       kai: "楷体",

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { ComicText } from "@/bridge";
-import { filtered, holds, NO_FILTER, type Replaceable, type States, type TextFilter } from "./textFilter";
+import { across, filtered, holds, NO_FILTER, type Replaceable, type States, type TextFilter } from "./textFilter";
 
 /** What is in sight of a list of texts: found by words, narrowed by what they are, or about to be replaced. */
 export function useTextList(items: ComicText[], states: States, field: Replaceable, wordsOf: (item: ComicText) => string) {
@@ -12,7 +12,7 @@ export function useTextList(items: ComicText[], states: States, field: Replaceab
   const shown = useMemo(() => {
     const words = search.trim().toLocaleLowerCase();
     return filtered(items, filter, states).filter(
-      (item) => (!words || wordsOf(item).toLocaleLowerCase().includes(words)) && (!old || holds(item, field, old)),
+      (item) => (!words || across(words).test(wordsOf(item).toLocaleLowerCase())) && (!old || holds(item, field, old)),
     );
   }, [items, states, field, wordsOf, search, filter, old]);
   const toggleFilter = () => {

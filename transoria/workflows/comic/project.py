@@ -18,6 +18,7 @@ from transoria.runtime.cache import atomic_write_text
 from transoria.utils.paths import long_path, real_path
 from transoria.workflows.comic.canvas import LAYOUTS, STRIP, Box, Canvas, build_canvases, overlap, page_of
 from transoria.workflows.comic.languages import READ, WRITTEN, Part, exchange
+from transoria.workflows.comic.lines import broken_like, on_one_line, swapped
 
 
 CHINESE = (Language.CHINESE_SIMPLIFIED, Language.CHINESE_TRADITIONAL)
@@ -33,9 +34,11 @@ _USER_FIELDS = {
     "wish": str,
     "face": str,
     "size": int,
+    "direction": str,
 }
 # How a text is set, and what is wanted of its next translation; no result is made out of date by these.
-_STYLE_FIELDS = frozenset({"wish", "face", "size"})
+_STYLE_FIELDS = frozenset({"wish", "face", "size", "direction"})
+VERTICAL, HORIZONTAL = "vertical", "horizontal"
 SIZES = (30, 300)
 KEPT_TRANSLATIONS = 20
 MIN_BOX_PX = 8
@@ -56,7 +59,7 @@ INTERRUPTED = "painting was interrupted and may have been charged"
 LEFT_HALFWAY = "painting was left halfway and may have been charged"
 # What belongs to a text and goes back with it.
 _MADE_WITH = {
-    "source_text": ("source_text", "source_basis", "confidence"),
+    "source_text": ("source_text", "source_lines", "source_basis", "confidence"),
     "translation": (
         "translation",
         "translation_basis",
@@ -84,6 +87,8 @@ class Region:
     area: Box
     kind: str = "dialogue"
     source_text: str | None = None
+    # The same text broken into lines or columns as in the picture; empty if that is not known.
+    source_lines: str = ""
     source_basis: str = ""
     confidence: float = 1.0
     speaker: str = ""
@@ -106,6 +111,7 @@ class Region:
     wish: str = ""
     face: str = ""
     size: int = 100
+    direction: str = ""
     history: tuple[str, ...] = ()
     # Read again in its context after it was written, and why it was changed since.
     checked: bool = False
@@ -148,6 +154,9 @@ class Region:
 
     def with_result(self, result: str, value: str, **details: object) -> Region:
         details = {name: detail for name, detail in details.items() if name not in self.locked}
+        if result == "source_text":
+            details["source_lines"] = broken_like(value, self.source_lines)
+            value = on_one_line(value)
         changed = replace(self, **{result: value}, errors=_without(self.errors, result), **details)
         if result == "translation":
             changed = replace(
@@ -424,6 +433,8 @@ class ComicProject:
                 raise ComicProjectError(f"Cannot save broken characters in: {name}")
         if changes.get("kind", REGION_KINDS[0]) not in REGION_KINDS:
             raise ComicProjectError(f"Unknown region kind: {changes['kind']}")
+        if changes.get("direction", "") not in ("", VERTICAL, HORIZONTAL):
+            raise ComicProjectError(f"Unknown writing direction: {changes['direction']}")
         if isinstance(changes.get("size", 100), bool) or not SIZES[0] <= int(changes.get("size", 100)) <= SIZES[1]:
             raise ComicProjectError(f"Unusable text size: {changes['size']}")
 
@@ -446,7 +457,7 @@ class ComicProject:
             for canvas_id, region_id in keys:
                 before = _load_region(db, canvas_id, region_id)
                 text = getattr(before, result) or ""
-                written = text.replace(old, new)
+                written = swapped(text, old, new)
                 if written == text or not written.strip():
                     continue
                 after = before.typed(result, written)

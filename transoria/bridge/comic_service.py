@@ -34,6 +34,7 @@ from transoria.bridge.comic_library import (
     drop_abandoned_exports,
     export_one,
     export_pictures,
+    export_tag,
     is_missing,
     kept_in,
     look_into,
@@ -48,7 +49,7 @@ from transoria.bridge.comic_presets import SHAPES, ComicPreset, ComicPresets, Co
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.task_registry import RunningTask, TaskRegistry
 from transoria.bridge.task_service import _format_request_events
-from transoria.domain import Language, TaskKind, TaskStatus, filename_tag
+from transoria.domain import Language, TaskKind, TaskStatus
 from transoria.formats.comic_books import EPUB, FOLDER, error_code, export_book, free_name, join_books, kept_pages, open_book
 from transoria.formats.comic_epub import novel_passages
 from transoria.formats.comic_folder import (
@@ -752,7 +753,7 @@ class ComicService:
             raise BridgeError.invalid_argument("Choose at least one book.", field="books")
         if _is_library(record) and not record.metadata.get("picked") and real_path(parent).is_relative_to(real_path(source)):
             raise BridgeError("comic.inside_source", "Choose a folder outside the comic folder.")
-        font, suffix = _font(), filename_tag(project.settings.target_language)
+        font, suffix = _font(), export_tag(project.settings.target_language)
         directory = self.cache.task_dir(task_id)
 
         def exports(new: Sequence[object]) -> list[str]:
@@ -1447,6 +1448,7 @@ class ComicService:
             "wish": region.wish,
             "face": region.face,
             "size": region.size,
+            "direction": region.direction,
             "history": list(region.history),
             "typed": "translation" in region.locked,
             "terms": [{"src": entry.info, "dst": entry.dst} for entry in rules.match(region.source_text or "")],

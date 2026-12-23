@@ -34,8 +34,14 @@ export type Replaceable = "source_text" | "translation";
 /** The texts in which something would be replaced; one that would be left empty stays. */
 export function replaceable(items: readonly ComicText[], field: Replaceable, old: string, now: string): ComicText[] {
   if (!old || old === now) return [];
-  return items.filter((item) => holds(item, field, old) && item[field].replaceAll(old, now).trim() !== "");
+  return items.filter((item) => holds(item, field, old) && item[field].replace(across(old), () => now).trim() !== "");
 }
 
 export const holds = (item: ComicText, field: Replaceable, old: string): boolean =>
-  !(field === "translation" && item.as_it_is) && item[field].includes(old);
+  !(field === "translation" && item.as_it_is) && across(old).test(item[field]);
+
+/** Finds the words also where a line ends inside them. */
+export const across = (words: string): RegExp => {
+  const signs = [...words].map((sign) => (sign === " " ? "[ \\n]" : sign.replace(/[\\^$.*+?()[\]{}|/]/, "\\$&")));
+  return new RegExp(signs.join("\\n?"), "gu");
+};

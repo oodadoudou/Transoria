@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from transoria.workflows.comic.at_once import Overlap
 from transoria.workflows.comic.canvas import STRIP, Box, Canvas, PageReader, shift
+from transoria.workflows.comic.lines import on_one_line
 from transoria.workflows.comic.project import Character, ComicProject, Region, Story, is_storable
 from transoria.workflows.comic.stages import (
     ComicStageError,
@@ -396,7 +397,7 @@ class StoryIndex:
         self._names = name_rules(self._story.names)
 
     def line(self, line_id: str, region: Region) -> TextLine:
-        texts = region.source_text or "", region.translation or ""
+        texts = region.source_lines or region.source_text or "", region.translation or ""
         return TextLine(line_id, region.kind, *texts, self.speaker(region.speaker), region.wish)
 
     def speaker(self, person_id: str) -> str:
@@ -438,5 +439,5 @@ def missing_names(region: Region, rules: Glossary) -> tuple[str, ...]:
     """Names in the original that the translation does not write the agreed way."""
     if not region.translation or not region.source_text:
         return ()
-    said = region.translation.casefold()
+    said = on_one_line(region.translation).casefold()
     return tuple(entry.info for entry in rules.match(region.source_text) if entry.dst.casefold() not in said)

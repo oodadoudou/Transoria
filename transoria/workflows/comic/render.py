@@ -1,36 +1,46 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
+from statistics import median
 
 from PIL import Image, ImageChops, ImageStat
 
 from transoria.formats.comic_folder import StripSlot, export_comic_folder
-from transoria.workflows.comic.canvas import Box, Canvas, PageReader, overlap, shift, slot_box, union
+from transoria.workflows.comic.canvas import Box, Canvas, PageReader, area, overlap, shift, slot_box, union
 from transoria.workflows.comic.lettering import (
     MIN_FONT_PX,
     Lettering,
     draw_lettering,
     fit_beside,
     fit_text,
+    letters_box,
     missing_glyphs,
 )
+from transoria.workflows.comic.lines import on_one_line
 from transoria.workflows.comic.project import (
+    CHINESE,
     SURE_CONFIDENCE,
+    VERTICAL,
     ComicProject,
     ComicProjectError,
+    ComicSettings,
     Region,
 )
 from transoria.workflows.comic.stages import split_surroundings
 from transoria.workflows.comic.typeface import (
+    HAN_LANGUAGES,
     Face,
     choose_face,
     ink_colours,
     inside_of,
+    is_one_column,
     is_patterned,
     read_look,
     removed_strokes,
+    starts_even,
     without_dots,
 )
 from transoria.workflows.comic.writing import is_left_over, stays_as_it_is
@@ -38,6 +48,7 @@ from transoria.workflows.comic.writing import is_left_over, stays_as_it_is
 
 MAX_FONT_PX = 160
 HEAVY_STEM = 0.12
+_MUCH_MORE_ROOM = 1.1
 _KEEPS_ORIGINAL = frozenset(
     {"no_text_found", "page_read_only", "unsure_reading", "missing_glyphs", "does_not_fit", "not_erased", "not_repainted"}
 )
@@ -72,15 +83,45 @@ def region_issues(project: ComicProject, canvas: Canvas, region: Region, font_pa
         issues.append("unsure_reading")
     if missing_glyphs(region.translation, Face(font_path)):
         issues.append("missing_glyphs")
-    if not fits(region, region.translation, font_path):
+    if not fits(region, region.translation, font_path, project.settings):
         issues.append("does_not_fit")
     if project.patch_path(region) is None:
         issues.append("not_repainted" if region.painted_basis == region.basis("patch") else "not_erased")
     return tuple(issues)
 
 
-def fits(region: Region, text: str, font_path: Path) -> bool:
-    return fit_text(text, _area_size(region), Face(font_path), MIN_FONT_PX).fits
+def fits(region: Region, text: str, font_path: Path, settings: ComicSettings) -> bool:
+    """In the direction a person chose, else in either one the original may have."""
+    may_run_down = settings.target_language in CHINESE and (_may_be_vertical(settings) or bool(region.direction))
+    chosen = (may_run_down and region.direction == VERTICAL,) if region.direction else (False, may_run_down)
+    return any(fit_text(text, _area_size(region), Face(font_path), MIN_FONT_PX, (), down).fits for down in set(chosen))
+
+
+def _may_be_vertical(settings: ComicSettings) -> bool:
+    return settings.source_language in HAN_LANGUAGES
+
+
+def usual_shape(project: ComicProject) -> float:
+    """Above zero where most texts of the comic are taller than wide."""
+    if not _may_be_vertical(project.settings):
+        return 0.0
+    regions = (region for canvas in project.canvases for region in project.state(canvas.id).regions)
+    return median([_tallness(region) for region in regions if region.source_text] or [0.0])
+
+
+def runs_down(region: Region, settings: ComicSettings, usual: float) -> bool:
+    """Whether the original is written in columns: by its shape, and in doubt like the rest of the comic."""
+    text = region.source_text or ""
+    is_latin = 2 * sum(char.isascii() and char.isalpha() for char in text) > len(text)
+    lines = region.source_lines.splitlines()
+    # Written across, more lines than letters in each would be taller than wide.
+    has_short_columns = len(lines) > max(map(len, lines), default=0)
+    return _may_be_vertical(settings) and not is_latin and (has_short_columns or _tallness(region) + usual / 2 > 0)
+
+
+def _tallness(region: Region) -> float:
+    left, top, right, bottom = region.box
+    return math.log((bottom - top) / (right - left))
 
 
 def can_be_lettered(project: ComicProject, canvas: Canvas, region: Region, font_path: Path) -> bool:
@@ -107,6 +148,7 @@ class RenderedPages(Mapping[str, Image.Image]):
         self._project = project
         self._font_path = font_path
         self._names = tuple(name for name in project.story().names.values() if name)
+        self._usual_shape = usual_shape(project)
         self._reader = PageReader(project.folder)
         self._work: dict[str, tuple[Canvas, StripSlot, list[Region]]] = {}
         for canvas in project.canvases if canvases is None else canvases:
@@ -154,32 +196,47 @@ class RenderedPages(Mapping[str, Image.Image]):
         original = self._reader.crop(canvas, region.box)
         erased = put_on(original, region.box, patch, _patch_box(region))
         strokes, around = removed_strokes(original, erased)
-        look = read_look(strokes, region.source_text or "", settings.source_language)
+        was_vertical = runs_down(region, settings, self._usual_shape)
+        written, text = region.source_lines or region.source_text or "", region.translation or ""
+        if was_vertical and "\n" in written and is_one_column(strokes, written):
+            written, text = on_one_line(written), text if "translation" in region.locked else on_one_line(text)
+        rows = written.count("\n") + 1 if "\n" in written or region.kind == "sfx" else 0
+        if "translation" in region.locked and "\n" in text:
+            rows = max(rows, text.count("\n") + 1)
+        look = read_look(strokes, written, settings.source_language, was_vertical)
         inside = inside_of(strokes, original, erased) if look.is_hollow and around is None else None
         if inside is not None:
             strokes, around = inside, strokes
             look = replace(look, stem=HEAVY_STEM, serif=False)
-        text, usual = region.translation or "", Face(self._font_path)
+        usual = Face(self._font_path)
         face = choose_face(look, settings.source_language, settings.target_language, usual, region.face)
         size = _area_size(region)
-        room = (max(1, size[0] - round(look.slant * look.font_px)), size[1])
+        is_vertical = region.direction == VERTICAL if region.direction else was_vertical
+        is_vertical = is_vertical and settings.target_language in CHINESE
+        slant = 0.0 if is_vertical else look.slant
+        room = (max(1, size[0] - round(slant * look.font_px)), size[1])
         limit = max(MIN_FONT_PX, min(look.font_px or MAX_FONT_PX, MAX_FONT_PX))
         whole = tuple(name for name in self._names if name in text)
         lettering = Lettering((), 0, False)
         if not missing_glyphs(text, face):
-            lettering = fit_text(text, room, face, limit, whole)
-            lettering = lettering if lettering.fits else fit_text(text, room, face, limit)
+            lettering = fit_text(text, room, face, limit, whole, is_vertical, rows)
+            lettering = lettering if lettering.fits else fit_text(text, room, face, limit, (), is_vertical, rows)
         lines = self._lines_around(canvas, region, patch)
         if lettering.fits and lines is not None:
-            lettering = fit_beside(lines, lettering, text, room, face, whole, around is not None)
+            x, y = _way_back(region, strokes, letters_box(lettering, size, face), is_vertical)
+            lines = lines.transform(size, Image.Transform.AFFINE, (1, 0, x, 0, 1, y))
+        if lettering.fits and lines is not None:
+            lettering = fit_beside(lines, lettering, text, room, face, whole, around is not None, rows)
         if not lettering.fits:
-            face, lettering = usual, fit_text(text, size, usual, limit)
+            face, lettering = usual, fit_text(text, size, usual, limit, (), is_vertical, rows)
+        if not lettering.fits and not region.direction:
+            lettering = fit_text(text, size, usual, limit, (), not is_vertical, rows)
         if region.size != 100 and lettering.fits:
             wanted = max(MIN_FONT_PX, round(lettering.font_px * region.size / 100))
-            resized = fit_text(text, room, face, wanted, whole)
+            resized = fit_text(text, room, face, wanted, whole, lettering.is_vertical, rows)
             if resized.fits and lines is not None:
                 # What a person asked for counts more than the outline.
-                beside = fit_beside(lines, resized, text, room, face, whole, around is not None)
+                beside = fit_beside(lines, resized, text, room, face, whole, around is not None, rows)
                 resized = beside if beside.font_px == resized.font_px else resized
             lettering = resized if resized.fits else lettering
         colours = ink_colours(original, strokes) if strokes.getbbox() else _readable_on(erased)
@@ -188,7 +245,10 @@ class RenderedPages(Mapping[str, Image.Image]):
             border = ink_colours(original, around).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
         elif split_surroundings(erased) is None or is_patterned(erased):
             border = _readable_on(colours).getpixel((0, 0))
-        return draw_lettering(lettering, size, face, colours, border, look.slant)
+        if not lettering.is_vertical and len(lettering.lines) > 1 and starts_even(strokes):
+            lettering = replace(lettering, starts_even=True)
+        layer = draw_lettering(lettering, size, face, colours, border, slant)
+        return ImageChops.offset(layer, *_way_back(region, strokes, layer.getchannel("A").getbbox(), lettering.is_vertical))
 
     def _lines_around(self, canvas: Canvas, region: Region, patch: Image.Image) -> Image.Image | None:
         room = region.area
@@ -226,6 +286,23 @@ def put_on(picture: Image.Image, place: Box, patch: Image.Image, box: Box) -> Im
 def _depth(changed: Image.Image, original: Image.Image) -> Image.Image:
     bands = ImageChops.difference(changed, original).split()
     return ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
+
+
+def _way_back(region: Region, strokes: Image.Image, letters: Box | None, is_vertical: bool) -> tuple[int, int]:
+    """From the middle of the room to where the original letters were, unless a balloon gives more room than they took."""
+    size = _area_size(region)
+    ink = strokes.point(lambda value: 255 if value > 127 else 0).getbbox()
+    is_elsewhere = overlap(region.box, region.area) != region.box
+    if ink is None or letters is None or is_elsewhere or area(region.area) > _MUCH_MORE_ROOM * area(region.box):
+        return (0, 0)
+    ink = shift(ink, region.box[0] - region.area[0], region.box[1] - region.area[1])
+    across, down = ((ink[side] + ink[side + 2] - letters[side] - letters[side + 2]) // 2 for side in (0, 1))
+    if is_vertical and region.area == region.box and letters[3] - letters[1] < ink[3] - ink[1]:
+        down = ink[1] - letters[1]
+    return (
+        max(-letters[0], min(across, size[0] - letters[2])),
+        max(-letters[1], min(down, size[1] - letters[3])),
+    )
 
 
 def _patch_box(region: Region) -> Box:

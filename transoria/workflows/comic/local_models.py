@@ -35,7 +35,6 @@ TEXT_PADDING_PX = 6
 FREE_TEXT_PADDING_PX = 14
 BALLOON_MARGIN = 0.12
 _BALLOON, _TEXT_IN_BALLOON = 0, 1
-_SPLIT_WORD = re.compile(r"(?<=[A-Za-z]{2})-\n(?=[A-Za-z]{2})")
 
 
 class ComponentError(RuntimeError):
@@ -175,7 +174,7 @@ class LocalEnglishReader(LocalModel):
             raise ComponentError(f"No local reader for {language.value}")
         lines = self.ask(_without_surroundings(image))
         assert isinstance(lines, list)
-        text = join_lines([str(line["text"]) for line in lines])
+        text = "\n".join(str(line["text"]) for line in lines).strip()
         if not text:
             return Recognized("", 0.0)
         words = [line for line in lines if any(char.isalnum() for char in str(line["text"]))]
@@ -259,10 +258,6 @@ def _text(label: int, box: Box, balloons: list[Box], frame: Box) -> DetectedText
     if label != _TEXT_IN_BALLOON:
         return DetectedText(padded, padded, "aside")
     return DetectedText(padded, _inside(min(around, key=area)) if around else padded, "dialogue")
-
-
-def join_lines(lines: list[str]) -> str:
-    return _SPLIT_WORD.sub("", "\n".join(lines)).replace("\n", " ").strip()
 
 
 def _pixels(box: tuple[float, ...]) -> Box:

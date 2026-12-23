@@ -179,14 +179,14 @@ def test_a_folder_goes_from_opening_to_export(router: BridgeRouter, comic: Path)
     router.dispatch("comic.export", {"task_id": task_id})
     done = _settled(router, task_id)
     assert (done["error"], done["status"]) == ("", "completed")
-    assert done["exported"] == str(comic.resolve().parent / "我的漫画-zh")
+    assert done["exported"] == str(comic.resolve().parent / "我的漫画[zh]")
     exported = Path(done["exported"])
     assert (exported / "1.png").read_bytes() != before["1.png"]
     assert (exported / "2.png").read_bytes() == before["2.png"]
     assert {path.name: path.read_bytes() for path in comic.iterdir()} == before
 
     router.dispatch("comic.export", {"task_id": task_id})
-    assert _settled(router, task_id)["exported"].endswith("我的漫画-zh 2")
+    assert _settled(router, task_id)["exported"].endswith("我的漫画[zh] 2")
 
 
 def test_a_novel_keeps_everything_but_its_pictures(router: BridgeRouter, tmp_path: Path) -> None:
@@ -196,7 +196,7 @@ def test_a_novel_keeps_everything_but_its_pictures(router: BridgeRouter, tmp_pat
     router.dispatch("comic.export", {"task_id": task_id})
     done = _settled(router, task_id)
     assert done["error"] == ""
-    assert Path(done["exported"]).name == "小说-zh.epub"
+    assert Path(done["exported"]).name == "小说[zh].epub"
     with zipfile.ZipFile(source) as old, zipfile.ZipFile(done["exported"]) as new:
         assert old.namelist() == new.namelist()
         assert [name for name in old.namelist() if old.read(name) != new.read(name)] == ["OPS/img/cover.jpg"]
@@ -267,11 +267,12 @@ def test_changes_by_a_person_show_at_once_and_last(router: BridgeRouter, comic: 
     _settled(router, task_id)
     region = {"task_id": task_id, "regions": _regions("r1")}
     router.dispatch("comic.edit", {**region, "changes": {"translation": "周润啊"}})
-    router.dispatch("comic.edit", {**region, "changes": {"keep_original": True}})
+    router.dispatch("comic.edit", {**region, "changes": {"keep_original": True, "direction": "vertical"}})
     router.dispatch("comic.start", {"task_id": task_id})
     _settled(router, task_id)
     second = router.dispatch("comic.page", {"task_id": task_id, "path": "1.png"})["regions"][1]
     assert (second["translation"], second["keep_original"], second["issues"]) == ("周润啊", True, [])
+    assert second["direction"] == "vertical"
 
     router.dispatch("comic.set_terms", {"task_id": task_id, "entries": [{"src": "주윤", "dst": "周允"}]})
     first = router.dispatch("comic.page", {"task_id": task_id, "path": "1.png"})["regions"][0]
@@ -289,6 +290,7 @@ def test_changes_by_a_person_show_at_once_and_last(router: BridgeRouter, comic: 
         ("comic.page", {"path": "/etc/passwd"}),
         ("comic.export", {"folder": "relative"}),
         ("comic.edit", {"regions": _regions("r0"), "changes": {"size": 5000}}),
+        ("comic.edit", {"regions": _regions("r0"), "changes": {"direction": "sideways"}}),
         ("comic.edit", {"regions": [], "changes": {"translation": "x"}}),
         ("comic.set_terms", {"entries": [{"src": " ", "dst": "x"}]}),
         ("comic.set_terms", {"entries": [{"src": "x", "dst": 5}]}),
@@ -374,7 +376,7 @@ def test_a_pdf_comes_back_as_a_pdf_with_the_translation(router: BridgeRouter, tm
     assert _settled(router, task_id)["status"] == "completed"
     router.dispatch("comic.export", {"task_id": task_id, "folder": str(tmp_path)})
     done = _settled(router, task_id)
-    assert (done["error"], done["exported"], done["kept_pages"]) == ("", str(tmp_path / "漫画-zh.pdf"), [2])
+    assert (done["error"], done["exported"], done["kept_pages"]) == ("", str(tmp_path / "漫画[zh].pdf"), [2])
     assert len(PdfReader(done["exported"]).pages) == 3
     assert [a == b for a, b in zip(_raw(Path(done["exported"])), _raw(source), strict=True)] == [False, True]
 

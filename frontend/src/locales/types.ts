@@ -1241,6 +1241,8 @@ export interface Messages {
     earlier: string;
     restore: string;
     nextStep: string;
+    direction: string;
+    directions: { auto: string; vertical: string; horizontal: string };
     faces: {
       auto: string;
       sans: string;

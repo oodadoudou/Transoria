@@ -107,6 +107,60 @@ def test_letters_inside_a_border_are_the_letters(plain: Face) -> None:
     assert min(ink_colours(picture, around).convert("L").getextrema()) > 200
 
 
+@pytest.mark.parametrize(("ink", "border"), [("black", "white"), ("white", "black")])
+def test_letters_with_a_border_on_a_shade_that_changes_are_the_letters(plain: Face, ink: str, border: str) -> None:
+    shade = Image.linear_gradient("L").resize(SIZE).point(lambda value: 60 + value * 140 // 255)
+    paper = Image.merge("RGB", (shade,) * 3)
+    ImageDraw.Draw(paper).rectangle((60, 0, 110, SIZE[1]), fill=(35, 30, 28))
+    picture = paper.copy()
+    font = ImageFont.truetype(str(plain.path), 40, index=plain.index)
+    ImageDraw.Draw(picture).text((30, 30), "国有我道\n是个好人", font=font, fill=ink, spacing=2, stroke_width=4, stroke_fill=border)
+    strokes, around = removed_strokes(picture, paper)
+    assert around is not None
+    colours = ink_colours(picture, strokes).convert("L").getextrema()
+    assert colours[1] < 60 if ink == "black" else colours[0] > 200
+
+
+@pytest.mark.parametrize(
+    ("ink", "ground", "line"), [("black", "white", "black"), ("white", "#777777", "black"), ("black", "#999999", "white")]
+)
+@pytest.mark.parametrize("lines", [1, 5])
+def test_a_line_drawn_again_a_little_off_is_no_border(plain: Face, ink: str, ground: str, line: str, lines: int) -> None:
+    def art(shift: int) -> Image.Image:
+        paper = Image.new("RGB", (320, 200), ground)
+        for index in range(lines):
+            top = 70 + 22 * index + shift
+            ImageDraw.Draw(paper).line((0, top, 320, top + 20), fill=line, width=3)
+        return paper
+
+    picture, covered = art(0), Image.new("L", (320, 200))
+    font = ImageFont.truetype(str(plain.path), 60, index=plain.index)
+    ImageDraw.Draw(picture).text((30, 30), "国会問題\n自由時間", font=font, fill=ink)
+    ImageDraw.Draw(covered).text((30, 30), "国会問題\n自由時間", font=font, fill=255, stroke_width=4)
+    strokes, _ = removed_strokes(picture, Image.composite(art(4), picture, covered))
+    colours = ink_colours(picture, strokes).convert("L").getextrema()
+    assert colours[1] < 90 if ink == "black" else colours[0] > 165
+
+
+@pytest.mark.parametrize(
+    ("ink", "border", "ground"), [(0, 255, 60), (0, 255, 128), (255, 0, 128), (255, 0, 200), (0, None, 200), (255, None, 60)]
+)
+@pytest.mark.parametrize("off", [0, 1, 7])
+def test_letters_are_told_from_their_border_on_paper_filled_a_shade_off(
+    plain: Face, ink: int, border: int | None, ground: int, off: int
+) -> None:
+    picture = Image.new("L", (360, 150), ground)
+    paper = picture.copy()
+    paper.paste(ground + off, (15, 15, 345, 135))
+    font = ImageFont.truetype(str(plain.path), 36, index=plain.index)
+    ImageDraw.Draw(picture).text(
+        (30, 30), "国へ帰ろう", font=font, fill=ink, stroke_width=0 if border is None else 2, stroke_fill=border
+    )
+    strokes, around = removed_strokes(picture.convert("RGB"), paper.convert("RGB"))
+    assert (around is None) == (border is None)
+    assert ink_colours(picture.convert("RGB"), strokes).convert("L").getpixel((1, 1)) == pytest.approx(ink, abs=60)
+
+
 def test_letters_as_bright_as_their_background_are_measured_too(plain: Face) -> None:
     picture, paper = _written("国有我", plain, ink="#dc5a5a", paper="#828282")
     strokes, _ = removed_strokes(picture, paper)
@@ -131,6 +185,15 @@ def test_the_soft_rim_of_a_letter_is_not_taken_for_its_colour(plain: Face, text:
     picture = large.resize((300, 130), Image.Resampling.LANCZOS)
     strokes = removed_strokes(picture, Image.new("RGB", picture.size, "white"))[0]
     assert ink_colours(picture, strokes).convert("L").getextrema()[1] < 40
+
+
+def test_the_rim_of_thin_strokes_is_not_taken_for_a_shade() -> None:
+    strokes = Image.new("L", (80, 80))
+    draw = ImageDraw.Draw(strokes)
+    for y in range(5, 80, 20):
+        draw.line((5, y, 75, y), fill=255)
+        draw.rectangle((64, y + 5, 68, y + 9), fill=120)
+    assert ink_colours(ImageChops.invert(strokes), strokes).convert("L").getextrema()[1] < 40
 
 
 def test_hollow_letters_show_the_colour_they_enclose() -> None:

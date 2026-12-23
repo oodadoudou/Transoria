@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from transoria.domain import Language, filename_tag
 from transoria.formats.comic_books import (
     BOOK_SUFFIXES,
     FOLDER,
@@ -182,6 +183,11 @@ class _InBook(Mapping[str, Image.Image]):
 
     def __len__(self) -> int:
         return len(self._pages)
+
+
+def export_tag(language: Language) -> str:
+    """Unlike the `-zh` of a novel, so that the two can be told apart."""
+    return f"[{filename_tag(language)}]"
 
 
 def export_one(

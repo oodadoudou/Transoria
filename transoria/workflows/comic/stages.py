@@ -35,6 +35,15 @@ class ComicStageError(RuntimeError):
     """
 
 
+class TranslationStopped(RuntimeError):
+    """What stops the run came after some lines of the batch were answered, and those are paid for."""
+
+    def __init__(self, answers: dict[str, str], cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.answers = answers
+        self.cause = cause
+
+
 class SceneRefused(ComicStageError):
     """The model will not look at this scene, and would not the next time either."""
 

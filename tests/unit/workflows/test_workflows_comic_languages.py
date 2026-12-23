@@ -11,6 +11,7 @@ from tests.unit.workflows.test_workflows_comic_choices import _go, _translations
 from tests.unit.workflows.test_workflows_comic_story import Models, _project
 from transoria.domain import Language
 from transoria.workflows.comic.canvas import PAGED, STRIP
+from transoria.workflows.comic.languages import READ, exchange
 from transoria.workflows.comic.project import ComicProject, Term
 from transoria.workflows.comic.reading import reading_order
 from transoria.workflows.comic.stages import DetectedText, Recognized
@@ -159,3 +160,13 @@ def test_a_change_that_fails_leaves_everything_as_it_was(tmp_path: Path, monkeyp
 
 def _regions(project: ComicProject):
     return [region for canvas in project.canvases for region in project.state(canvas.id).regions]
+
+
+def test_lines_of_one_language_do_not_stay_for_another() -> None:
+    new = {"source_text": None, "source_lines": "", "source_basis": "", "confidence": 1.0, "locked": [], "errors": {}}
+    now = {**new, "source_text": "안녕", "source_lines": "안\n녕"}
+    # Put aside by a version that knew no lines.
+    earlier = {"values": {"source_text": "こんにちは", "source_basis": "", "confidence": 1.0}, "is_locked": False, "error": ""}
+    changed, _, aside = exchange(replace(READ, of_story=()), {"r": now}, {}, {"regions": {"r": earlier}}, new, {})
+    assert (changed["r"]["source_text"], changed["r"]["source_lines"]) == ("こんにちは", "")
+    assert aside["regions"]["r"]["values"]["source_lines"] == "안\n녕"

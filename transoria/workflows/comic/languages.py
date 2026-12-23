@@ -18,7 +18,7 @@ class Part:
 
 READ = Part(
     "source_text",
-    ("source_text", "source_basis", "confidence"),
+    ("source_text", "source_lines", "source_basis", "confidence"),
     ("scenes", "read", "refused", "reviewed", "found_names"),
 )
 WRITTEN = Part(
@@ -52,7 +52,8 @@ def exchange(
     known = earlier.get("regions", {})
     blank = _taken(part, new_region)
     changed = {
-        key: region if key in own else _with(part, region, known.get(key, blank)) for key, region in regions.items()
+        key: region if key in own else _with(part, {**region, **blank["values"]}, known.get(key, blank))  # type: ignore[dict-item]
+        for key, region in regions.items()
     }
     aside: Record = {
         "regions": {key: _taken(part, region) for key, region in regions.items() if key not in own},

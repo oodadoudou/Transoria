@@ -9,6 +9,7 @@ from PIL import Image
 from transoria.domain import Language, language_prompt_label
 from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig, ProviderFormat
+from transoria.workflows.comic.lines import tidy
 from transoria.workflows.comic.llm_translator import ask_model, is_filtered, json_objects
 from transoria.workflows.comic.stages import Recognized
 
@@ -20,8 +21,11 @@ TOLD_KINDS = ("sfx", "sign")
 PROMPT = """Each picture is a small cut-out of a comic page. Write exactly the text you can read in it, \
 or an empty string when it holds only drawing. Most of it is {language}, but keep whatever language and letters are \
 really there. Do not guess and do not translate.
+Break the text into lines as in the picture, with \\n between them. When it is written downwards, each column is a line, \
+from right to left. Leave out the small readings printed beside or above other letters.
 kind: "sfx" for a drawn sound effect, "sign" for writing inside the scene, else "dialogue".
-One JSON object per line and nothing else: {{"id": <number>, "kind": "<kind>", "text": "<text>"}}"""
+Exactly one JSON object for each picture, one per line and nothing else: \
+{{"id": <number>, "kind": "<kind>", "text": "<text>"}}"""
 
 
 @dataclass(frozen=True)
@@ -39,9 +43,16 @@ class LlmPictureReader:
     def release(self) -> None:
         return None
 
-    async def _read(self, pictures: dict[int, Image.Image], language: Language) -> dict[int, Recognized]:
+    async def _read(
+        self, pictures: dict[int, Image.Image], language: Language, may_split: bool = True
+    ) -> dict[int, Recognized]:
+        """A refused picture is narrowed down to; an answer that cannot be used is asked for again once, in halves."""
         try:
-            return _answers(await self._ask(pictures, language), pictures)
+            if answers := _answers(await self._ask(pictures, language), pictures):
+                return answers
+            if not may_split:
+                return {}
+            may_split = False
         except LlmRequestError as exc:
             if not is_filtered(exc):
                 raise
@@ -50,8 +61,8 @@ class LlmPictureReader:
         items = list(pictures.items())
         half = len(items) // 2
         return {
-            **await self._read(dict(items[:half]), language),
-            **await self._read(dict(items[half:]), language),
+            **await self._read(dict(items[:half]), language, may_split),
+            **await self._read(dict(items[half:]), language, may_split),
         }
 
     async def _ask(self, pictures: dict[int, Image.Image], language: Language) -> str:
@@ -71,15 +82,25 @@ def require_pictures(model: ModelConfig) -> None:
 
 
 def _answers(raw: str, pictures: dict[int, Image.Image]) -> dict[int, Recognized]:
-    """One wrong or repeated number means the numbering cannot be trusted at all."""
-    answers: dict[int, Recognized] = {}
+    """One wrong number means the numbering cannot be trusted at all.
+
+    Neither can a repeated one, unless every picture has its answer: then one picture holds several texts.
+    """
+    found: dict[int, list[Recognized]] = {}
     for item in json_objects(raw):
         number, kind, text = item.get("id"), item.get("kind"), item.get("text")
-        if type(number) is not int or number not in pictures or number in answers:
+        if type(number) is not int or number not in pictures:
             return {}
         if isinstance(text, str):
-            answers[number] = Recognized(" ".join(text.split()), kind=str(kind) if kind in TOLD_KINDS else "")
-    return answers
+            found.setdefault(number, []).append(Recognized(tidy(text), kind=str(kind) if kind in TOLD_KINDS else ""))
+    if len(found) < len(pictures) and any(len(texts) > 1 for texts in found.values()):
+        return {}
+    return {number: _joined(texts) for number, texts in found.items()}
+
+
+def _joined(texts: list[Recognized]) -> Recognized:
+    written = [text for text in texts if text.text] or texts[:1]
+    return Recognized("\n".join(text.text for text in written), kind=min(text.kind for text in written))
 
 
 def data_url(picture: Image.Image, quality: int = 90) -> str:

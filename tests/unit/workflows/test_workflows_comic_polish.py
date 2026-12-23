@@ -420,6 +420,11 @@ def test_a_correction_counts_only_if_it_is_chosen_without_knowing_which_is_new(v
     assert '{"kind": "dialogue", "text": "하나", "translation": "一"}' in second
 
 
+def test_a_correction_keeps_its_lines() -> None:
+    client = Answers('{"id": "1", "problem": "人称", "translation": "她\\n\\n走開了\\n！"}', '{"1": "b"}')
+    assert _checked(client) == {"1": "她\n走開了！"}
+
+
 def test_without_corrections_nobody_is_asked_to_choose() -> None:
     client = Answers("{}")
     assert _checked(client) == {}
@@ -437,6 +442,7 @@ def test_an_unusable_check_is_none(answer: str) -> None:
     ("answer", "versions"),
     [
         ('{"1": ["一起走開", " 走吧 ", 3]}', {"1": ("一起走開", "走吧")}),
+        ('{"1": ["走\\n吧\\n！"]}', {"1": ("走\n吧！",)}),
         ('```json\n{"1": "走吧"}\n```', {"1": ("走吧",)}),
         ('{"1": null, "2": ["走"]}', {"1": ()}),
         ("sorry", {}),

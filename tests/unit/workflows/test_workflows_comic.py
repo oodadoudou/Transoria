@@ -37,6 +37,7 @@ from transoria.workflows.comic.stages import (
     Recognized,
     StoryNotes,
     TextLine,
+    TranslationStopped,
     painted_patch,
 )
 from transoria.workflows.comic.typeface import Face
@@ -176,6 +177,22 @@ def _project(tmp_path: Path, root: Path, layout: str = STRIP, **settings: object
 
 def _run(project: ComicProject, models: FakeModels, should_stop: Callable[[], bool] = lambda: False) -> bool:
     return asyncio.run(run_comic(project, models.stages(), should_stop))
+
+
+def test_an_error_after_some_answers_saves_them_and_is_not_hidden(tmp_path: Path) -> None:
+    project, models = _project(tmp_path, _strip(tmp_path)), FakeModels(TEXTS)
+
+    def refuse() -> None:
+        raise TranslationStopped({"1": "你好"}, RuntimeError("HTTP 402"))
+
+    models.on_translate = refuse
+    with pytest.raises(RuntimeError, match="402"):
+        _run(project, models)
+    assert [(r.translation, r.errors) for r in project.state("Ch.1").regions] == [("你好", {}), (None, {}), (None, {})]
+
+    models.on_translate = lambda: None
+    assert _run(project, models)
+    assert [line.text for line in models.batches[-1][0]] == ["ACROSS", "BYE"]
 
 
 def test_strip_is_translated_across_a_page_cut_and_written_back(tmp_path: Path, font: Path) -> None:
@@ -1050,7 +1067,7 @@ def test_texts_that_barely_touch_stay_two_texts() -> None:
     [
         ("有点难选，是不是？", ("有点难选，", "是不是？")),
         ("就选这个吧，我知道你喜欢这个颜色。", ("就选这个吧，", "我知道你喜欢", "这个颜色。")),
-        ("好\n有点难选，是不是？", ("好", "有点难选，", "是不是？")),
+        ("好\n有点难选，是不是？", ("好", "有点难选，是不是？")),
         ("好", ("好",)),
     ],
 )
@@ -2200,8 +2217,8 @@ def test_specks_do_not_save_a_letter_from_being_erased() -> None:
 
 def test_a_name_stays_on_one_line(font: Path) -> None:
     size = (130, 90)
-    split = fit_text("我叫朱尹。", size, Face(font), 40)
-    whole = fit_text("我叫朱尹。", size, Face(font), 40, ("朱尹",))
+    split = fit_text("是朱尹。", size, Face(font), 40)
+    whole = fit_text("是朱尹。", size, Face(font), 40, ("朱尹",))
     assert not any("朱尹" in line for line in split.lines)
     assert whole.fits and any("朱尹" in line for line in whole.lines)
 

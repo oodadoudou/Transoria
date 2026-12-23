@@ -1270,7 +1270,7 @@
   text-align: center;
 }
 
-.lettering > :last-child {
+.letteringChoice {
   flex: 1;
   min-width: 0;
   margin-left: 8px;

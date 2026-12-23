@@ -71,13 +71,17 @@ _PATTERN_CONTRAST = 20
 _LARGEST_DOT_PX = 14
 _CLEAN = 0.85
 _NEARLY_ALL = 0.95
+_FAR_MORE = 3
+_A_FEW_SPOTS = 0.02
 _WIDEST_BORDER_PX = 10
 _MOSTLY = 0.7
 _HALF = 0.5
+_ONE_COLUMN = 0.6
 _COLOUR_GRID = 4
+_LIKE_THE_REST = 40
 _HOLLOW_STEM = 0.04
 _FAINTEST_INK = 64
-_HAN_LANGUAGES = frozenset({Language.JAPANESE, Language.CHINESE_SIMPLIFIED, Language.CHINESE_TRADITIONAL})
+HAN_LANGUAGES = frozenset({Language.JAPANESE, Language.CHINESE_SIMPLIFIED, Language.CHINESE_TRADITIONAL})
 
 
 @dataclass(frozen=True)
@@ -100,9 +104,10 @@ class Look:
         return 0 < self.stem < _HOLLOW_STEM
 
 
-def read_look(strokes: Image.Image, text: str, language: Language) -> Look:
+def read_look(strokes: Image.Image, text: str, language: Language, is_vertical: bool | None = None) -> Look:
+    """Whether the text runs downwards is measured too if it is not told."""
     ink = _solid(strokes)
-    font_px = _font_px(ink, text, language)
+    font_px = _font_px(ink, text, language, is_vertical)
     upright, level = _widths(strokes), _widths(strokes.transpose(Image.Transpose.TRANSPOSE))
     if not font_px or not any(map(str.isalnum, text)) or min(len(upright), len(level)) < _FEWEST_STROKES:
         return Look(font_px)
@@ -114,10 +119,18 @@ def read_look(strokes: Image.Image, text: str, language: Language) -> Look:
 def removed_strokes(original: Image.Image, erased: Image.Image) -> tuple[Image.Image, Image.Image | None]:
     """What the eraser took away is exactly the lettering: its letters, full strength 255, and any border around them."""
     before, after = original.convert("L"), erased.convert("L")
-    if is_patterned(erased) and (bordered := _bordered_strokes(before, after)):
-        return bordered
+    unchanged = _STRONG_CONTRAST if _is_filled_anew(ImageChops.difference(before, after)) else 0
     found = (ImageChops.subtract(after, before), ImageChops.subtract(before, after))
-    letters, other = sorted(found, key=lambda image: ImageStat.Stat(image).sum[0], reverse=True)
+    letters, other = sorted(
+        (ImageChops.multiply(image, _above(image, unchanged)) for image in found),
+        key=lambda image: ImageStat.Stat(image).sum[0],
+        reverse=True,
+    )
+    strong = [ImageStat.Stat(_above(image, _STRONG_CONTRAST)).sum[0] for image in (letters, other)]
+    is_two_coloured = strong[1] > (_A_FEW_SPOTS * strong[0] if unchanged else 0)
+    is_dotted = is_patterned(erased)
+    if (is_two_coloured or is_dotted) and (bordered := _bordered_strokes(before, after, is_dotted, unchanged)):
+        return bordered
     if min(letters.getextrema()[1], other.getextrema()[1]) > _STRONG_CONTRAST:
         letters, other = _full(letters), _full(other)
         if _surrounds(letters, other):
@@ -132,6 +145,12 @@ def removed_strokes(original: Image.Image, erased: Image.Image) -> tuple[Image.I
     return _full(letters), None
 
 
+def _is_filled_anew(difference: Image.Image) -> bool:
+    """Whether the paper far from the letters changed too, by a shade or a little grain."""
+    far = ImageChops.invert(grown(_above(difference, _STRONG_CONTRAST), PATTERN_PX))
+    return far.getbbox() is not None and ImageStat.Stat(_above(difference, 0), far).mean[0] / 255 > _HALF
+
+
 def _full(strokes: Image.Image) -> Image.Image:
     strongest = strokes.getextrema()[1]
     return strokes.point(lambda value: value * 255 // strongest) if strongest else strokes
@@ -143,12 +162,13 @@ def _surrounds(outer: Image.Image, inner: Image.Image) -> bool:
     return within > _MOSTLY * ImageStat.Stat(_solid(inner)).sum[0]
 
 
-def _bordered_strokes(before: Image.Image, after: Image.Image) -> tuple[Image.Image, Image.Image] | None:
+def _bordered_strokes(before: Image.Image, after: Image.Image, is_dotted: bool, unchanged: int) -> tuple[Image.Image, Image.Image] | None:
     """Letters and border on dots, which can be as dark or light as either.
 
     What lies right beside the letters tells: a border is clean, without one the dots go on up to them.
     """
-    covered = _above(ImageChops.difference(before, after), 0)
+    difference = ImageChops.difference(before, after)
+    covered = _above(difference, unchanged)
     covered = ImageChops.invert(grown(ImageChops.invert(grown(covered, PATTERN_PX)), PATTERN_PX))
     sides = ImageChops.invert(before), before
     found = [without_dots(ImageChops.multiply(_solid(side), covered)) for side in sides]
@@ -160,8 +180,13 @@ def _bordered_strokes(before: Image.Image, after: Image.Image) -> tuple[Image.Im
         beside = ImageChops.multiply(ImageChops.subtract(grown(ink, 3), grown(ink, 1)), covered)
         if ImageStat.Stat(beside).sum[0] <= _HALF * ImageStat.Stat(ink).sum[0]:
             continue
-        # Paper shut in between strokes lies near few of them, letters near all of their border.
-        if _share_near(ink, others if others.getbbox() else other) <= _NEARLY_ALL:
+        # Paper between the strokes is still there; of dots many are as light or dark as the letters.
+        is_gone = ImageStat.Stat(_above(difference, _FLAT), ink).mean[0] / 255 > _HALF
+        if not is_gone and not is_dotted:
+            continue
+        # Paper shut in between strokes is little and lies near few of them, letters near all of a narrow border.
+        is_most = is_gone and ImageStat.Stat(ink).sum[0] > _FAR_MORE * ImageStat.Stat(others).sum[0] > 0
+        if not is_most and _share_near(ink, others if others.getbbox() else other) <= _NEARLY_ALL:
             continue
         clean = ImageStat.Stat(other, beside).mean[0] / 255
         if clean > cleanest:
@@ -225,11 +250,19 @@ def ink_colours(original: Image.Image, strokes: Image.Image) -> Image.Image:
         # One end of a gradient may be faint, so each part has its own idea of a full stroke.
         part = cores.crop(cell)
         fullest = part.getextrema()[1]
-        if fullest > _FAINTEST_INK:
+        # Thin strokes have no even middle, only a rim here and there that looks like one.
+        is_middle = fullest > strokes.crop(cell).getextrema()[1] * 4 // 5
+        if fullest > _FAINTEST_INK and is_middle:
             colour = ImageStat.Stat(rgb.crop(cell), _above(part, fullest * 4 // 5)).mean
             grid.putpixel((column, row), tuple(round(value) for value in colour))
-    # Real shading runs over several parts; a single odd one was measured wrong.
-    return grid.filter(ImageFilter.MedianFilter(3))
+    # Real shading runs over several parts; a few odd ones were measured wrong, on small readings for example.
+    grid = grid.filter(ImageFilter.MedianFilter(3))
+    middle = tuple(int(value) for value in ImageStat.Stat(grid).median)
+    apart = ImageChops.difference(grid, Image.new("RGB", grid.size, middle)).split()
+    odd = _above(ImageChops.lighter(ImageChops.lighter(apart[0], apart[1]), apart[2]), _LIKE_THE_REST)
+    if ImageStat.Stat(odd).sum[0] / 255 < _COLOUR_GRID:
+        grid.paste(middle, (0, 0), odd)
+    return grid
 
 
 def installed_styles(target: Language) -> tuple[str, ...]:
@@ -241,19 +274,21 @@ def choose_face(look: Look, source: Language, target: Language, otherwise: Face,
     chosen = _faces(STYLES[style], target) if style in STYLES else ()
     faces = chosen or (_faces(SERIF_FONTS, target) if look.serif else ()) or _faces(PLAIN_FONTS, target)
     faces = tuple(face for face in faces if _face_stem(face) >= _THINNEST_STEM)
-    wanted = (look.stem or _USUAL_STEM) * (1 if look.serif or source in _HAN_LANGUAGES else _LIGHTER)
+    wanted = (look.stem or _USUAL_STEM) * (1 if look.serif or source in HAN_LANGUAGES else _LIGHTER)
     return min(faces, key=lambda face: abs(_face_stem(face) - wanted), default=otherwise)
 
 
-def _font_px(ink: Image.Image, text: str, language: Language) -> int:
+def _font_px(ink: Image.Image, text: str, language: Language, is_vertical: bool | None) -> int:
     """From the height of the lines, or the width of the columns where that explains the text better."""
+    if is_vertical and (known := _px_in_columns(ink, text)):
+        return known
     pens = [next(pen for kind, pen in _PEN if kind.match(char)) for char in text if not char.isspace()]
     latin = not any(kind.match(char) for kind, _ in _PEN[:2] for char in text)
     if (box := ink.getbbox()) and pens and set(text) <= set(".… "):
         return round((box[3] - box[1]) / _DOT)
     guesses = []
-    in_columns = [ink.transpose(Image.Transpose.TRANSPOSE)] if language in _HAN_LANGUAGES else []
-    for turned in (ink, *in_columns):
+    down = [ink.transpose(Image.Transpose.TRANSPOSE)] if language in HAN_LANGUAGES else []
+    for turned in {True: down, False: [ink], None: [ink, *down]}[is_vertical]:
         # Small readings printed beside the columns are close to them, but no part of them.
         lines = _lines(turned, joins=turned is ink or len(pens) <= _FEW_LETTERS)
         if not lines:
@@ -270,6 +305,56 @@ def _font_px(ink: Image.Image, text: str, language: Language) -> int:
                 guess = min(guess, _guess(turned, even, sum(pens), latin))
         guesses.append(guess)
     return round(min(guesses)[1]) if guesses else 0
+
+
+def _px_in_columns(ink: Image.Image, text: str) -> int:
+    """Letters written downwards all take the same room, so it is enough to know how many each column has."""
+    letters = [len(column) for line in text.splitlines() if (column := "".join(line.split()))]
+    box = ink.getbbox()
+    if box is None or not letters:
+        return 0
+    width, height = box[2] - box[0], box[3] - box[1]
+    if len(letters) == 1 and height < _HALF * letters[0] * width:
+        return 0  # The text is known, but not where its columns end.
+    turned = ink.transpose(Image.Transpose.TRANSPOSE)
+    found = _lines(turned, joins=False)
+    widest = max((right - left for left, right in found), default=0)
+    columns = [(left, right) for left, right in found if (right - left) * 2 >= widest]
+    by_longest, by_width = height / max(letters), _line_height(columns or [(0, turned.height)])
+    if len(columns) < len(letters) and by_longest < _ADDS_UP * by_width:
+        return round(by_longest)  # The columns are too close to be told apart.
+    ends = [part for left, right in columns if (part := turned.crop((0, left, turned.width, right)).getbbox())]
+    by_total = sum(part[2] - part[0] for part in ends) / sum(letters)
+    return round(max(min(by_longest, by_total), by_width))
+
+
+def is_one_column(strokes: Image.Image, text: str) -> bool:
+    """Whether a text said to be written in several columns surely has only one."""
+    ink = _solid(strokes)
+    box = ink.getbbox()
+    if box is None:
+        return False
+    found = _lines(ink.transpose(Image.Transpose.TRANSPOSE), joins=False)
+    widest = max(right - left for left, right in found) if found else 0
+    letters = len("".join(text.split()))
+    return (
+        sum((right - left) * 2 >= widest for left, right in found) == 1
+        and box[3] - box[1] > _ONE_COLUMN * letters * widest
+    )
+
+
+def starts_even(strokes: Image.Image) -> bool:
+    """Whether the lines begin at the same place but end at different ones, unlike lines around a middle."""
+    ink = _solid(strokes)
+    lines = _lines(ink)
+    tallest = max((bottom - top for top, bottom in lines), default=0)
+    boxes = [
+        box
+        for top, bottom in lines
+        if (bottom - top) * 2 >= tallest and (box := ink.crop((0, top, ink.width, bottom)).getbbox())
+    ]
+    starts, ends = [box[0] for box in boxes], [box[2] for box in boxes]
+    return len(boxes) > 1 and max(starts) - min(starts) < tallest / 4 and max(ends) - min(ends) > tallest
 
 
 def _guess(ink: Image.Image, lines: list[tuple[int, int]], pens: float, latin: bool) -> tuple[float, float]:

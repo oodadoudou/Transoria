@@ -8,6 +8,7 @@ from transoria.llm.client import ChatRequest, LlmClient, LlmRequestError
 from transoria.llm.config import ModelConfig
 from transoria.prompts import PromptKind
 from transoria.workflows.comic.guide import Guide
+from transoria.workflows.comic.lines import tidy
 from transoria.workflows.comic.llm_translator import ask_model, background, is_filtered, json_objects, shown
 from transoria.workflows.comic.stages import ComicStageError, StoryNotes, TextLine, TightLine
 
@@ -27,7 +28,8 @@ translated piece by piece. Read them through against the original and find the l
 Leave everything else alone. Another way to put it is no mistake, and neither is anything you are not sure of. \
 speaker was judged by a machine: a wrong one is no mistake of the translation. Never add what the original does not say, \
 such as who somebody is. \
-Change only what is wrong, keep about the same length, and write names and terms exactly as listed. \
+Change only what is wrong, keep about the same length and the line breaks (\\n), and write names and terms exactly as \
+listed. \
 Lines without an id are only there to be read along.
 
 Answer with one JSON object per wrong line and nothing else, one per line:
@@ -45,7 +47,7 @@ CHECK_ZH = """下面是一部{source}漫画的台词和{target}译文，按阅�
 - {target}里没人会这么说。
 
 其余的一律不动。换一种说法不算问题，拿不准的也不算。speaker 是机器判断的，标错了不算译文的问题。\
-不要加原文没有的话，例如说明某人是谁。只改有问题的地方，长短和原来差不多，名字和术语照列出的写。\
+不要加原文没有的话，例如说明某人是谁。只改有问题的地方，长短和原来差不多，换行（\\n）照旧，名字和术语照列出的写。\
 没有 id 的句子只供对照。
 
 每个有问题的句子用一行 JSON 回答，不写别的：
@@ -96,7 +98,7 @@ def _with_translation(line: TextLine) -> str:
 
 def _versions(value: object, target: Language) -> list[str]:
     texts = value if isinstance(value, list) else [value]
-    return [normalize_target_script(text, target).strip() for text in texts if isinstance(text, str)]
+    return [normalize_target_script(tidy(text), target) for text in texts if isinstance(text, str)]
 
 
 @dataclass(frozen=True)
@@ -126,7 +128,7 @@ class LlmComicPolisher:
             raise ComicStageError("the model gave no usable check")
         known = {line.id: line for line in lines if line.id}
         fixes = {
-            item["id"]: normalize_target_script(item["translation"], target).strip()
+            item["id"]: normalize_target_script(tidy(item["translation"]), target)
             for item in answers
             if isinstance(item.get("id"), str) and item["id"] in known and isinstance(item.get("translation"), str)
         }
