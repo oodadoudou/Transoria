@@ -136,6 +136,9 @@ def card_olds(card: Mapping[str, object]) -> set[str]:
             if name in str(text) and (old := old_name({"original_dst": dst, "suggested_dst": text, "term_to": name}))}
 
 
+_ONE_PLACE = frozenset({"resolution", "resolved_by", "evidence", "context_segment_id", "context_quote", "model_reply"})
+
+
 def _refreshed(place: dict[str, object], card: Mapping[str, object], text: str) -> dict[str, object] | None:
     """A waiting place on its present text, or None when the text no longer holds what the card doubts."""
     if text == place["dst"]:
@@ -145,6 +148,13 @@ def _refreshed(place: dict[str, object], card: Mapping[str, object], text: str) 
     options = [option for old in place.get("replacements") or ()
                if (option := merge(place["dst"], [text, old])) is not None and option != text]
     return {**place, "dst": text, "replacements": options} if options else None
+
+
+def spread_places(card: dict[str, object]) -> list[dict[str, object]]:
+    """The other places of a shared doubt, each as a doubt of its own."""
+    waiting = card.pop("places", None) or []
+    rest = {k: v for k, v in card.items() if k not in _ONE_PLACE}
+    return [{**rest, "id": uuid.uuid4().hex[:12], **place} for place in waiting]
 
 
 def next_place(card: dict[str, object], live: Callable[[str], str | None]) -> dict[str, object] | None:
@@ -159,8 +169,7 @@ def next_place(card: dict[str, object], live: Callable[[str], str | None]) -> di
             places.append(kept)
     if not places:
         return None
-    rest = {k: v for k, v in card.items() if k not in {
-        "resolution", "resolved_by", "evidence", "context_segment_id", "context_quote", "model_reply"}}
+    rest = {k: v for k, v in card.items() if k not in _ONE_PLACE}
     following = {**rest, "id": uuid.uuid4().hex[:12], "status": "open", **places[0],
                  **({"places": places[1:]} if places[1:] else {})}
     if card.get("usages"):

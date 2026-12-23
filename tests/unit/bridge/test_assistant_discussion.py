@@ -449,22 +449,28 @@ def test_one_batch_question_and_independent_approval_and_undo(tmp_path):
     assert all(not row.get("status") for row in wait(env, card)["results"])
 
 
-def test_accept_all_questions_checks_live_state_and_retains_ambiguous_items(tmp_path):
+def test_accept_all_questions_writes_the_first_wording_shown_and_checks_the_live_text(tmp_path):
     env, target, sid, rows, _ = _question_book(tmp_path, QueuedTransport([]))
-    assert [r.get("bulk_dst") for r in rows] == ["他微笑了。", "她离开了。", None, None]
+    assert [r.get("bulk_dst") for r in rows] == ["他微笑了。", "她离开了。", None, "他回来啦了。"]
     request = {"session_id": sid, "action": "accept_many", "items": rows}
     response = env.call("resolve_uncertainty", request)
-    assert response["applied"] == 2 and len(response["skipped"]) == 2
-    assert target.read_text() == "他微笑了。\n她离开了。\n他来了。\n他回来了。\n"
+    assert response["applied"] == 3 and response["skipped"] == [rows[2]["id"]]
+    assert target.read_text() == "他微笑了。\n她离开了。\n他来了。\n他回来啦了。\n"
     assert env.call("resolve_uncertainty", request)["applied"] == 0
     [change] = env.call("changes", {"session_id": sid})["changes"]
     env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})
     assert target.read_text().startswith("他笑了。\n她走了。")
     assert all(q["status"] == "open" for q in env.call("uncertainties", {"session_id": sid})["uncertainties"])
-    target.write_text("他大笑了。\n她走了。\n他来了。\n他回来了。\n")
+    target.write_text("他哭了。\n她走了。\n他来了。\n他回来了。\n")
     rows[1]["bulk_dst"] = "不应写入。"
-    assert env.call("resolve_uncertainty", request)["applied"] == 0
-    assert target.read_text().startswith("他大笑了。\n她走了。")
+    request["items"] = rows[:2]
+    moved = env.call("resolve_uncertainty", request)
+    assert moved["applied"] == 0 and target.read_text().startswith("他哭了。\n她走了。")
+    # The doubt now stands on the present text, so the next click writes what its card shows.
+    [again] = [row for row in moved["uncertainties"] if row["id"] == rows[0]["id"]]
+    assert (again["dst"], again["bulk_dst"]) == ("他哭了。", "他微笑了。")
+    assert env.call("resolve_uncertainty", {**request, "items": [again]})["applied"] == 1
+    assert target.read_text().startswith("他微笑了。\n她走了。")
 
 
 def test_direct_accept_reuses_existing_suggestion_after_explicit_backup_choice(tmp_path):
@@ -482,7 +488,7 @@ def test_direct_accept_reuses_existing_suggestion_after_explicit_backup_choice(t
     assert change["items"][0]["after"] == "她笑了。"
 
 
-def test_single_candidate_batch_applies_only_that_paragraph_and_does_not_decide_a_term(tmp_path):
+def test_accepting_doubts_about_a_name_writes_their_paragraphs_and_does_not_decide_the_name(tmp_path):
     import json
 
     env, target, sid, _, _ = _question_book(tmp_path, QueuedTransport([]))
@@ -491,13 +497,13 @@ def test_single_candidate_batch_applies_only_that_paragraph_and_does_not_decide_
     first, second, third, _ = data["items"]
     first.update(term="민지", candidates=["敏智"], replacements=["敏智笑了。"])
     second.update(term="민지", candidates=["敏智", "闵智"], replacements=["敏智走了。"])
-    third.update(term="민지", candidates=["敏智"], replacements=["敏智来了。"], hold=["书", "민지", "敏智", "他"])
+    third.update(term="민지", candidates=["敏智"], question="민지：未确认的译名「敏智」", replacements=["敏智来了。"])
     path.write_text(json.dumps(data))
     rows = env.call("uncertainties", {"session_id": sid})["uncertainties"]
-    assert [r.get("bulk_dst") for r in rows] == ["敏智笑了。", None, None, None]
-    result = env.call("resolve_uncertainty", {"action": "accept_many", "session_id": sid, "items": rows})
-    assert result["applied"] == 1 and not result["term_decisions"]
-    assert target.read_text() == "敏智笑了。\n她走了。\n他来了。\n他回来了。\n"
+    assert [r.get("bulk_dst") for r in rows] == ["敏智笑了。", "敏智走了。", "敏智来了。", "他回来啦了。"]
+    result = env.call("resolve_uncertainty", {"action": "accept_many", "session_id": sid, "items": rows[:3]})
+    assert result["applied"] == 3 and not result["term_decisions"] and not result["skipped"]
+    assert target.read_text() == "敏智笑了。\n敏智走了。\n敏智来了。\n他回来了。\n"
 
 
 def test_discussion_followup_receives_the_draft_but_cannot_apply_a_stale_version(tmp_path):
@@ -514,7 +520,7 @@ def test_discussion_followup_receives_the_draft_but_cannot_apply_a_stale_version
     assert len(env.proposals(sid)) == 1
 
 
-def test_bulk_cannot_reclassify_an_unsupported_rename_as_an_ordinary_edit(tmp_path):
+def test_bulk_writes_only_the_wording_the_card_showed(tmp_path):
     import json
 
     env, target, sid, _, _ = _question_book(tmp_path, QueuedTransport([]))
@@ -523,8 +529,8 @@ def test_bulk_cannot_reclassify_an_unsupported_rename_as_an_ordinary_edit(tmp_pa
     data["items"][0].update(missing_evidence="本段原文中没有理由所依据的名字", replacements=["陌生人笑了。"])
     path.write_text(json.dumps(data))
     rows = env.call("uncertainties", {"session_id": sid})["uncertainties"]
-    assert not rows[0].get("bulk_dst")
-    rows[0]["bulk_dst"] = "陌生人笑了。"
+    assert rows[0]["bulk_dst"] == "陌生人笑了。"
+    rows[0]["bulk_dst"] = "别人笑了。"
     result = env.call("resolve_uncertainty", {"action": "accept_many", "session_id": sid, "items": rows[:1]})
     assert result["applied"] == 0 and target.read_text().startswith("他笑了。")
 
@@ -548,3 +554,194 @@ def test_discussion_without_live_refresh_also_keeps_all_relationships():
     workspace = Workspace.build([(book, [{"segment_id": "0:0", "dst": "演员119来了。"}])])
     data = _evidence(workspace, workspace.segments[0], {}, workspace.segments, 0, set())
     assert data["relations"] == facts
+
+
+def _doubts(tmp_path, change):
+    import json
+
+    env, target, sid, _, _ = _question_book(tmp_path, QueuedTransport([]))
+    path = next(tmp_path.rglob("uncertainties.json"))
+    data = json.loads(path.read_text())
+    data["items"] = change(data["items"])
+    path.write_text(json.dumps(data))
+    rows = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+
+    def accept(items=rows):
+        return env.call("resolve_uncertainty", {"action": "accept_many", "session_id": sid, "items": items})
+
+    return env, target, sid, rows, accept
+
+
+def test_accepting_a_held_rename_writes_every_place_it_holds_and_undo_offers_them_again(tmp_path):
+    def held(items):
+        rows = [{"id": f"h{i}", "kind": "text", "status": "pending", "source": "1", "segment_id": f"1/0:{i}", "issue": "name",
+                 "term": "민지", "term_to": "敏智", "original_dst": before, "suggested_dst": after, "reason": "译名"}
+                for i, (before, after) in enumerate([("他笑了。", "敏智笑了。"), ("她走了。", "敏智走了。")])]
+        return [{**items[2], "segment_id": "1/0:0", "dst": "他笑了。", "term": "민지", "candidates": ["敏智"],
+                 "hold": ["书", "민지", "敏智", "他"], "held": rows}]
+
+    env, target, sid, rows, accept = _doubts(tmp_path, held)
+    assert [row["bulk_dst"] for row in rows] == ["敏智笑了。"]
+    result = accept()
+    assert result["applied"] == 1 and not result["skipped"] and not result["term_decisions"]
+    assert target.read_text() == "敏智笑了。\n敏智走了。\n他来了。\n他回来了。\n"
+    assert result["uncertainties"][0]["status"] == "edited" and accept()["applied"] == 0
+    assert [item["status"] for item in env.proposals(sid)] == ["accepted"] * 2
+    env.call("undo", {"session_id": sid, "change_ids": [row["id"] for row in env.call("changes", {"session_id": sid})["changes"]]})
+    assert target.read_text().startswith("他笑了。\n她走了。\n")
+    assert [item["status"] for item in env.proposals(sid)] == ["pending"] * 2
+
+
+def test_accepting_a_shared_doubt_writes_its_other_places_too(tmp_path):
+    def shared(items):
+        first = items[0]
+        return [{**first, "places": [{"segment_id": "1/0:1", "src": "", "dst": "她走了。", "replacements": ["她离开了。"]},
+                                     {"segment_id": "1/0:3", "src": "", "dst": "他回来了。", "replacements": ["他归来了。"]}]}]
+
+    env, target, sid, rows, accept = _doubts(tmp_path, shared)
+    assert "另有 2 处" in rows[0]["missing_evidence"]
+    result = accept()
+    assert target.read_text() == "他微笑了。\n她离开了。\n他来了。\n他归来了。\n" and not result["skipped"]
+    assert {row["status"] for row in result["uncertainties"]} == {"edited"}
+    env.call("undo", {"session_id": sid, "change_ids": [row["id"] for row in env.call("changes", {"session_id": sid})["changes"]]})
+    reopened = env.call("uncertainties", {"session_id": sid})["uncertainties"]
+    assert target.read_text().startswith("他笑了。\n她走了。\n") and [row["status"] for row in reopened] == ["open"] * 3
+
+
+def test_two_doubts_about_one_paragraph_are_accepted_together(tmp_path):
+    def same(items):
+        first = {**items[0], "dst": "他笑了。", "replacements": ["她笑了。"]}
+        return [first, {**items[1], "segment_id": "1/0:0", "dst": "他笑了。", "replacements": ["他笑了起来。"]}]
+
+    _, target, _, _, accept = _doubts(tmp_path, same)
+    assert accept()["applied"] == 2 and target.read_text().startswith("她笑了起来。\n")
+
+
+def test_accepting_a_spelling_doubt_settles_on_its_first_name(tmp_path):
+    def spelling(items):
+        return [{**items[0], "consistency": True, "term": "민지", "work": "test", "candidates": ["敏智", "闵智"], "replacements": []}]
+
+    env, target, _, rows, accept = _doubts(tmp_path, spelling)
+    before = target.read_text()
+    assert rows[0]["bulk_dst"] == "敏智"
+    result = accept()
+    assert result["applied"] == 1 and [(row["src"], row["dst"]) for row in result["term_decisions"]] == [("민지", "敏智")]
+    assert target.read_text() == before
+
+
+@pytest.mark.parametrize("undone", ["all", "first"])
+def test_undoing_doubts_of_one_paragraph_puts_them_back_on_the_text_in_the_book(tmp_path, undone):
+    def same(items):
+        first = {**items[0], "dst": "他笑了。", "replacements": ["她笑了。"]}
+        return [first, {**items[1], "segment_id": "1/0:0", "dst": "他笑了。", "replacements": ["他笑了起来。"]}]
+
+    env, target, sid, _, accept = _doubts(tmp_path, same)
+    accept()
+    changes = env.call("changes", {"session_id": sid})["changes"]
+    env.call("undo", {"session_id": sid, "change_ids": [row["id"] for row in (changes if undone == "all" else changes[:1])]})
+    back = [row for row in env.call("uncertainties", {"session_id": sid})["uncertainties"] if row["status"] == "open"]
+    assert {row["dst"] for row in back} == {target.read_text().splitlines()[0]}
+    assert accept(back)["applied"] == len(back) and target.read_text().startswith("她笑了起来。\n")
+
+
+def test_a_held_rename_whose_paragraph_moved_is_shown_again_and_then_accepted(tmp_path):
+    def held(items):
+        row = {"id": "h", "kind": "text", "status": "pending", "source": "1", "segment_id": "1/0:0", "issue": "name",
+               "term": "민지", "term_to": "敏智", "original_dst": "他笑了。", "suggested_dst": "敏智笑了。", "quotes": ["他"]}
+        return [{**items[2], "segment_id": "1/0:0", "dst": "他笑了。", "term": "민지", "candidates": ["敏智"],
+                 "hold": ["书", "민지", "敏智", "他"], "held": [row]}]
+
+    env, target, sid, _, accept = _doubts(tmp_path, held)
+    target.write_text(target.read_text().replace("他笑了。", "他大笑了。"))
+    moved = accept()
+    assert moved["applied"] == 0 and not env.proposals(sid)
+    [card] = moved["uncertainties"]
+    assert (card["dst"], card["bulk_dst"]) == ("他大笑了。", "敏智大笑了。")
+    assert accept([card])["applied"] == 1 and target.read_text().startswith("敏智大笑了。\n")
+
+
+def test_two_doubts_wanting_the_same_wording_write_it_once(tmp_path):
+    def same(items):
+        return [{**item, "segment_id": "1/0:0", "dst": "他笑了。", "replacements": [text]}
+                for item, text in zip(items, ("她笑了。", "她笑了。"))]
+
+    env, target, sid, _, accept = _doubts(tmp_path, same)
+    rest = target.read_text().split("\n", 1)[1]
+    done = accept()
+    assert done["applied"] == 2 and not done["skipped"]
+    assert target.read_text() == "她笑了。\n" + rest
+
+
+@pytest.mark.parametrize("before, wordings, first, left", [
+    ("他看着远处的她。", ("他看着远处的他。", "他望着远处的她。"), "他望着远处的他。", 0),
+    ("他看着她。", ("他看着他。", "他望着她。"), "他看着他。", 1),
+    ("他笑了。", ("她笑了。", "他大笑了。"), "她笑了。", 1),
+    ("他笑了。她走了。", ("她走了。", "他笑了。"), "她走了。", 1),
+    ("他笑了。她走了。", ("她笑了。她走了。", "他大笑了。她走了。", "他笑了。她走开了。"), "她笑了。她走开了。", 1),
+])
+def test_doubts_of_one_paragraph_never_overwrite_each_other(tmp_path, before, wordings, first, left):
+    def same(items):
+        return [{**items[0], "id": f"d{index}", "segment_id": "1/0:0", "dst": before, "replacements": [text]}
+                for index, text in enumerate(wordings)]
+
+    env, target, _, _, accept = _doubts(tmp_path, same)
+    target.write_text(target.read_text().replace(target.read_text().split("\n", 1)[0], before, 1))
+    result = accept()
+    live = target.read_text().split("\n", 1)[0]
+    still = [row for row in result["uncertainties"] if row["status"] == "open"]
+    assert (result["applied"], len(result["skipped"]), len(still)) == (len(wordings) - left, left, left)
+    assert {row["dst"] for row in still} <= {live}
+    assert live == first
+
+
+def test_a_doubt_that_would_take_back_the_one_written_before_it_waits_for_another_look(tmp_path):
+    def same(items):
+        first = {**items[0], "segment_id": "1/0:0", "dst": "他笑了。", "replacements": ["她笑了。"]}
+        return [first, {**items[1], "segment_id": "1/0:0", "dst": "她笑了。", "replacements": ["他大笑了。"]}]
+
+    env, target, _, _, accept = _doubts(tmp_path, same)
+    result = accept()
+    [left] = [row for row in result["uncertainties"] if row["status"] == "open"]
+    assert (result["applied"], result["skipped"]) == (1, [left["id"]])
+    assert target.read_text().startswith("她笑了。\n") and left["dst"] == "她笑了。"
+    assert accept([left])["applied"] == 1 and target.read_text().startswith("他大笑了。\n")
+
+
+@pytest.mark.parametrize("wordings, applied, left", [([], 1, 1), ([""], 1, 1), (["她走了。"], 2, 0)])
+def test_a_shared_place_with_nothing_to_write_keeps_its_paragraph(tmp_path, wordings, applied, left):
+    def shared(items):
+        place = {"id": "p2", "source": "1", "segment_id": "1/0:1", "dst": "她走了。", "replacements": wordings}
+        return [{**items[0], "segment_id": "1/0:0", "dst": "他笑了。", "replacements": ["她笑了。"], "places": [place]}]
+
+    env, target, _, _, accept = _doubts(tmp_path, shared)
+    lines = target.read_text().splitlines()
+    target.write_text("\n".join([lines[0], "她走了。", *lines[2:]]) + "\n")
+    result = accept()
+    assert target.read_text().splitlines() == ["她笑了。", "她走了。", *lines[2:]]
+    assert len([row for row in result["uncertainties"] if row["status"] == "open"]) == left
+
+
+def test_undoing_reopens_a_doubt_settled_by_the_one_written_beside_it(tmp_path):
+    def same(items):
+        return [{**item, "segment_id": "1/0:0", "dst": "他笑了。", "replacements": ["她笑了。"]} for item in items[:2]]
+
+    env, target, sid, _, accept = _doubts(tmp_path, same)
+    accept()
+    env.call("undo", {"session_id": sid, "after_seq": 0})
+    back = [row for row in env.call("uncertainties", {"session_id": sid})["uncertainties"] if row["status"] == "open"]
+    assert [(row["dst"], row["bulk_dst"]) for row in back] == [("他笑了。", "她笑了。")] * 2
+    assert accept(back)["applied"] == 2 and target.read_text().startswith("她笑了。\n")
+
+
+def test_undoing_one_doubt_leaves_settled_another_the_book_still_follows(tmp_path):
+    def same(items):
+        wordings = ("他慢慢地走开了。", "她慢慢地走了。")
+        return [{**item, "segment_id": "1/0:0", "dst": "他慢慢地走了。", "replacements": [text]}
+                for item, text in zip(items, wordings)]
+
+    env, target, sid, _, accept = _doubts(tmp_path, same)
+    target.write_text(target.read_text().replace("他笑了。", "她慢慢地走了。", 1))
+    assert accept()["applied"] == 2 and target.read_text().startswith("她慢慢地走开了。\n")
+    env.call("undo", {"session_id": sid, "after_seq": 0})
+    states = [row["status"] for row in env.call("uncertainties", {"session_id": sid})["uncertainties"]]
+    assert target.read_text().startswith("她慢慢地走了。\n") and sorted(states) == ["edited", "open"]

@@ -20,11 +20,10 @@ test("a handled suggestion says so, and one without a source leaves it out", () 
   assert.ok(proposalText({ ...text, status: "accepted", superseded_by: "p2" }, m).startsWith(`[${m.otherVersionTaken}]\n`));
 });
 
-test("a suggestion that needs checking also copies the current translation", () => {
-  assert.ok(proposalText({ ...text, conflict_dst: "她大笑。" }, m).includes("\n当前译文：她大笑。\n修改前：她笑了。\n修改后：他笑了。"));
-  assert.ok(proposalText({ ...text, conflict_dst: null, stale: true }, m).includes(`当前译文：${m.changedPassage}`));
-  assert.ok(proposalText({ ...text, term: "민지", core_conflict: "敏智" }, m).includes(`${m.core.relations}：민지 → 敏智\n当前译文：她笑了。`));
-  assert.ok(!proposalText({ ...text, conflict_dst: "她大笑。", alternative: true }, m).includes("当前译文"));
+test("a suggestion whose paragraph moved copies the change its card shows", () => {
+  assert.ok(proposalText({ ...text, conflict_dst: "她大笑。", conflict_result: "他大笑。" }, m).includes("\n修改前：她大笑。\n修改后：他大笑。"));
+  assert.ok(proposalText({ ...text, conflict_dst: null, stale: true }, m).includes(`\n${m.changedPassage}\n修改前：她笑了。`));
+  assert.ok(proposalText({ ...text, term: "민지", core_conflict: "敏智" }, m).includes(`${m.core.relations}：민지 → 敏智\n修改前：她笑了。`));
 });
 
 test("a table suggestion copies each column and marks what changes", () => {

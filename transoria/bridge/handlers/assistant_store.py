@@ -31,7 +31,7 @@ from transoria.workflows.assistant.relations import is_other_identity, pending_c
 from transoria.workflows.assistant.workspace import Workspace
 from transoria.workflows.assistant.storage import StorageError, read_json as _read_json, write_json as _write_json
 from transoria.workflows.assistant.tools import generic_uncertainty_reason
-from transoria.workflows.assistant.session import TurnUsage, failed_identity_check, message_from_dict, message_to_dict
+from transoria.workflows.assistant.session import TurnUsage, message_from_dict, message_to_dict
 
 SESSION_FILE = "session.json"
 META_FILE = "meta.json"
@@ -65,32 +65,16 @@ def _legacy_alignment_end(item: Mapping[str, object]) -> str:
     return end if question == item.get("question") else ""
 
 
-def _bulk_choice(item: Mapping[str, object]) -> str:
-    if item.get("status") != "open" or item.get("hold") or item.get("alignment_end_id"):
+def bulk_choice(item: Mapping[str, object]) -> str:
+    """What accepting this doubt writes: its first proposed wording, or for a spelling the name it settles on."""
+    if item.get("status") != "open" or item.get("alignment_end_id"):
         return ""
-    if item.get("term") and "未确认的译名" in str(item.get("question") or ""):
-        return ""
-    if failed_identity_check(str(item.get("missing_evidence") or "")):
-        return ""
-    options = {text for text in item.get("replacements") or ()
-               if isinstance(text, str) and text.strip() and text != item.get("dst")}
-    if len(options) != 1:
-        return ""
-    choice = options.pop()
-    candidates = item.get("candidates") or []
-    if item.get("term"):
-        # A single local edit is not consent to decide the name for other passages.
-        if len(candidates) != 1 or not candidates[0] or choice.count(candidates[0]) <= item["dst"].count(candidates[0]):
-            return ""
-        return choice
-    for candidate in candidates:
-        if candidate == choice or candidate == item.get("dst"):
-            continue
-        parts = re.split(r"\s*(?:→|->)\s*", str(candidate))
-        if (len(parts) != 2 or not parts[0]
-                or str(item.get("dst") or "").replace(parts[0], parts[1], 1) != choice):
-            return ""
-    return choice
+    if item.get("consistency"):
+        return str(next(iter(item.get("candidates") or ()), "")) if item.get("term") else ""
+    if item.get("hold"):
+        return str(next((row["suggested_dst"] for row in item.get("held") or ()), ""))
+    return next((text for text in item.get("replacements") or ()
+                 if isinstance(text, str) and text.strip() and text != item.get("dst")), "")
 
 
 def recorded_genders(source: Mapping[str, object]) -> dict[CharacterFact, str]:
@@ -124,8 +108,8 @@ def visible_uncertainties(items: Sequence[dict[str, object]]) -> list[dict[str, 
                 continue
             olds = sorted(card_olds(item)) if item.get("status") == "open" and item.get("term") else []
             model_items.append({**{k: v for k, v in item.items() if k not in {"held", "bulk_dst", "resolved_by", "places", "claim"}}, "origin": "model",
-                                **({"bulk_dst": choice} if (choice := _bulk_choice(item)) else {}),
-                                **({"missing_evidence": f"{item['missing_evidence']}另有 {len(places)} 处，保留时一并保留。"}
+                                **({"bulk_dst": choice} if (choice := bulk_choice(item)) else {}),
+                                **({"missing_evidence": f"{item['missing_evidence']}另有 {len(places)} 处，采纳或保留时一并处理。"}
                                    if (places := item.get("places")) else {}),
                                 **({"olds": olds} if olds else {})})
             continue

@@ -860,6 +860,7 @@ export interface TextProposal extends ProposalBase {
   reference_kind?: "candidate";
   core_conflict?: string;
   conflict_dst?: string | null;
+  conflict_result?: string;
   alternative?: boolean;
   hunks?: [number, number, string][];
   superseded_by?: string;

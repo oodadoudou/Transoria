@@ -30,7 +30,7 @@ def test_old_majority_is_a_warning_not_an_automatic_rename(tmp_path):
         {"id": "1/0:0", "old": "金主任", "new": "锦主任", "issue": "name", "term": "김 주임", "term_to": "锦主任", "reason": "同姓"}])
     assert not env.proposals(sid)
     [q] = _questions(env, sid)
-    assert q["hold"][3] == "金主任" and "6" in q["missing_evidence"] and not q.get("bulk_dst")
+    assert q["hold"][3] == "金主任" and "6" in q["missing_evidence"] and q["bulk_dst"] == "锦主任到了。"
 
 
 def test_cross_batch_unlabelled_term_edits_join_one_verified_group(tmp_path):
@@ -43,13 +43,13 @@ def test_cross_batch_unlabelled_term_edits_join_one_verified_group(tmp_path):
             edit.update(issue="name", term="에스퍼", term_to="超能力者")
         env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": [edit]}})
     [card] = _questions(env, sid)
-    assert "4 段" in card["missing_evidence"] and not card.get("bulk_dst")
+    assert "4 段" in card["missing_evidence"] and card["bulk_dst"] == "超能力者来了。"
     env.call("resolve_uncertainty", {"session_id": sid, "id": card["id"], "action": "decide_term",
                                      "term_src": "에스퍼", "term_dst": "异能者"})
     assert [row["suggested_dst"] for row in env.proposals(sid)] == ["异能者来了。"] * 4
 
 
-def test_stored_questions_cannot_bypass_term_or_gender_confirmation(tmp_path):
+def test_stored_questions_join_the_open_rename_and_keep_their_own_wording(tmp_path):
     from transoria.bridge.handlers.assistant_store import (
         SessionStore,
         visible_uncertainties,
@@ -74,7 +74,7 @@ def test_stored_questions_cannot_bypass_term_or_gender_confirmation(tmp_path):
     store = SessionStore(env.root / "cache" / "assistant")
     questions, _ = store.read_uncertainties(store.load(sid))
     assert len(questions) == 3 and len(questions[0]["held"]) == 3 and path.read_bytes() == original
-    assert not any(q.get("bulk_dst") for q in visible_uncertainties(questions))
+    assert [q["bulk_dst"] for q in visible_uncertainties(questions)] == ["超能力者来了。", "超能力者来了。", "超能力者笑了。"]
     env.call("resolve_uncertainty", {"session_id": sid, "id": card["id"], "action": "decide_term",
                                      "term_src": "에스퍼", "term_dst": "异能者"})
     assert len(env.proposals(sid)) == 3
@@ -177,7 +177,7 @@ def test_meaning_is_judged_by_the_reviewer_and_decided_by_the_user(tmp_path, src
     assert not env.call("changes", {"session_id": sid})["changes"]
 
 
-@pytest.mark.parametrize("before,after,reason,blocked", [
+@pytest.mark.parametrize("before,after,reason,marked", [
     ("允河老师！", "允河女士！", "对女性的敬称", True),
     ("允河先生！", "允河女士！", "윤하是女性", True),
     ("他笑了。", "她笑了。", "윤하是女性", True),
@@ -193,7 +193,7 @@ def test_meaning_is_judged_by_the_reviewer_and_decided_by_the_user(tmp_path, src
     ("他笑了。", "她笑了。", "说话的是民雅", False),
     ("允河女士！", "允河先生！", "윤하是男性", False),
 ])
-def test_a_gender_the_user_confirmed_is_not_overruled_by_accepting_everything(tmp_path, before, after, reason, blocked):
+def test_an_edit_against_a_confirmed_gender_is_marked_and_the_user_can_still_take_it(tmp_path, before, after, reason, marked):
     env = _env(tmp_path, QueuedTransport([]), [("0:0", "윤하 씨!", before)])
     fact = {"kind": "person", "name": "윤하", "translation": "允河", "relation": "男性", "related": ""}
     sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
@@ -203,4 +203,6 @@ def test_a_gender_the_user_confirmed_is_not_overruled_by_accepting_everything(tm
         {"segment_id": "1/0:0", "old": before, "new": after, "issue": "gender", "reason": reason}]}})
     [card] = env.proposals(sid)
     result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [card["id"]]})
-    assert (result["skipped"] == [card["id"]]) == blocked
+    assert bool(card.get("core_conflict")) == marked and not result["skipped"]
+    [saved] = result["proposals"]
+    assert saved["status"] == "accepted" and "core_conflict" not in saved

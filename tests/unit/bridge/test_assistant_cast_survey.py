@@ -64,8 +64,6 @@ def test_gender_stated_far_away_reaches_the_batch_and_holds_a_contrary_edit(tmp_
         {"segment_id": "1/0:0", "old": "姜允河来了", "new": "姜允河小姐来了", "issue": "address", "reason": "강윤하"}]}})
     [held] = [item for item in env.proposals(sid) if item.get("core_conflict")]
     assert held["core_conflict"].startswith("강윤하 · 男性 · ") and "남자인 강윤하" in held["core_conflict"]
-    result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [held["id"]]})
-    assert result["skipped"] == [held["id"]]
 
 
 def test_short_name_in_a_paragraph_still_brings_the_record(tmp_path):
@@ -345,7 +343,7 @@ def test_the_person_an_edit_says_it_is_about_decides_what_it_contradicts(tmp_pat
     assert bool(card.get("core_conflict")) is held
     env.call("set_backup", {"session_id": sid, "backup": False})
     result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [card["id"]]})
-    assert bool(result["skipped"]) is held
+    assert not result["skipped"]
 
 
 def test_the_chat_agent_can_say_whom_an_edit_is_about(tmp_path):
@@ -473,7 +471,7 @@ def test_a_pronoun_written_in_for_a_named_person_must_fit_their_record(before, a
     assert bool(contradicted([CharacterFact(("강윤하",), "他", "男性")], before, after, "들어갔다.", "补出主语", "강윤하")) is held
 
 
-def test_accepting_every_question_respects_the_recorded_gender(tmp_path):
+def test_accepting_every_question_writes_each_wording_shown(tmp_path):
     env, sid, _, _ = _review(tmp_path, [MALE], segments=[("0:0", "강윤하가 왔다.", "姜允河来了，他笑了。"), *SEGMENTS[1:]])
     env.call("call_tool", {"session_id": sid, "name": "record_uncertainty", "arguments": {
         "segment_id": "1/0:0", "question": "他是否应为她？", "reason": "강윤하可能是女性，需核对原文", "confidence": "high",
@@ -483,7 +481,9 @@ def test_accepting_every_question_respects_the_recorded_gender(tmp_path):
     env.call("set_backup", {"session_id": sid, "backup": False})
     result = env.call("resolve_uncertainty", {"session_id": sid, "action": "accept_many", "items": [
         {key: question[key] for key in ("id", "segment_id", "dst", "bulk_dst")}]})
-    assert (result["applied"], result["skipped"]) == (0, [question["id"]])
+    assert (result["applied"], result["skipped"]) == (1, [])
+    items = env.router.call("proofreading.load_snapshot", {"task_id": TASK_SOURCE["task_id"]})["items"]
+    assert items[0]["dst"] == question["bulk_dst"] == "姜允河来了，她笑了。"
 
 
 @pytest.mark.parametrize("finish", ["success", "malformed", "stop"])

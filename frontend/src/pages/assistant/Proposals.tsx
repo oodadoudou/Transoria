@@ -168,6 +168,7 @@ export function Proposals({
   }, [sessionId, selected, anchor]);
   const listRef = useRef<HTMLDivElement>(null);
   const openUncertainties = uncertainties.filter((item) => item.status === "open").length;
+  const doubts = [...uncertainties].sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open"));
   const counts = useMemo(() => proposalCounts(proposals, rejected), [proposals, rejected]);
   const { choices, conflicts, visible } = useMemo(() => {
     const choices = new Map<string, TextProposal[]>();
@@ -266,7 +267,7 @@ export function Proposals({
   const complete = filter === "pending" && !pendingCount && counts.accepted + counts.rejected > 0;
 
   const units = useMemo(() => {
-    const list: Unit[] = [];
+    const list: Unit[] = [...[...choices.values()].flat(), ...conflicts].map(({ id }) => ({ key: id, ids: [id] }));
     for (const section of sections) {
       for (const entry of section.entries) {
         if (entry.kind === "single") {
@@ -281,7 +282,7 @@ export function Proposals({
       }
     }
     return list;
-  }, [sections, expanded]);
+  }, [choices, conflicts, sections, expanded]);
 
   const idsByUnit = useMemo(() => new Map(units.map((unit) => [unit.key, unit.ids])), [units]);
   const pendingIn = (keys: Iterable<string>) => {
@@ -386,8 +387,8 @@ export function Proposals({
   const questionKey = (q: AssistantUncertainty) => "question:" + q.id + ":" + q.segment_id;
   const openQuestions = uncertainties.filter(q => q.status === "open" && (!q.alignment_end_id || q.alignment_end_id === q.segment_id));
   const checked = openQuestions.filter(q => selected.has(questionKey(q)));
-  const targets = checked.length ? checked : openQuestions;
-  const eligible = targets.filter(q => q.bulk_dst).length;
+  const targets = (checked.length ? checked : openQuestions).filter(q => q.bulk_dst);
+  const eligible = targets.length;
   const copy = useCopy();
   const copyDoubts = (items: AssistantUncertainty[]) => void copy(items.map((item) => doubtText(item, m)).join("\n\n"));
   const chosenIds = new Set([...selected].flatMap(k => idsByUnit.get(k) ?? [k]));
@@ -464,10 +465,10 @@ export function Proposals({
         {tab === "proposals" && shown.length > 0 ? (
           <Action label={`${m.copyAllDoubts} ${shown.length}`} onClick={() => copyProposals(shown)}><Copy size={16} /></Action>
         ) : null}
-        {tab === "proposals" && filter === "pending" && visible.length > 0 ? (
-          <Button variant="ghost" disabled={busy || !pendingCount}
-            onClick={() => onResolve("accept", visible.map((item) => item.id))}>
-            {m.acceptAll} {visible.length}
+        {tab === "proposals" && filter === "pending" && pendingCount > 0 ? (
+          <Button variant="ghost" disabled={busy}
+            onClick={() => onResolve("accept", proposals.filter((item) => item.status === "pending").map((item) => item.id))}>
+            {m.acceptAll} {pendingCount}
           </Button>
         ) : null}
         {tab === "uncertainties" && openUncertainties > 0 ? (
@@ -486,8 +487,8 @@ export function Proposals({
         {notice && !briefNotice && <p role="status" className={styles.reviewNotice}>{notice}</p>}
         {tab === "uncertainties" ? <>
           {uncertainties.length === 0 ? <p className={styles.empty}>{m.noUncertainties}</p> : null}
-          {uncertainties.map((item) => slot(questionKey(item), questionKey(item), () => (
-            <UncertaintyCard unitKey={questionKey(item)} item={item} busy={busy} onResolve={onResolveUncertainty}
+          {doubts.map((item) => slot(questionKey(item), questionKey(item), () => (
+            <UncertaintyCard unitKey={questionKey(item)} item={item} busy={busy} onResolve={onResolveUncertainty} onAccept={onAcceptQuestions}
               selector={item.status === "open" ? check(questionKey(item)) : null} />
           ), QUESTION_HEIGHT))}
         </> : <>
@@ -587,8 +588,9 @@ export function Proposals({
 function UncertaintyCard({
   item, selector, unitKey,
   busy,
-  onResolve,
+  onResolve, onAccept,
 }: {
+  onAccept: (items: AssistantUncertainty[]) => void;
   item: AssistantUncertainty;
   unitKey: string;
   selector: ReactNode;
@@ -607,7 +609,7 @@ function UncertaintyCard({
   const alignment = item.origin === "alignment";
   const isRange = item.alignment_end_id && item.alignment_end_id !== item.segment_id;
   const resolved = item.status !== "open";
-  const { tags, relations, src, dst, options, candidates, reason, quotes } = doubtContent(item, m);
+  const { tags, relations, src, dst, options, names, candidates, reason, quotes } = doubtContent(item, m);
   const removed = options.length === 1 ? splitDiff(item.dst, options[0]).before : null;
   const resolve = !resolved && mode === "none" ? onResolve : undefined;
 
@@ -651,9 +653,15 @@ function UncertaintyCard({
             <dt>{m.doubtFix}</dt>
             <dd>{added[0]}{added[1] && <ins>{added[1]}</ins>}{added[2]}</dd>
             {resolve && <Action label={m.accept} primary disabled={busy}
-              onClick={() => resolve(item.id, "edit", { dst: text })}><Check size={16} /></Action>}
+              onClick={() => text === item.bulk_dst ? onAccept([item]) : resolve(item.id, "edit", { dst: text })}><Check size={16} /></Action>}
           </div>;
         })}
+        {names.map(name => <div key={name} className={styles.doubtFix}>
+          <dt>{m.doubtFix}</dt>
+          <dd>{item.term} → {name}</dd>
+          {resolve && <Action label={m.accept} primary disabled={busy} onClick={() => name === item.bulk_dst ? onAccept([item])
+            : resolve(item.id, "decide_term", { term_src: item.term, term_dst: name, work: item.work, scope: "work" })}><Check size={16} /></Action>}
+        </div>)}
         {candidates.length > 0 && <div>
           <dt>{m.doubtOptions}</dt>
           <dd className={styles.doubtCandidates}>{candidates.map(text => <span key={text}>{text}</span>)}</dd>

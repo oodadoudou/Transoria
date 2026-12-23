@@ -289,7 +289,7 @@ def test_a_decision_on_one_doubted_place_holds_for_the_rest_of_the_sample_and_a_
     sid = env.send_with("抽检", mode="sample", sources=[TASK_SOURCE], budget_tokens=1)
     assert env.wait(sid)["job"]["pause_reason"] == "budget_exceeded"
     [first] = env.call("uncertainties", {"session_id": sid})["uncertainties"]
-    assert not first.get("consistency") and "100" in first["missing_evidence"] and "bulk_dst" not in first
+    assert not first.get("consistency") and "100" in first["missing_evidence"] and first["bulk_dst"] == "异能者来了。"
     assert len(_requests(tmp_path)) == 1
     decision = env.call("resolve_uncertainty", {"session_id": sid, "id": first["id"], "action": "decide_term",
                                                "term_src": "에스퍼", "term_dst": "哨兵", "scope": "work"})

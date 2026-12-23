@@ -29,7 +29,7 @@ def test_a_settled_word_never_pauses_and_every_doubted_place_stays_visible(tmp_p
     questions = {q["segment_id"]: q for q in _questions(env, sid)}
     assert set(questions) == {"1/0:0", "1/0:12"}
     for q in questions.values():
-        assert not q.get("consistency") and not q.get("bulk_dst") and "经纪人" in q["question"]
+        assert not q.get("consistency") and q["bulk_dst"] == q["replacements"][0] and "经纪人" in q["question"]
     assert questions["1/0:12"]["replacements"] == ["百货店的负责人来了。"]
     env.call("set_backup", {"session_id": sid, "backup": False})
     env.call("resolve_uncertainty", {"session_id": sid, "id": questions["1/0:12"]["id"], "action": "edit",
@@ -167,3 +167,18 @@ def test_a_protected_name_may_leave_only_the_place_it_never_belonged():
     assert protected_term("松花叫了松花。", "松花叫了天下。", "송화가 천하를 불렀다.", names) == ""
     assert protected_term("松花叫了松花。", "天下叫了天下。", "송화가 천하를 불렀다.", names) == "송화"
     assert protected_term("松花来了。", "菊花来了。", "송화가 왔다.", names) == "송화"
+
+
+@pytest.mark.parametrize(("others", "asked"), [(3, False), (30, True)])
+def test_a_name_is_settled_by_most_of_its_sentences_not_by_every_one(tmp_path, others, asked):
+    rows = [(f"0:{i}", "용천하가 왔다.", "龙天下来了。") for i in range(18)]
+    rows += [(f"0:{18 + i}", "그가 웃었다.", "龙天下笑了。") for i in range(others)]
+    last = 18 + others
+    rows += [(f"0:{last}", "용천하가 웃었다.", "龙天夏笑了。"), (f"0:{last + 1}", "그가 용천하를 봤다.", "他看了他。")]
+    edits = [{"segment_id": f"1/0:{last}", "old": "龙天夏", "new": "龙天下", "issue": "name", "reason": "용천하",
+              "term": "용천하", "term_to": "龙天下"},
+             {"segment_id": f"1/0:{last + 1}", "old": "看了他", "new": "看了龙天下", "issue": "pronoun", "reason": "原文写明용천하"}]
+    env = _env(tmp_path, QueuedTransport([]), rows)
+    sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
+    env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": edits}})
+    assert any("未确认的译名" in q["question"] for q in _questions(env, sid)) is asked

@@ -11,6 +11,7 @@ import { format, useMessages } from "@/locales";
 import { comparisonParts } from "./comparisonParts";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { InlineDiff } from "./ProposalCard";
+import { shownEdit } from "./proposalText";
 import styles from "./Discussion.module.css";
 
 type Props = {
@@ -187,11 +188,8 @@ function Thread({ sessionId, job, threadKey, drafts, initial, backup, onBackup, 
         <ol>{labels.map((label, i) => <li key={keys[i]}>{label}</li>)}</ol>
       </details> : source?.kind === "text"
         ? <>
-          {source.conflict_dst !== undefined && <>
-            <div><strong>{m.currentTranslation}</strong> {source.conflict_dst ?? m.changedPassage}</div>
-            <strong>{m.originalSuggestion}</strong>
-          </>}
-          <InlineDiff before={source.original_dst} after={source.suggested_dst} hunks={source.hunks} />
+          {source.conflict_dst === null && <div>{m.changedPassage}</div>}
+          <InlineDiff {...shownEdit(source)} />
         </>
         : <strong>{thread?.label}</strong>}
       {(source?.kind === "text" ? source.src : question?.src) && (

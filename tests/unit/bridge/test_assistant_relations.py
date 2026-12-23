@@ -110,7 +110,9 @@ def test_independent_edits_survive_bulk_accept_and_undo(tmp_path):
     propose([{**wording, "new": "招手"}, {**wording, "new": "摆手"}])
     alternatives = env.proposals(sid)
     assert len(alternatives) == 2 and all(item["alternative"] for item in alternatives)
-    assert len(resolve("accept", alternatives)["skipped"]) == 2
+    both = resolve("accept", alternatives)
+    assert not both["skipped"] and target.read_text() == "小舟慢慢地向她摆手。\n"
+    resolve("undo", alternatives)
     assert target.read_text() == "小舟慢慢地向她挥手。\n"
     first, other = env.proposals(sid)
     picked = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [first["id"]],
@@ -223,9 +225,6 @@ def test_core_name_overrides_pending_hint_for_this_target(tmp_path):
     assert "徐俊" in env.call("uncertainties", {"session_id": sid})["uncertainties"][0]["question"]
     pending = env.proposals(sid)
     assert pending[0]["core_conflict"] == "徐俊"
-    result = env.call("resolve", {"session_id": sid, "ids": [p["id"] for p in pending], "action": "accept"})
-    assert result["skipped"] == [pending[0]["id"]]
-    assert target.read_text() == "徐军回来了。\n徐俊笑了。\n"
     ws["sources"][0]["core_relations"] = []
     env.call("set_sources", {"session_id": sid, "sources": ws["sources"]})
     assert "core_conflict" not in env.proposals(sid)[0]
@@ -331,7 +330,7 @@ def test_quota_pauses_at_verified_gap_and_resumes_without_replay(tmp_path):
     assert "第一章开场" not in transport.captured[-1]["payload"]["messages"][-1]["content"].split("[Review]\n")[-1]
 
 
-def test_nickname_evidence_blocks_bulk_normalization_without_confirming_draft(tmp_path):
+def test_nickname_evidence_marks_a_normalization_without_confirming_draft(tmp_path):
     target = tmp_path / "星光_中文.txt"
     target.write_text("小林的外号是木头。\n大家叫他木头。\n")
     fact = {"cast": ["1/0:0", "木头", "木头", "外号", "小林"]}
@@ -344,9 +343,6 @@ def test_nickname_evidence_blocks_bulk_normalization_without_confirming_draft(tm
     env.call("call_tool", {"session_id": sid, "name": "propose_edits", "arguments": {"edits": [edit]}})
     [proposal] = env.proposals(sid)
     assert proposal["core_conflict"] == "木头"
-    result = env.call("resolve", {"session_id": sid, "ids": [proposal["id"]], "action": "accept"})
-    assert result["skipped"] == [proposal["id"]]
-    assert "大家叫他木头。" in target.read_text()
     [source] = env.wait(sid)["sources"]
     assert not source.get("core_relations")
     source["core_relations"] = source["relation_drafts"]
@@ -436,7 +432,7 @@ def test_every_entry_point_holds_a_repeated_unconfirmed_rename_for_one_decision(
     assert len(pending) == 4 and {p["basis"] for p in pending} == {"decision"}
 
 
-def test_changed_decision_redirects_earlier_suggestions_and_stale_ones_cannot_be_accepted(tmp_path):
+def test_changed_decision_redirects_earlier_suggestions(tmp_path):
     env = _env(tmp_path, QueuedTransport(responses=[]), _named_task(tmp_path, 3))
     sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
 
@@ -464,16 +460,6 @@ def test_changed_decision_redirects_earlier_suggestions_and_stale_ones_cannot_be
     assert {(p["term_to"], p["basis"]) for p in pending} == {("哈罗得", "decision")}
     assert pending[0]["suggested_dst"] == "哈罗得第0次说。"
 
-    # A decision changed behind a suggestion's back is caught when it is accepted.
-    [path] = tmp_path.rglob("uncertainties.json")
-    data = json.loads(path.read_text())
-    data["term_decisions"][-1]["dst"] = "哈罗特"
-    path.write_text(json.dumps(data, ensure_ascii=False))
-    result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [p["id"] for p in pending]})
-    assert len(result["skipped"]) == 3 and result["warnings"]
-    assert snapshot() == [f"海德第{i}次说。" for i in range(3)]
-    data["term_decisions"][-1]["dst"] = "哈罗得"
-    path.write_text(json.dumps(data, ensure_ascii=False))
     env.call("resolve", {"session_id": sid, "action": "accept", "ids": [p["id"] for p in pending]})
     assert snapshot() == [f"哈罗得第{i}次说。" for i in range(3)]
 
@@ -1238,10 +1224,8 @@ def test_a_core_relation_never_outranks_the_users_name_decision(tmp_path):
     propose((4, 5, 6), "莱昂内尔德", "雷欧")
     later = [p for p in env.proposals(sid) if p["segment_id"] in {"1/0:4", "1/0:5", "1/0:6"}]
     assert later and all(p.get("basis") != "core" and "雷欧" not in p["suggested_dst"] for p in later)
-    accepted = env.call("resolve", {"session_id": sid, "action": "accept", "ids": [p["id"] for p in later]})
-    # The disagreement stays visible for the user to settle; nothing is written behind their decision.
-    assert sorted(accepted["skipped"]) == sorted(p["id"] for p in later)
-    assert all(p["status"] == "pending" and p.get("core_conflict") == "雷欧" for p in env.proposals(sid) if p["id"] in accepted["skipped"])
+    # The disagreement stays visible for the user to settle.
+    assert all(p["status"] == "pending" and p.get("core_conflict") == "雷欧" for p in later)
 
 
 def test_only_a_confirmed_name_reaches_later_requests_never_one_a_chapter_merely_suggested(tmp_path):
@@ -1286,7 +1270,7 @@ def test_spelling_checks_do_not_depend_on_batch_order(tmp_path, groups):
     assert sorted(q["segment_id"] for q in _questions(env, sid)) == ["1/0:0", "1/0:2"]
 
 
-def test_legacy_unconfirmed_pronoun_cannot_enter_accept_all(tmp_path):
+def test_a_card_with_an_unconfirmed_name_is_written_when_the_user_takes_it(tmp_path):
     segments = [("0:0", "레오넬드가 말했다.", "莱昂内尔德说。"), ("0:1", "그가 웃었다.", "他笑了。")]
     env = _env(tmp_path, QueuedTransport(responses=[]), segments)
     sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
@@ -1300,8 +1284,8 @@ def test_legacy_unconfirmed_pronoun_cannot_enter_accept_all(tmp_path):
     data["items"].append(legacy)
     path.write_text(json.dumps(data))
     result = env.call("resolve", {"session_id": sid, "action": "accept", "ids": ["early"]})
-    assert result["skipped"] == ["early"] and result["warnings"]
-    assert all(p["status"] == "pending" for p in env.proposals(sid))
+    assert not result["skipped"]
+    assert {p["id"]: p["status"] for p in env.proposals(sid)}["early"] == "accepted"
 
 
 def test_manual_graph_respects_the_models_context_scope(tmp_path):

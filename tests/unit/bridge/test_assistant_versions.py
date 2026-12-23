@@ -1,5 +1,8 @@
 """Several edits of one paragraph: which may be taken together, and what happens to the versions not taken."""
 
+import json
+import random
+
 import pytest
 
 from tests.helpers.transport import QueuedTransport
@@ -9,6 +12,7 @@ from transoria.bridge.handlers.assistant_apply import (
     _combine_fragments,
     mark_alternatives,
 )
+from transoria.workflows.assistant.merge import Edit, carry
 from transoria.workflows.translation.review import ReviewSuggestion
 
 BASE = "莱昂内尔德说她见过莱昂内尔德。"
@@ -89,19 +93,28 @@ def _session(tmp_path, text):
     return env, sid, target, propose, resolve
 
 
-def test_accepting_everything_applies_the_independent_edit_and_leaves_the_two_versions_to_choose(tmp_path):
+def test_accepting_everything_applies_the_independent_edit_and_one_of_the_two_versions(tmp_path):
     env, sid, target, propose, resolve = _session(tmp_path, "她慢慢地向小舟挥手。")
     wording = {"old": "挥手", "issue": "mistranslation"}
     propose({**wording, "new": "招手"}, {**wording, "new": "摆手"}, {"old": "她", "new": "他", "issue": "gender"})
     result = resolve("accept", env.proposals(sid))
-    assert target.read_text() == "他慢慢地向小舟挥手。\n"
-    assert len(result["skipped"]) == 2 and any("请选择其一" in note for note in result["warnings"])
-    left = [item for item in result["proposals"] if item["status"] == "pending"]
-    assert len(left) == 2 and all(item["alternative"] for item in left)
-    # The versions still apply to the text the accepted edit left.
-    picked = resolve("accept", left[:1])
-    assert target.read_text() == f"他慢慢地向小舟{left[0]['suggested_dst'][-3:-1]}。\n" and not picked["skipped"]
-    assert picked["rejected"][-1]["superseded_by"] == left[0]["id"]
+    assert target.read_text() == "他慢慢地向小舟摆手。\n"
+    assert not result["skipped"] and not result["warnings"]
+    assert all(item["status"] == "accepted" for item in result["proposals"])
+    [other] = result["rejected"]
+    assert other["suggested_dst"].endswith("招手。") and other["superseded_by"] in {item["id"] for item in result["proposals"]}
+
+
+def test_accepting_everything_takes_the_latest_of_several_versions(tmp_path):
+    env, sid, target, propose, resolve = _session(tmp_path, "她慢慢地向小舟挥手。")
+    for word in ("招手", "摆手"):
+        propose({"old": "挥手", "new": word, "issue": "mistranslation"})
+    [stored] = tmp_path.rglob("proposals.json")
+    data = json.loads(stored.read_text())
+    data["items"] = [{**item, "at": f"2026-01-0{index + 1}"} for index, item in enumerate(data["items"])]
+    stored.write_text(json.dumps(data, ensure_ascii=False))
+    resolve("accept", env.proposals(sid))
+    assert target.read_text() == "她慢慢地向小舟摆手。\n"
 
 
 def test_a_retired_version_is_kept_in_the_history_and_never_offered_again(tmp_path):
@@ -130,8 +143,6 @@ def test_the_same_edit_arriving_twice_is_one_suggestion(tmp_path):
 
 
 def test_a_reply_that_was_in_flight_while_the_user_accepted_an_edit_lands_on_the_new_text(tmp_path):
-    import json
-
     from tests.unit.bridge.test_bridge_handlers_assistant import (
         TASK_SOURCE,
         _text_reply,
@@ -223,10 +234,12 @@ def test_versions_stay_a_choice_of_one_through_accepts_and_undos_of_the_same_par
     resolve("undo", [picked])
     assert target.read_text() == "他慢慢地向小舟挥手。\n"
     assert shown() == [("他慢慢地向小舟挥手。", "他慢慢地向小舟招手。", True), ("他慢慢地向小舟挥手。", "他慢慢地向小舟摆手。", True)]
-    # Taking both at once writes neither; the user still picks.
-    both = resolve("accept", pending())
-    assert target.read_text() == "他慢慢地向小舟挥手。\n" and len(both["skipped"]) == 2
-    assert not any("conflict_dst" in item for item in pending())
+    # Taking both at once writes one; the other stays in the history.
+    taken = pending()
+    both = resolve("accept", taken)
+    assert target.read_text() == "他慢慢地向小舟摆手。\n" and not both["skipped"] and not pending()
+    resolve("undo", taken)
+    assert len(pending()) == 2 and not any("conflict_dst" in item for item in pending())
     # Undoing the other edit of the paragraph moves the versions back with it.
     resolve("undo", [pronoun])
     assert target.read_text() == "她慢慢地向小舟挥手。\n"
@@ -349,8 +362,6 @@ def test_a_late_finding_beside_an_accepted_edit_is_left_for_the_user_against_the
 
 
 def test_a_late_finding_beside_an_accepted_edit_arrives_as_a_card_to_redo(tmp_path):
-    import json
-
     from tests.unit.bridge.test_bridge_handlers_assistant import (
         TASK_SOURCE,
         _text_reply,
@@ -483,10 +494,11 @@ def test_a_held_rename_whose_name_the_user_rewrote_meanwhile_comes_back_as_a_car
                                      "term_src": "지은", "term_dst": "志恩"})
     [card] = [item for item in env.proposals(sid) if item["status"] == "pending" and item["segment_id"] == "1/0:0"]
     assert card["conflict_dst"] == "智银笑了。他慢慢地挥了手。"
+    assert card["conflict_result"] == "志恩笑了。他慢慢地挥了手。"
     env.call("resolve", {"session_id": sid, "action": "accept", "ids": [card["id"]]})
     saved = {row["segment_id"]: row["dst"] for row in env.router.call(
         "proofreading.load_snapshot", {"task_id": TASK_SOURCE["task_id"]})["items"]}
-    assert saved["0:0"] == "智银笑了。他慢慢地挥了手。"
+    assert saved["0:0"] == card["conflict_result"]
 
 
 def test_redoing_one_of_several_versions_by_hand_retires_the_ones_that_rewrote_the_same_characters(tmp_path):
@@ -495,7 +507,7 @@ def test_redoing_one_of_several_versions_by_hand_retires_the_ones_that_rewrote_t
     # A third, overlapping wording makes the three a choice; the pronoun beside them is accepted first.
     propose({**wording, "new": "愤慨"}, {**wording, "new": "恼怒"}, {"old": "愤怒地", "new": "生气地", "issue": "mistranslation"},
             {"old": "她", "new": "他", "issue": "gender"})
-    resolve("accept", env.proposals(sid))
+    resolve("accept", [item for item in env.proposals(sid) if item["issue"] == "gender"])
     cards = [item for item in env.proposals(sid) if item["status"] == "pending"]
     assert target.read_text() == "于是他愤怒地看着小舟。\n" and len(cards) == 3 and all(item["conflict_dst"] for item in cards)
     chosen, *others = cards
@@ -547,7 +559,7 @@ def test_a_card_set_against_a_text_that_came_back_is_an_ordinary_card_again(tmp_
     assert target.read_text() == "她慢慢地朝小船挥手。\n"
 
 
-def test_a_card_to_redo_never_blocks_an_ordinary_card_accepted_with_it(tmp_path):
+def test_a_card_against_changed_text_is_accepted_together_with_an_ordinary_card(tmp_path):
     env, sid, target, propose, resolve = _session(tmp_path, "于是她愤怒地看着小舟。")
     propose({"old": "她", "new": "他", "issue": "gender"}, {"old": "愤怒", "new": "愤慨", "issue": "mistranslation"})
     resolve("accept", env.proposals(sid))
@@ -555,9 +567,8 @@ def test_a_card_to_redo_never_blocks_an_ordinary_card_accepted_with_it(tmp_path)
     propose({"old": "小舟", "new": "小船", "issue": "other"})
     [boat] = [item for item in env.proposals(sid) if item["status"] == "pending" and "conflict_dst" not in item]
     result = resolve("accept", [redo, boat])
-    assert target.read_text() == "于是他愤怒地看着小船。\n" and result["skipped"] == [redo["id"]]
-    [redo] = [item for item in env.proposals(sid) if item["status"] == "pending"]
-    assert redo["conflict_dst"] == "于是他愤怒地看着小船。"
+    assert redo["conflict_result"] == "于是他愤慨地看着小舟。"
+    assert target.read_text() == "于是他愤慨地看着小船。\n" and not result["skipped"]
 
 
 def test_a_finding_about_another_spot_is_not_taken_for_a_rejected_one_after_the_first_spot_went(tmp_path):
@@ -572,8 +583,6 @@ def test_a_finding_about_another_spot_is_not_taken_for_a_rejected_one_after_the_
 
 
 def test_a_card_left_set_against_its_own_text_by_an_earlier_version_is_an_ordinary_card(tmp_path):
-    import json
-
     env, sid, target, propose, resolve = _session(tmp_path, "她慢慢地向小舟挥手。")
     propose({"old": "她", "new": "他", "issue": "gender"})
     [stored] = tmp_path.rglob("proposals.json")
@@ -657,7 +666,7 @@ def test_recurring_index_only_compares_competing_rows_and_does_not_render_every_
     assert len(calls) == 2
 
 
-def test_old_pending_deletion_is_checked_again_but_explicit_manual_edit_is_allowed(tmp_path):
+def test_a_shown_deletion_is_written_when_the_user_takes_it(tmp_path):
     from transoria.bridge.handlers.assistant_store import SessionStore
 
     before, after = "雨停了。她没有回过头。", "雨停了。"
@@ -667,6 +676,117 @@ def test_old_pending_deletion_is_checked_again_but_explicit_manual_edit_is_allow
                     "segment_id": "1/0:0", "original_dst": before, "suggested_dst": after}]
     store.write_proposals(store.load(sid), entries, [])
     result = resolve("accept", entries)
-    assert result["skipped"] == ["old"] and target.read_text().strip() == before
-    assert not resolve("accept", entries, dst=after)["skipped"]
+    assert not result["skipped"] and not result["warnings"]
     assert target.read_text().strip() == after
+
+
+@pytest.mark.parametrize("text, taken, later, both", [
+    # Neighbouring sentences: the first loses its end, the second gains a new beginning.
+    ("全都像饿疯了一样，美味得不得了。把它塞进去，那又算什么呢。", ("全都像饿疯了一样，美味得不得了。", "全都美味得不得了，像饿疯了一样。"),
+     ("把它塞进去，那又算什么呢。", "更不用说把它塞进去。"), "全都美味得不得了，像饿疯了一样。更不用说把它塞进去。"),
+    ("她挥了手。", ("她", "他"), ("挥了手", "招了手"), "他招了手。"),
+    # One word worded two ways: the version being taken replaces the other whole.
+    ("他愤怒了。她走了。", ("愤怒", "愤慨"), ("愤怒", "恼怒"), "他恼怒了。她走了。"),
+    ("他笑了。她走了。雨停了。", ("他笑了。她走了。", "她笑了。他走了。"), ("他笑了", "他大笑了"), "他大笑了。他走了。雨停了。"),
+])
+def test_a_suggestion_beside_an_accepted_edit_is_written_as_its_card_shows_in_one_click(tmp_path, text, taken, later, both):
+    env, sid, target, propose, resolve = _session(tmp_path, text)
+    propose({"old": later[0], "new": later[1], "issue": "mistranslation"})
+    [card] = env.proposals(sid)
+    [stored] = tmp_path.rglob("proposals.json")
+    data = json.loads(stored.read_text())
+    live = text.replace(*taken)
+    data["items"][0]["conflict_dst"] = live
+    stored.write_text(json.dumps(data, ensure_ascii=False))
+    target.write_text(live + "\n")
+    [card] = env.proposals(sid)
+    assert card["conflict_result"] == both and "conflict_result" not in stored.read_text()
+    result = resolve("accept", [card])
+    assert target.read_text() == both + "\n" and not result["skipped"]
+    [accepted] = result["proposals"]
+    assert (accepted["status"], accepted["original_dst"], accepted["suggested_dst"]) == ("accepted", live, both)
+    assert not {"conflict_dst", "conflict_result", "stale"} & accepted.keys()
+    resolve("undo", [card])
+    assert target.read_text() == live + "\n"
+    assert not resolve("accept", [card])["skipped"] and target.read_text() == both + "\n"
+
+
+def test_a_card_whose_paragraph_moved_again_is_shown_again_before_anything_is_written(tmp_path):
+    env, sid, target, propose, resolve = _session(tmp_path, "他愤怒了。")
+    propose({"old": "愤怒", "new": "恼怒", "issue": "mistranslation"})
+    target.write_text("他愤慨了。\n")
+    cards = env.proposals(sid)
+    first = resolve("accept", cards)
+    assert first["skipped"] == [cards[0]["id"]] and target.read_text() == "他愤慨了。\n"
+    assert first["proposals"][0]["conflict_result"] == "他恼怒了。"
+    assert not resolve("accept", cards)["skipped"] and target.read_text() == "他恼怒了。\n"
+
+
+def test_a_stale_suggestion_can_be_taken_and_a_lost_paragraph_says_so(tmp_path):
+    env, sid, target, propose, resolve = _session(tmp_path, "他愤怒了。")
+    propose({"old": "愤怒", "new": "恼怒", "issue": "mistranslation"})
+    [stored] = tmp_path.rglob("proposals.json")
+    data = json.loads(stored.read_text())
+    gone = {**data["items"][0], "id": "gone", "segment_id": "1/0:9", "stale": True, "conflict_dst": None}
+    data["items"] = [{**data["items"][0], "stale": True, "conflict_dst": None}, gone]
+    stored.write_text(json.dumps(data, ensure_ascii=False))
+    result = resolve("accept", env.proposals(sid))
+    assert result["skipped"] == ["gone"] and target.read_text() == "他恼怒了。\n"
+    assert result["proposals"][0]["status"] == "accepted" and "stale" not in result["proposals"][0]
+
+
+def test_edits_of_neighbouring_sentences_are_accepted_together(tmp_path):
+    env, sid, target, propose, resolve = _session(tmp_path, "他笑了，走了。她哭了。")
+    propose({"old": "他笑了，走了。", "new": "他笑了。", "issue": "other"}, {"old": "她哭了。", "new": "而她哭了。", "issue": "other"})
+    assert not resolve("accept", env.proposals(sid))["skipped"]
+    assert target.read_text() == "他笑了。而她哭了。\n"
+
+
+@pytest.mark.parametrize("before, edit, current, both", [
+    ("她挥手。天很蓝。", ("她", "他"), "夜深了。她挥手。天很蓝。", "夜深了。他挥手。天很蓝。"),
+    ("她挥手。天很蓝。", ("天", "天空"), "她挥手。夜深了。天很蓝。", "她挥手。夜深了。天空很蓝。"),
+    ("她挥手。天很蓝。", ("天很蓝。", "天很蓝。风停了。"), "他挥手。天很蓝。", "他挥手。天很蓝。风停了。"),
+    ("她挥手。天很蓝。", ("她挥手。", ""), "她挥手。", "天很蓝。"),
+])
+def test_a_sentence_added_beside_the_edited_one_is_kept(before, edit, current, both):
+    assert carry(before, Edit(before.replace(*edit), (before,)), current) == both
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_any_order_of_accepting_and_undoing_ends_on_the_original_text(tmp_path, seed):
+    text = "她慢慢地向小舟挥手。天空很蓝。他推开了门。"
+    env, sid, target, propose, resolve = _session(tmp_path, text)
+    pool = [("她", "他"), ("挥手", "招手"), ("挥手", "摆手"), ("慢慢地", ""), ("很蓝", "湛蓝"), ("推开", "打开"), ("他推", "于是他推")]
+    dice = random.Random(seed)
+    propose(*({"old": old, "new": new, "issue": "other"} for old, new in dice.sample(pool, 4)))
+    for _ in range(5):
+        listed = env.proposals(sid)
+        action = dice.choice(["accept", "undo"])
+        wanted = [item for item in listed if item["status"] == ("pending" if action == "accept" else "accepted")]
+        if wanted:
+            resolve(action, dice.sample(wanted, dice.randint(1, len(wanted))))
+    env.call("undo", {"session_id": sid, "after_seq": 0})
+    assert target.read_text().strip() == text
+
+
+def test_undoing_an_edit_and_then_the_one_written_over_it_does_not_bring_it_back(tmp_path):
+    text = "他推开了门。"
+    env, sid, target, propose, resolve = _session(tmp_path, text)
+    propose({"old": "推开", "new": "打开", "issue": "other"}, {"old": "他推", "new": "于是他推", "issue": "other"})
+    first, second = env.proposals(sid)
+    resolve("accept", [first])
+    resolve("accept", [second])
+    assert target.read_text().strip() == "于是他推开了门。"
+    resolve("undo", [first])
+    resolve("undo", [second])
+    assert target.read_text().strip() == text
+
+
+def test_suggestions_the_paragraph_already_follows_can_be_accepted_together(tmp_path):
+    env, sid, target, propose, resolve = _session(tmp_path, "她向小舟挥手。天空很蓝。")
+    propose({"old": "她", "new": "他", "issue": "other"}, {"old": "很蓝", "new": "湛蓝", "issue": "other"})
+    target.write_text("他向小舟挥手。天空湛蓝。风停了。\n")
+    resolve("accept", env.proposals(sid))
+    again = resolve("accept", [item for item in env.proposals(sid) if item["status"] == "pending"])
+    assert not again["skipped"] and not [item for item in env.proposals(sid) if item["status"] == "pending"]
+    assert target.read_text().strip() == "他向小舟挥手。天空湛蓝。风停了。"

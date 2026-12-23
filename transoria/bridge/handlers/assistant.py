@@ -28,6 +28,8 @@ from transoria.bridge.handlers.assistant_apply import (
     ApplyResult,
     TaskAccess,
     alternatives,
+    current_edit,
+    drop_from_later,
     follow_texts,
     language,
     load_workspace,
@@ -45,7 +47,7 @@ from transoria.bridge.handlers.assistant_log import (
 )
 from transoria.bridge.handlers.assistant_refusals import handle_refusal, reopen_refusals
 from transoria.bridge.handlers.assistant_store import (
-    RECHECKS_FILE, LiveRequests, Session, SessionStore, gender_conflict, now, recorded_genders, visible_uncertainties,
+    RECHECKS_FILE, LiveRequests, Session, SessionStore, bulk_choice, now, visible_uncertainties,
 )
 from transoria.llm.client import LlmRequestError
 from transoria.bridge.handlers.model_profiles import detect_context_window, proxy_aware_http_client_factory
@@ -71,8 +73,8 @@ from transoria.workflows.assistant.job import (
 )
 from transoria.workflows.assistant.discussion import checked_edit
 from transoria.workflows.assistant.holds import (
-    BULK, implicit_rename, card_olds, confirms, decided, decision_for, introduced, makes, name_variants, narrows, next_place, old_name, redirect,
-    rename_key, supports,
+    BULK, implicit_rename, card_olds, confirms, decided, decision_for, introduced, name_variants, narrows, next_place, old_name, redirect,
+    rename_key, spread_places, supports,
 )
 from transoria.workflows.assistant.recheck import Rechecks, certain_rename
 from transoria.workflows.assistant.prompt import DEFAULT_INSTRUCTIONS, build_agent_review_prompt, build_system_prompt
@@ -105,7 +107,7 @@ from transoria.workflows.assistant.tools import (
     WORKSPACE_TOOL_SPECS, OpProposal, Proposal, RowProposal, UncertaintyProposal, run_tool, describe_arguments, user_revision,
 )
 from transoria.workflows.assistant.workspace import Workspace
-from transoria.workflows.assistant.merge import Edit, marks, merge, quoted, rivals
+from transoria.workflows.assistant.merge import Edit, carry, marks, merge, quoted, rivals, spares
 from transoria.workflows.translation.review import ReviewItem, ReviewSuggestion, duplicates_translated_sentence
 from transoria.workflows.translation.review_placement import Placement
 from transoria.workflows.translation.review_batch import ReviewBatchOutcome, context_items, review_positions, role_swap_parts
@@ -525,8 +527,9 @@ def _vouched(workspace: Workspace, book: str, term: str, name: str) -> bool:
     target = workspace.confirmed_name(book, term)
     if target:
         return target == name
-    index = workspace.review_index(book)
-    return index.count(name) > 1 and all(term in row.src for row in index.rows if name in row.dst)
+    # Some sentences name a person their source leaves to a pronoun; most show whose name it is.
+    named = [term in row.src for row in workspace.review_index(book).rows if name in row.dst]
+    return len(named) > 1 and 2 * sum(named) > len(named)
 
 
 def _unconfirmed_name(
@@ -602,6 +605,13 @@ def _settle_renames(
                 question["status"] = "term_decided"
                 question["resolution"] = f"{key[1]} → {choice}"
     return released
+
+
+def _move_doubt(item: dict[str, object], live: str) -> None:
+    """Stand a doubt on the text its paragraph has now, with its proposed wordings."""
+    if live != item["dst"]:
+        item["replacements"] = [carry(str(item["dst"]), Edit(text), live) for text in item.get("replacements") or ()]
+        item["dst"] = live
 
 
 def _refocus(question: dict[str, object], rows: list[dict[str, object]]) -> None:
@@ -2554,7 +2564,7 @@ def build_assistant_handlers(
                     # Written against text that has changed since; the plan's edit for the current text replaces it.
                     if item["segment_id"] in fresh:
                         continue
-                    item["stale"] = True
+                    item.update(stale=True, conflict_dst=segment.dst)
                 kept.append(item)
             store.write_proposals(session, kept, rejected)
         saved = save(session, workspace, planned, worker=False,
@@ -2617,69 +2627,109 @@ def build_assistant_handlers(
         with session.lock:
             if session.backup is None:
                 raise BridgeError.invalid_argument("请先选择是否备份原文件。")
-            sources = [dict(s) for s in session.sources]
-        revision = session.edit_revision
-        workspace, warnings = load_workspace(service, sources, tasks)
+        result = ApplyResult()
+        done: set[str] = set()
         with session.store_lock:
-            if revision != session.edit_revision:
-                raise BridgeError.invalid_argument("译文已变化，请刷新后重试。")
             questions, decisions = store.read_uncertainties(session)
-            workspace.decisions = tuple(decisions)
             proposals, rejected = store.read_proposals(session)
-            waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
-            variants = name_variants([*proposals, *waiting])
-            with session.lock:
-                genders = {str(source["id"]): recorded_genders(source) for source in session.sources}
-            entries = []
-            for item in visible_uncertainties(questions):
-                row = snapshots.get(item["id"])
-                after = item.get("bulk_dst")
-                if not after or not row or any(row.get(k) != item.get(k) for k in ("segment_id", "dst", "bulk_dst")):
-                    continue
-                seg = workspace.get(item["segment_id"])
-                if (not seg or seg.book != item["source"] or not workspace.is_editable_book(seg.book)
-                        or seg.dst != item["dst"] or seg.src != item.get("src", "")):
-                    continue
-                try:
-                    suggestion = checked_edit(workspace, seg, {
-                        "segment_id": seg.segment_id, "old": seg.dst, "new": after,
-                        "issue": "other", "reason": item.get("reason") or item["question"],
-                    })
-                except ValueError:
-                    continue
-                entry = _proposal_entry(suggestion, workspace)
-                term = item.get("term")
-                choice = item["candidates"][0] if term else None
-                if term and workspace.confirmed_name(seg.book, term) not in ("", choice):
-                    continue
-                if (entry["suggested_dst"] != after
-                        or any(len(dst) >= 2 and (src in seg.src or not seg.src) and seg.dst.count(dst) > after.count(dst)
-                               for src, dst in workspace.books[seg.book].core_names)
-                        or any((word, name) != (term, choice) and not _vouched(workspace, seg.book, word, name)
-                               for word, name in introduced(entry, variants))
-                        or gender_conflict(genders[seg.book], entry)
-                        or any(_same_change(entry, old) for old in [*waiting, *rejected])):
-                    continue
-                entry.update(id="unc-" + item["id"], quotes=[])
-                entries.append(entry)
-            with session.lock:
-                seq = len(session.events)
-            listed = [dict(entry) for entry in entries]
-            result = Applier(service, store, session, tasks).accept(entries, seq)
-            applied = {step["proposal"] for change in result.changes for step in change["items"]}
-            if applied:
-                for item in questions:
-                    if "unc-" + item["id"] in applied:
-                        item.update(status="edited", resolution=snapshots[item["id"]]["bulk_dst"])
-                ledger = store.read_changes(session)
-                store.write_changes(session, [*ledger, *result.changes])
-                proposals = reconcile_pending(proposals, result.changes, rejected, listed)
+            shown = {item["id"] for item in visible_uncertainties(questions)
+                     if item.get("bulk_dst") and (row := snapshots.get(item["id"]))
+                     and all(row.get(key) == item.get(key) for key in ("segment_id", "dst", "bulk_dst"))}
+            picked = [item for item in questions if item["id"] in shown]
+            spellings = [item for item in picked if item.get("consistency")]
+
+            def settle(outcome: ApplyResult) -> None:
+                result.changes.extend(outcome.changes)
+                result.warnings.extend(outcome.warnings)
+                store.write_changes(session, [*store.read_changes(session), *outcome.changes])
                 store.write_proposals(session, proposals, rejected)
                 store.write_uncertainties(session, questions, decisions)
+
+            for item in [item for item in picked if item.get("hold")]:
+                rows = [{**row, "status": "pending"} for row in item["held"]]
+                outcome, moved = adopt(session, [*proposals, *rows], rejected, [current_edit(row) for row in rows])
+                ids = {row["id"] for row in rows}
+                if any(row["id"] in ids and row["status"] == "accepted" for row in moved):
+                    proposals = moved
+                    item.update(status="edited", resolution=bulk_choice(item))
+                    item.pop("held")
+                    done.add(item["id"])
+                else:
+                    evidence = item.get("missing_evidence", "")
+                    _refocus(item, [{**current_edit(row), **({"quotes": row["quotes"]} if "quotes" in row else {})} for row in rows])
+                    item["missing_evidence"] = evidence
+                settle(outcome)
+            waiting = [item for item in picked if not item.get("hold") and not item.get("consistency")]
+            waiting += [place for item in waiting for place in spread_places(item)]
+            questions += [item for item in waiting if item["id"] not in {row["id"] for row in questions}]
+            chosen = list(waiting)
+            texts: dict[tuple[object, object], tuple[str, str]] = {}
+            while waiting:
+                # One doubt of a paragraph at a time: the next one goes onto the text this one leaves.
+                turn = {(item["source"], item["segment_id"]): item for item in reversed(waiting)}
+                waiting = [item for item in waiting if item is not turn[(item["source"], item["segment_id"])]]
+                for item in turn.values():
+                    if not bulk_choice(item) and item["dst"] in (item.get("replacements") or ()):
+                        item.update(status="edited", resolution=item["dst"])
+                outcome = edit_questions(session, {item["id"]: (item, wording) for item in turn.values()
+                                                   if (wording := bulk_choice(item))})
+                proposals = reconcile_pending(proposals, outcome.changes, rejected)
+                done |= {item["id"] for item in turn.values() if item["status"] == "edited"}
+                for change in outcome.changes:
+                    for row in change["items"]:
+                        place = (change["source"], row["local_id"])
+                        texts[place] = (texts.get(place, (row["before"],))[0], row["after"])
+                for item in chosen:
+                    earlier, live = texts.get((item["source"], str(item["segment_id"]).split("/", 1)[1]), ("", None))
+                    if live is None or item["status"] != "open":
+                        continue
+                    joined = rebase_edit(str(item["dst"]), bulk_choice(item) or str(item["dst"]), live)
+                    if joined == live and bulk_choice(item):
+                        writer = turn.get((item["source"], item["segment_id"]), item)
+                        item.update(status="edited", resolution=live, settled_with=writer["id"])
+                        done.add(item["id"])
+                    else:
+                        _move_doubt(item, live)
+                    if joined in (None, live) or joined != bulk_choice(item) or not spares(live, joined, earlier):
+                        # Written over the edit before it, this one is for the user to look at again.
+                        waiting = [row for row in waiting if row is not item]
+                settle(outcome)
         store.persist(session)
+        for item in spellings:
+            try:
+                answer = resolve_one(session, {"id": item["id"], "action": "decide_term", "term_src": item["term"],
+                                               "term_dst": bulk_choice(item), "work": item.get("work")})
+            except BridgeError as exc:
+                result.warnings.append(str(exc))
+                continue
+            result.warnings.extend(answer["warnings"])
+            done.add(item["id"])
+        questions, decisions = store.read_uncertainties(session)
         return {"uncertainties": visible_uncertainties(questions), "term_decisions": decisions,
-                "skipped": [uid for uid in snapshots if "unc-" + uid not in applied],
-                "applied": len(applied), "warnings": [*warnings, *result.warnings]}
+                "skipped": [uid for uid in snapshots if uid not in done],
+                "applied": len(done), "warnings": result.warnings}
+
+    def edit_questions(session: Session, answers: Mapping[str, tuple[dict[str, object], str]]) -> ApplyResult:
+        """Write the wording taken for each doubt; one whose text moved too far is shown again on the present text."""
+        entries = {uid: {
+            "id": f"unc-{uid}", "kind": "text", "source": item.get("source"), "source_label": item.get("source_label"),
+            "segment_id": item.get("segment_id"), "original_dst": item.get("dst", ""), "suggested_dst": wording,
+            "issue": "other", "reason": item.get("question", ""),
+            # The question may be older than an edit accepted since; keep that edit.
+            "rebase": True,
+        } for uid, (item, wording) in answers.items() if wording.strip()}
+        answers = {uid: answers[uid] for uid in entries}
+        with session.lock:
+            seq = len(session.events)
+        result = Applier(service, store, session, tasks).accept(list(entries.values()), seq, allow_merge=False)
+        applied = {row["proposal"] for change in result.changes for row in change["items"]}
+        for uid, (item, wording) in answers.items():
+            entry = entries[uid]
+            if entry["id"] in applied or entry.get("already_current"):
+                item.update(status="edited", resolution=entry["suggested_dst"] if entry["id"] in applied else wording)
+            elif isinstance(live := entry.get("conflict_dst"), str) and not item.get("hold") and not item.get("consistency"):
+                _move_doubt(item, live)
+        return result
 
     def resume_after_confirmation(session: Session) -> None:
         with session.lock:
@@ -2729,10 +2779,10 @@ def build_assistant_handlers(
 
     def resolve_uncertainty(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
-        if payload.get("action") == "accept_many":
-            return accept_questions(session, payload.get("items"))
         # Serialize confirmation and its local recheck with worker shutdown and manual restarts.
         with session.command_lock:
+            if payload.get("action") == "accept_many":
+                return accept_questions(session, payload.get("items"))
             return resolve_one(session, payload)
 
     def resolve_one(session: Session, payload: Mapping[str, object]) -> dict[str, object]:
@@ -2776,28 +2826,10 @@ def build_assistant_handlers(
                 new_dst = payload.get("dst")
                 if not isinstance(new_dst, str) or not new_dst.strip():
                     raise BridgeError.invalid_argument("dst is required for edit.", field="dst")
-                entry = {
-                    "id": f"unc-{uid}",
-                    "kind": "text",
-                    "source": source_id,
-                    "source_label": target_item.get("source_label"),
-                    "segment_id": target_item.get("segment_id"),
-                    "original_dst": target_item.get("dst", ""),
-                    "suggested_dst": new_dst,
-                    "issue": "other",
-                    "reason": target_item.get("question", ""),
-                    # The question may be older than an edit accepted since; keep that edit.
-                    "rebase": True,
-                }
-                with session.lock:
-                    seq = len(session.events)
-                applier = Applier(service, store, session, tasks)
-                result = applier.accept([entry], seq, allow_merge=False)
-                if entry.get("already_current") or result.changes:
-                    target_item["status"] = "edited"
-                    target_item["resolution"] = entry["suggested_dst"] if result.changes else new_dst
-                    if following := next_place(target_item, lambda sid: result.texts.get(sid.split("/", 1)[1])):
-                        items.append(following)
+                result = edit_questions(session, {uid: (target_item, new_dst)})
+                if target_item["status"] == "edited" and (
+                        following := next_place(target_item, lambda sid: result.texts.get(sid.split("/", 1)[1]))):
+                    items.append(following)
                 if result.changes:
                     ledger = store.read_changes(session)
                     ledger.extend(result.changes)
@@ -3098,7 +3130,32 @@ def build_assistant_handlers(
         if changed:
             store.write_uncertainties(session, questions, decisions)
 
-    def resolve(payload: Mapping[str, object], *, answering: str = "") -> dict[str, object]:
+    def adopt(
+        session: Session, items: list[dict[str, object]], rejected: list[dict[str, object]],
+        edits: list[dict[str, object]], *, allow_merge: bool = True,
+    ) -> tuple[ApplyResult, list[dict[str, object]]]:
+        """Write the suggestions the user took, exactly as their cards show them."""
+        with session.lock:
+            seq = len(session.events)
+        by_id = {item["id"]: item for item in items}
+        taken = [dict(item) for item in edits] + [dict(by_id[item["id"]]) for item in edits]
+        result = Applier(service, store, session, tasks).accept(edits, seq, allow_merge=allow_merge)
+        change_of = {str(row["proposal"]): str(change["id"]) for change in result.changes for row in change["items"]}
+        for edit in edits:
+            item = by_id[edit["id"]]
+            if edit.get("already_current") or edit["id"] in change_of:
+                rewritten = edit.get("term_to") and edit["term_to"] not in str(edit.get("suggested_dst") or "")
+                for key in ("conflict_dst", "core_conflict", "stale", *(("term", "term_to") if rewritten else ())):
+                    item.pop(key, None)
+                item.update({key: value for key, value in edit.items() if not (rewritten and key in {"term", "term_to"})},
+                            status="accepted")
+                if edit["id"] in change_of:
+                    item["change"] = change_of[edit["id"]]
+            elif "conflict_dst" in edit:
+                item["conflict_dst"] = edit["conflict_dst"]
+        return result, reconcile_pending(items, result.changes, rejected, taken)
+
+    def resolve(payload: Mapping[str, object]) -> dict[str, object]:
         session = session_of(payload)
         action = payload.get("action")
         if action not in {"accept", "reject", "undo"}:
@@ -3126,84 +3183,16 @@ def build_assistant_handlers(
             elif action == "accept":
                 picked = [item for item in items if item.get("id") in wanted and item.get("status") == "pending"]
                 missing = wanted.difference(item["id"] for item in items)
-                # The cards as listed: their sibling versions are told apart against these.
-                listed = [dict(item) for item in picked]
                 if isinstance(edited, str) and picked and picked[0].get("kind") == "text":
                     entry = picked[0]
-                    if "conflict_dst" in entry:
-                        expected = payload.get("expected_dst")
-                        if not isinstance(expected, str) or expected != entry["conflict_dst"] or entry.get("stale"):
-                            raise BridgeError.invalid_argument("请重新核对当前译文。", field="expected_dst")
-                        # Use a copy so a failed manual resolution keeps the original suggestion.
-                        picked = [{**entry, "original_dst": expected, "suggested_dst": edited}]
-                        del picked[0]["conflict_dst"]
-                    else:
-                        picked = [{**entry, "suggested_dst": edited}]
-                questions, decisions = store.read_uncertainties(session)
-                if edited is None or (listed and edited == listed[0].get("suggested_dst")):
-                    # Existing cards can predate the shared checks. Never silently apply a contrary spelling.
-                    guarded = [item for item in picked if item.get("kind") == "text"
-                               and not (len(picked) == 1 and item.get("user_supplied"))
-                               and (_awaiting_mapping(item, questions, decisions, answering)
-                                    or protected_term(item["original_dst"], item["suggested_dst"], item.get("src", ""),
-                                                      _standards(questions, decisions, item["source"])))]
-                    if guarded:
-                        result.skipped.extend(str(item["id"]) for item in guarded)
-                        result.warnings.append(f"{len(guarded)} 条修改涉及术语决定，请单独核对。")
-                        picked = [item for item in picked if item not in guarded]
-                    # Older sessions and restored alternatives may predate the batch reconciliation.
-                    waiting = [row for q in questions if q.get("status") == "open" for row in q.get("held") or []]
-                    variants = name_variants([*items, *waiting])
-                    suspects = [item for item in picked if item.get("kind") == "text" and (
-                        any(introduced(item, variants)) or rename_key(item))]
-                    if suspects:
-                        with session.lock:
-                            sources = [dict(source) for source in session.sources]
-                        workspace, _ = load_workspace(service, sources, tasks)
-                        workspace.decisions = tuple(decisions)
-                        for item in suspects:
-                            key = rename_key(item)
-                            if (_unconfirmed_name(item, variants, workspace)
-                                    or (key and _spelling_warning(item, key, workspace))):
-                                item.setdefault("conflict_dst", item["original_dst"])
-                                picked.remove(item)
-                                result.skipped.append(str(item["id"]))
-                        if result.skipped:
-                            result.warnings.append(f"{len(result.skipped)} 条建议的译名依据不足，请单独核对。")
-                outdated = [item for item in picked if item.get("basis") and (
-                    not makes(item, str(item.get("term_to") or ""))
-                    or (item["basis"] == "decision"
-                        and decided(decisions, str(item.get("work") or ""), str(item.get("term") or "")) != item.get("term_to")))]
-                if outdated:
-                    result.warnings.append(f"{len(outdated)} 条改名与已确认的译名不一致，未采纳。")
-                    result.skipped.extend(str(item["id"]) for item in outdated)
-                    picked = [item for item in picked if item not in outdated]
-                with session.lock:
-                    seq = len(session.events)
-                held_back = result
-                taken = [dict(item) for item in picked] + [item for item in listed if "conflict_dst" in item]
-                result = applier.accept(picked, seq, allow_merge=edited is None)
-                result.skipped.extend(held_back.skipped)
-                result.warnings.extend(held_back.warnings)
+                    shown = entry.get("conflict_dst")
+                    if isinstance(shown, str) and payload.get("expected_dst") != shown:
+                        raise BridgeError.invalid_argument("请重新核对当前译文。", field="expected_dst")
+                    edits = [{**current_edit(entry), "suggested_dst": edited}]
+                else:
+                    edits = [current_edit(item) for item in picked]
+                result, items = adopt(session, items, rejected, edits, allow_merge=edited is None)
                 result.skipped.extend(sorted(missing))
-                change_of = {
-                    str(item["proposal"]): str(change["id"]) for change in result.changes for item in change["items"]
-                }
-                by_id = {item["id"]: item for item in items}
-                for proposal in picked:
-                    item = by_id[proposal["id"]]
-                    if proposal.get("already_current") or proposal["id"] in change_of:
-                        item.update(proposal, status="accepted")
-                        item.pop("conflict_dst", None)
-                        item.pop("core_conflict", None)
-                        if edited is not None and item.get("term_to") and item["term_to"] not in edited:
-                            item.pop("term_to", None)
-                            item.pop("term", None)
-                        if proposal["id"] in change_of:
-                            item["change"] = change_of[proposal["id"]]
-                    elif "conflict_dst" in proposal:
-                        item["conflict_dst"] = proposal["conflict_dst"]
-                items = reconcile_pending(items, result.changes, rejected, taken)
                 ledger.extend(result.changes)
             else:
                 targets: dict[str, set[str]] = {}
@@ -3214,6 +3203,7 @@ def build_assistant_handlers(
                 for change in reversed(ledger):
                     if str(change.get("id")) in targets:
                         reverted, conflicts = applier.undo(change, targets[str(change["id"])], result)
+                        drop_from_later(ledger, change, reverted)
                         result.skipped.extend(conflicts)
                         for item in items:
                             if item.get("id") in reverted:
@@ -3257,18 +3247,19 @@ def build_assistant_handlers(
             if job and (session.running or job.status == "running"):
                 raise BridgeError.invalid_argument("请先暂停校对，再撤销手动修改。")
             reverted_all: list[str] = []
-            restored_doubts: dict[str, str] = {}
+            restored_doubts: set[str] = set()
             texts = {}
             for change in reversed(targets):
                 if change.get("undone"):
                     continue
                 reverted, conflicts = applier.undo(change, None, result)
+                drop_from_later(ledger, change, reverted)
                 reverted_all.extend(reverted)
                 texts.update(undone_texts(change, reverted))
                 for entry in change.get("items", []):
                     pid = str(entry.get("proposal", ""))
                     if pid.startswith("unc-") and pid in reverted:
-                        restored_doubts[pid[4:]] = str(entry.get("restored", entry["before"]))
+                        restored_doubts.add(pid[4:])
                 result.skipped.extend(conflicts)
             if job:
                 reopen_refusals(service, store, session, tasks, job, reverted_all)
@@ -3277,9 +3268,15 @@ def build_assistant_handlers(
                 doubts, decisions = store.read_uncertainties(session)
                 for doubt in doubts:
                     uid = str(doubt.get("id"))
-                    if uid in restored_doubts and doubt.get("status") == "edited":
-                        doubt.update(status="open", dst=restored_doubts[uid])
+                    if (uid in restored_doubts or doubt.get("settled_with") in restored_doubts) and doubt.get("status") == "edited":
+                        live = texts.get((doubt.get("source"), str(doubt["segment_id"]).split("/", 1)[1]), str(doubt["dst"]))
+                        wording = bulk_choice({**doubt, "status": "open"})
+                        if uid not in restored_doubts and rebase_edit(str(doubt["dst"]), wording, live) == live:
+                            continue
+                        _move_doubt(doubt, live)
+                        doubt["status"] = "open"
                         doubt.pop("resolution", None)
+                        doubt.pop("settled_with", None)
                 store.write_uncertainties(session, doubts, decisions)
             for item in items:
                 if item.get("id") in reverted_all:

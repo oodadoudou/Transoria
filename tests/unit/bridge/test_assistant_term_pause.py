@@ -88,7 +88,8 @@ def test_deep_review_asks_about_each_doubted_place_and_never_resends_completed_b
     assert len(targets) == len(set(targets)) == 48
 
 
-def test_legacy_bulk_cannot_remove_an_open_or_confirmed_term(tmp_path):
+@pytest.mark.parametrize("decided", [False, True])
+def test_an_edit_of_an_open_or_confirmed_term_is_written_when_the_user_takes_it(tmp_path, decided):
     segments = [(f"0:{i}", "에스퍼가 왔다.", "哨兵来了。") for i in range(10)]
     env = _env(tmp_path, QueuedTransport([]), segments)
     sid = env.call("create_workspace", {"tasks": [TASK_SOURCE]})["session_id"]
@@ -102,13 +103,13 @@ def test_legacy_bulk_cannot_remove_an_open_or_confirmed_term(tmp_path):
            "issue": "mistranslation", "src": "에스퍼가 왔다.", "original_dst": "哨兵来了。",
            "suggested_dst": "异能者来了。", "reason": "术语"}
     (root / "proposals.json").write_text(json.dumps({"items": [row], "rejected": []}))
-    for _ in range(2):
-        result = env.call("resolve", {"action": "accept", "session_id": sid, "ids": ["p"]})
-        assert result["skipped"] == ["p"]
-        assert not env.call("changes", {"session_id": sid})["changes"]
-        if _ == 0:
-            env.call("resolve_uncertainty", {"session_id": sid, "id": "q", "action": "decide_term",
-                                             "term_src": "에스퍼", "term_dst": "哨兵"})
+    if decided:
+        env.call("resolve_uncertainty", {"session_id": sid, "id": "q", "action": "decide_term",
+                                         "term_src": "에스퍼", "term_dst": "哨兵"})
+    result = env.call("resolve", {"action": "accept", "session_id": sid, "ids": ["p"]})
+    assert not result["skipped"] and result["proposals"][0]["status"] == "accepted"
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    assert [row["after"] for row in change["items"]] == ["异能者来了。"]
 
 
 def test_same_term_twice_and_shared_suffix():

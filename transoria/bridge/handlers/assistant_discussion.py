@@ -287,13 +287,13 @@ def build_discussion_handler(service, store: SessionStore, tasks, assistant_mode
                         def matches(row):
                             return (row.get("status") == "pending" and row.get("segment_id") == anchor.segment_id
                                     and row.get("original_dst") == anchor.dst and row.get("suggested_dst") == preview["after"]
-                                    and not row.get("stale") and "conflict_dst" not in row and not row.get("core_conflict"))
+                                    and not row.get("stale") and "conflict_dst" not in row)
 
                         matching = [p for p in store.read_proposals(session)[0] if matches(p)]
                         if len(matching) != 1:
                             raise BridgeError.invalid_argument("建议与已有决定冲突或已被处理，请重新核对。")
                         pid = matching[0]["id"]
-                        outcome = resolve({"session_id": session.id, "action": "accept", "ids": [pid]}, answering=answering)
+                        outcome = resolve({"session_id": session.id, "action": "accept", "ids": [pid]})
                         if outcome["skipped"] or not any(p["id"] == pid and p["status"] == "accepted"
                                                          for p in outcome["proposals"]):
                             raise BridgeError.invalid_argument(" ".join(outcome["warnings"]) or "未应用，请重新核对译文。")

@@ -1507,7 +1507,6 @@ export interface Messages {
     partialSteps: string;
     jobSection: string;
     conflictingEdits: string;
-    originalSuggestion: string;
     changedPassage: string;
     alreadyCurrent: string;
     otherVersionTaken: string;
@@ -1691,7 +1690,6 @@ export interface Messages {
     confirmed: string;
     confirmedBy: Record<"core" | "glossary" | "decision", string>;
     alignmentFinding: string;
-    currentTranslation: string;
     missingEvidence: string;
     doubtSource: string;
     doubtTranslation: string;

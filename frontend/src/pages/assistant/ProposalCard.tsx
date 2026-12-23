@@ -6,7 +6,7 @@ import { IconButton } from "@/components/IconButton";
 import { format, useMessages } from "@/locales";
 import { comparisonParts } from "./comparisonParts";
 import { useCopy } from "./CopyMessageButton";
-import { currentText, headline, isConflict, proposalText, rowCells } from "./proposalText";
+import { headline, isConflict, proposalText, rowCells, shownEdit } from "./proposalText";
 import styles from "./Panels.module.css";
 
 export type ResolveAction = "accept" | "reject" | "undo";
@@ -122,7 +122,7 @@ function Body({ item, draft, onDraft }: { item: AssistantProposal; draft: string
       />
     );
   }
-  return <InlineDiff before={item.original_dst} after={item.suggested_dst} hunks={item.hunks} />;
+  return <InlineDiff {...shownEdit(item)} />;
 }
 
 export function OpBody({ item }: { item: Pick<OpProposal, "files" | "options" | "count"> }) {
@@ -158,7 +158,6 @@ export function ProposalCard({
   const [draft, setDraft] = useState<string | null>(null);
   const accepted = item.status === "accepted";
   const conflict = isConflict(item);
-  const current = item.kind === "text" ? currentText(item) : null;
   const ids = [item.id];
 
   return (
@@ -176,13 +175,11 @@ export function ProposalCard({
               </span>
             )}
           </div>
-          {conflict && item.kind === "text" && <div className={styles.doubtBasis}>
+          {item.kind === "text" && conflict && (item.core_conflict || item.conflict_dst === null) && <div className={styles.doubtBasis}>
             {item.core_conflict && <p><strong>{m.core.relations}</strong> {item.term && item.term !== item.core_conflict && item.term + " → "}{item.core_conflict}</p>}
-            <p><strong>{m.currentTranslation}</strong>{current ?? m.changedPassage}</p>
-            <p><strong>{m.originalSuggestion}</strong></p>
-            <InlineDiff before={item.original_dst} after={item.suggested_dst} hunks={item.hunks} />
+            {item.conflict_dst === null && <p>{m.changedPassage}</p>}
           </div>}
-          {(!conflict || draft !== null) && <Body item={item} draft={draft} onDraft={setDraft} />}
+          <Body item={item} draft={draft} onDraft={setDraft} />
           {item.reason || (item.kind === "text" && item.src) ? (
             <div className={styles.proposalBasis}>
               {item.reason ? <p className={styles.reason}>{item.reason}</p> : null}
@@ -215,7 +212,7 @@ export function ProposalCard({
                 primary
                 disabled={busy || !draft.trim()}
                 onClick={() => {
-                  onResolve("accept", ids, draft, current ?? undefined);
+                  onResolve("accept", ids, draft, item.kind === "text" ? item.conflict_dst ?? undefined : undefined);
                   setDraft(null);
                 }}
               >
@@ -224,20 +221,17 @@ export function ProposalCard({
             </>
           ) : (
             <>
-              {item.kind === "text" && (!conflict || (typeof current === "string" && !item.stale)) ? (
-                <Action label={m.edit} disabled={busy} onClick={() => setDraft(conflict ? current ?? "" : item.suggested_dst)}>
+              {item.kind === "text" ? (
+                <Action label={m.edit} disabled={busy} onClick={() => setDraft(shownEdit(item).after)}>
                   <Pencil size={16} />
                 </Action>
               ) : null}
               <Action label={conflict ? m.keepAsIs : `${m.reject} (2)`} disabled={busy} onClick={() => onResolve("reject", ids)}>
                 <X size={16} />
               </Action>
-              {!conflict && <Action label={`${m.accept} (1)`} primary disabled={busy} onClick={() =>
-                item.kind === "text" && item.alternative && current === item.original_dst
-                  ? onResolve("accept", ids, item.suggested_dst, current)
-                  : onResolve("accept", ids)}>
+              <Action label={`${m.accept} (1)`} primary disabled={busy} onClick={() => onResolve("accept", ids)}>
                 <Check size={16} />
-              </Action>}
+              </Action>
             </>
           )}
         </span>

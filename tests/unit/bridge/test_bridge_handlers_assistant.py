@@ -1014,7 +1014,7 @@ def test_saved_duplicate_translation_is_hidden_and_skipped_in_bulk_accept(tmp_pa
     assert path.read_text("utf-8") == original
 
 
-def test_text_proposals_reconcile_current_changes_and_require_review_for_overlap(tmp_path: Path) -> None:
+def test_text_proposals_reconcile_current_changes_and_show_an_overlap_before_writing_it(tmp_path: Path) -> None:
     from transoria.bridge.handlers.assistant_store import SessionStore
     from transoria.workflows.assistant.books import write_book_edits
 
@@ -1041,7 +1041,7 @@ def test_text_proposals_reconcile_current_changes_and_require_review_for_overlap
     assert (merged["original_dst"], merged["suggested_dst"]) == ("风停了。他向我招手。", "风停了。她向我招手。")
     assert done["status"] == "accepted" and done["already_current"] and "change" not in done
     assert conflict["conflict_dst"] == "她摇头。"
-    assert resolve("accept", ["conflict"])["skipped"] == ["conflict"]
+    assert conflict["conflict_result"] == "她点头。"
     assert resolve("undo", ["merge"])["skipped"] == []
     assert load_book(path).segments[0].dst == "风停了。他向我招手。"
     write_book_edits(path, {segments[2].local_id: ("她摇头。", "她又摇头。")})
@@ -1050,6 +1050,8 @@ def test_text_proposals_reconcile_current_changes_and_require_review_for_overlap
     assert retried["proposals"][2]["suggested_dst"] == "她点头。"
     assert resolve("accept", ["conflict"], dst="她轻轻摇头。", expected_dst="她又摇头。")["skipped"] == []
     assert load_book(path).segments[2].dst == "她轻轻摇头。"
+    resolve("undo", ["conflict"])
+    assert not resolve("accept", ["conflict"])["skipped"]
 
 
 @pytest.mark.parametrize("focus,expected", [("只查性别", ["1/0:1"]), ("另查称谓", ["1/0:0", "1/0:1"])])

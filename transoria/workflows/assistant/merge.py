@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
 from typing import NamedTuple
@@ -78,7 +79,7 @@ def near(before: str, mine: Mapping[Hunk, Spans], theirs: Mapping[Hunk, Spans]) 
 
     Neither the characters nor the distance tell where a word ends: 愤怒→愤慨 and 愤怒→恼怒 touch like 她→他 beside
     挥手→招手, and 亚历山大→阿历山大 and →亚历山德 are as far apart as a pronoun and the names around it. So changes
-    less than two characters apart, or inside one Latin word, count as one word, and so do changes every quoted
+    less than two characters apart with no punctuation between, or inside one Latin word, count as one word, and so do changes every quoted
     stretch around them holds both of.
     """
     for a, a_at in mine.items():
@@ -87,7 +88,7 @@ def near(before: str, mine: Mapping[Hunk, Spans], theirs: Mapping[Hunk, Spans]) 
                 continue
             low, high = min(a[0], b[0]), max(a[1], b[1])
             gap = before[min(a[1], b[1]):max(a[0], b[0])]
-            if len(gap) < 2 or gap.isascii() and gap.isalnum():
+            if not gap or gap.isalnum() and (len(gap) < 2 or gap.isascii()):
                 return True
             known = [at for at in (a_at, b_at) if at is not None]
             # One suggestion can quote just a changed character while another quotes the
@@ -122,6 +123,61 @@ def merge(before: str, edits: Iterable[str | Edit]) -> str | None:
                 return None
         previous.append(found)
         chosen.update(found)
+    return _written(before, chosen)
+
+
+def spares(live: str, edit: str, earlier: str) -> bool:
+    """Whether ``edit`` of ``live`` leaves alone every place where ``live`` differs from ``earlier``."""
+    return merge(live, [earlier, edit]) is not None and not set(hunks(live, earlier)) & set(hunks(live, edit))
+
+
+def _sentences(text: str) -> list[str]:
+    return re.split(r"(?<=[。！？!?\n])", text)
+
+
+def carry(before: str, edit: Edit, current: str) -> str:
+    """``edit`` of ``before`` on the text the paragraph has now, whatever changed there: the edit's own wording wins.
+
+    Other changes stay when they are in other places, or at least in other sentences.
+    """
+    # Two edits that each delete a different part would leave nothing between them.
+    return _carry(before, edit, current) or edit.after
+
+
+def _carry(before: str, edit: Edit, current: str) -> str:
+    if current == before:
+        return edit.after
+    if (merged := merge(before, [current, edit])) is not None:
+        return merged
+    mine, theirs = hunks(before, edit.after), hunks(before, current)
+    spans = [at for held in _places(before, mine, edit.quotes).values() for at in held or [(0, len(before))]]
+    if not clash(mine, theirs) and not any(a[0] < end and start < a[1] for a in theirs for start, end in spans):
+        return _written(before, {*mine, *theirs})
+    old, new, live = (_sentences(text) for text in (before, edit.after, current))
+    wanted, kept = _rewrites(old, new), _rewrites(old, live)
+    chosen = [*wanted, *(item for item in kept if item not in wanted and not any(_overlap(item, other) for other in wanted))]
+    for start, end, lines in sorted(chosen, key=lambda item: item[:2], reverse=True):
+        old[start:end] = lines
+    return "".join(old)
+
+
+def _overlap(one: tuple[int, int, list[str]], other: tuple[int, int, list[str]]) -> bool:
+    """A sentence added right before or after a rewritten one is a place of its own."""
+    return one[0] < other[1] and other[0] < one[1] or one[:2] == other[:2]
+
+
+def _rewrites(old: list[str], new: list[str]) -> list[tuple[int, int, list[str]]]:
+    found = []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        # Neighbouring sentences rewritten one for one are separate places.
+        found += ([(i, i + 1, [text]) for i, text in enumerate(new[j1:j2], i1)] if i2 - i1 == j2 - j1
+                  else [(i1, i2, new[j1:j2])])
+    return found
+
+
+def _written(before: str, chosen: Iterable[Hunk]) -> str:
     text = before
     for start, end, replacement in sorted(chosen, reverse=True):
         text = text[:start] + replacement + text[end:]

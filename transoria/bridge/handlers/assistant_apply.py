@@ -22,7 +22,7 @@ from transoria.workflows.translation.review_evidence import removes_passage
 from transoria.workflows.translation.rules import rule_flag
 from transoria.workflows.assistant import epub_ops, exports
 from transoria.workflows.assistant.align import align_books, file_sha256, normalize_work_name, original_windows
-from transoria.workflows.assistant.merge import Edit, Hunk, clash, hunks, merge, quoted, rivals
+from transoria.workflows.assistant.merge import Edit, Hunk, carry, clash, hunks, merge, quoted, rivals
 from transoria.workflows.assistant.recurring import group_pending
 from transoria.workflows.assistant.relations import relation_lines, relation_rows
 from transoria.workflows.assistant.books import backup_copy, load_book, same_words, write_book_edits
@@ -270,7 +270,33 @@ def _merge_sentence(before: str, after: str, current: str) -> str | None:
 
 
 def alternatives(items: Sequence[dict]) -> list[dict]:
-    return group_pending(mark_alternatives(items))
+    return group_pending([_shown(item) for item in mark_alternatives(items)])
+
+
+def _shown(item: dict) -> dict:
+    if item.get("status") != "pending" or not isinstance(current := item.get("conflict_dst"), str):
+        return item
+    result = str(current_edit(item)["suggested_dst"])
+    return {**item, "conflict_result": result, "hunks": [list(hunk) for hunk in hunks(current, result)]}
+
+
+def current_edit(entry: Mapping[str, object]) -> dict[str, object]:
+    """A pending suggestion as its card shows it: the change it makes to the text the paragraph has now."""
+    plain = {key: value for key, value in entry.items() if key not in {"conflict_dst", "stale", "core_conflict"}}
+    current = entry.get("conflict_dst")
+    if entry.get("kind") != "text" or not isinstance(current, str) or current == entry["original_dst"]:
+        return plain
+    return {**plain, "original_dst": current, "quotes": [],
+            "suggested_dst": carry(str(entry["original_dst"]), quoted(entry), current)}
+
+
+def _one_version(entries: Sequence[dict[str, object]]) -> list[dict[str, object]]:
+    """The latest of the versions of each place, with every edit that has no other version."""
+    kept: list[dict[str, object]] = []
+    for entry in sorted(reversed(entries), key=lambda item: str(item.get("at") or ""), reverse=True):
+        if not any(_rival(entry, other) for other in kept):
+            kept.append(entry)
+    return [entry for entry in entries if entry in kept]
 
 
 def mark_alternatives(items: Sequence[dict], *, include_hunks: bool = True) -> list[dict]:
@@ -323,7 +349,7 @@ def _combine_fragments(entries: Sequence[dict[str, object]], current: str) -> tu
         updated = merge(current, [*applied, quoted(entry)])
         if updated == text:
             continue
-        if updated is None or duplicates_translated_sentence(text, updated, str(entry.get("src") or "")):
+        if updated is None or applied and duplicates_translated_sentence(text, updated, str(entry.get("src") or "")):
             # Beside an edit already taken here: shown again on the text that edit leaves.
             left.append(entry)
             continue
@@ -396,6 +422,21 @@ def follow_texts(items: Sequence[dict], current: Mapping[TextKey, str]) -> list[
                 item["original_dst"] = latest
             _follow(item, latest)
     return _unique(items)
+
+
+def drop_from_later(ledger: Sequence[dict[str, object]], change: Mapping[str, object], reverted: Collection[str]) -> None:
+    """Take an undone edit out of the steps written after it, so undoing those does not bring it back."""
+    if change.get("kind") != "text":
+        return
+    steps = [item for row in ledger if row.get("kind") == "text" and row.get("source") == change.get("source")
+             for item in row.get("items") or []]
+    for gone in reversed([item for item in change.get("items") or [] if item.get("proposal") in reverted]):
+        place = next(index for index, item in enumerate(steps) if item is gone)
+        for item in steps[place + 1:]:
+            if item.get("local_id") == gone["local_id"] and not item.get("undone"):
+                for side in ("before", "after"):
+                    text = rebase_edit(str(gone["after"]), str(gone["before"]), str(item[side]))
+                    item[side] = item[side] if text is None else text
 
 
 def undone_texts(change: Mapping[str, object], reverted: Collection[str]) -> dict[TextKey, str]:
@@ -557,13 +598,6 @@ class Applier:
         result = ApplyResult()
         by_source: dict[tuple[str, str], list[dict[str, object]]] = {}
         for entry in entries:
-            if allow_merge and entry.get("core_conflict"):
-                result.skipped.append(str(entry["id"]))
-                continue
-            if entry.get("stale"):
-                result.skipped.append(str(entry["id"]))
-                entry.setdefault("conflict_dst", None)
-                continue
             by_source.setdefault((str(entry.get("source")), str(entry.get("kind"))), []).append(entry)
         for (source_id, kind), group in by_source.items():
             try:
@@ -613,16 +647,16 @@ class Applier:
                 }
             edits = {}
             planned = {}
-            choices = 0
             for local, entries in by_location.items():
                 live = current.get(local)
                 steps = []
                 if len(entries) > 1 and allow_merge:
-                    # Two versions of one place are a choice; the edits beside them still apply together.
-                    contested = [entry for entry in entries if any(_rival(entry, other) for other in entries)]
-                    result.skipped.extend(str(entry["id"]) for entry in contested)
-                    choices += len(contested)
-                    entries = [entry for entry in entries if entry not in contested]
+                    for entry in entries:
+                        if "conflict_dst" not in entry and entry["suggested_dst"] == live:
+                            entry["already_current"] = True
+                    entries = _one_version([entry for entry in entries if not entry.get("already_current")])
+                    if not entries:
+                        continue
                 if len(entries) > 1 and live is not None and allow_merge:
                     steps, left = _combine_fragments(entries, live)
                     if steps:
@@ -647,22 +681,17 @@ class Applier:
                         if merged == live:
                             entry["already_current"] = True
                             continue
-                        if merged is not None and not duplicates_translated_sentence(live, merged, str(entry.get("src") or "")):
+                        if merged is not None and (live == before or not (
+                                duplicates_translated_sentence(live, merged, str(entry.get("src") or ""))
+                                or allow_merge and removes_passage(live, merged))):
                             steps = [(entry, live, merged)]
                 if not steps:
                     for entry in entries:
                         entry["conflict_dst"] = live
                         result.skipped.append(str(entry["id"]))
                     continue
-                # Old pending edits and individually short deletions merged into one can bypass generation checks.
-                if allow_merge and removes_passage(live, steps[-1][2]):
-                    result.skipped.extend(str(entry["id"]) for entry, _, _ in steps)
-                    result.warnings.append("修改会删除正文，已跳过。请对照原文手动核对。")
-                    continue
                 edits[local] = (live, steps[-1][2])
                 planned[local] = steps
-            if choices:
-                result.warnings.append(f"{choices} 条是同一处的不同改法，请选择其一。")
             stale, written = self._write_texts(source, edits, result) if edits else (set(), {})
             applied = []
             for local, steps in planned.items():
@@ -755,10 +784,14 @@ class Applier:
                 local = str(item["local_id"])
                 after, before = str(item["after"]), str(item["before"])
                 if local in inverse and inverse[local][1] != after:
-                    blocked.add(local)
+                    # A step between these two was already taken back.
+                    before = rebase_edit(after, before, inverse[local][1])
+                    if before is None:
+                        blocked.add(local)
+                        continue
                 inverse[local] = (inverse.get(local, (after, before))[0], before)
             for local in blocked:
-                inverse.pop(local)
+                inverse.pop(local, None)
             live = self._live_texts(source) if inverse else {}
             undoing = {str(item["proposal"]) for item in items}
             others = {(str(item["local_id"]), item["after"]) for row in self.store.read_changes(self.session)

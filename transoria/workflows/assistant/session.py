@@ -1341,14 +1341,6 @@ _EVIDENCE_GAPS = {
 }
 
 
-def failed_identity_check(reason: str) -> bool:
-    # Old sessions retain the rejection description but not the original issue tag.
-    if reason == "无法从本段原文或人物记录核实代词所指人物的性别":
-        return True
-    return any(reason == message for tag, message in _EVIDENCE_GAPS.items()
-               if tag.startswith(("name_", "number_", "gender_", "deletion_", "role_")))
-
-
 def _change_question(suggestion: ReviewSuggestion) -> str:
     if suggestion.term and suggestion.term_to:
         return f"{suggestion.term} → {suggestion.term_to}"

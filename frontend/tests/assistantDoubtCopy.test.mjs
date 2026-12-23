@@ -30,3 +30,9 @@ test("a relation doubt copies its relations and quotes", () => {
   assert.equal(doubtText({ ...item, reason: "不显示", relations: [{ relation: "徐俊 → 哥哥", quote: "哥，等等我" }] }, m),
     "“他”指谁？\n徐俊 → 哥哥：哥，等等我");
 });
+
+test("a rename held for many places and a spelling to settle both show what accepting writes", () => {
+  assert.ok(doubtText({ ...item, bulk_dst: "敏智笑了。" }, m).endsWith("改为：敏智笑了。"));
+  assert.ok(doubtText({ ...item, consistency: true, term: "민지", candidates: ["敏智", "闵智"], bulk_dst: "敏智" }, m)
+    .endsWith("改为：민지 → 敏智\n改为：민지 → 闵智"));
+});

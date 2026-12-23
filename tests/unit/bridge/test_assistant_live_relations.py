@@ -48,7 +48,7 @@ def test_save_between_response_and_followup(tmp_path):
     assert card["core_conflict"] == "哨兵"
     env.call("set_backup", {"session_id": sid, "backup": False})
     env.call("resolve", {"action": "accept", "session_id": sid, "ids": [card["id"]]})
-    assert env.router.call("proofreading.load_snapshot", {"task_id": TASK_SOURCE["task_id"]})["items"][0]["dst"] == "是哨兵。"
+    assert env.router.call("proofreading.load_snapshot", {"task_id": TASK_SOURCE["task_id"]})["items"][0]["dst"] == card["suggested_dst"]
     env.send("现在的人物设定是什么？", session_id=sid)
     assert "윤하 → 允河 · 男性" in str(transport.captured[2])
 
@@ -140,7 +140,7 @@ def test_a_repeated_translated_name_can_be_inspected_without_becoming_a_decision
     assert len(transport.captured) == 1
 
 
-def test_old_title_suggestion_cannot_override_new_confirmed_gender(tmp_path):
+def test_old_title_suggestion_is_marked_against_the_new_confirmed_gender(tmp_path):
     transport = QueuedTransport([_text_reply('{"id":"1/0:0","old":"先生","new":"小姐","issue":"mistranslation","reason":"윤하"}\n'
                                              '{"done":true,"unfinished":[]}')])
     env = _env(tmp_path, transport, [("0:0", "윤하 씨.", "允河先生。")])
@@ -153,7 +153,7 @@ def test_old_title_suggestion_cannot_override_new_confirmed_gender(tmp_path):
     assert current["core_conflict"] and current["id"] == card["id"]
     env.call("set_backup", {"session_id": sid, "backup": False})
     outcome = env.call("resolve", {"action": "accept", "session_id": sid, "ids": [card["id"]]})
-    assert outcome["skipped"] == [card["id"]]
+    assert not outcome["skipped"] and outcome["proposals"][0]["status"] == "accepted"
 
 
 def test_relation_update_rejects_reference_and_cannot_switch_books(tmp_path):

@@ -103,6 +103,31 @@ test("suggestions can be copied one by one, by selection and all at once, even w
   assert.doesNotMatch(draw({ proposals: [] }), /复制全部/);
 });
 
+test("every pending suggestion can be accepted alone, by selection and all at once", () => {
+  const hard = [proposal(1, { conflict_dst: "别的", conflict_result: "新的别的" }), proposal(2, { core_conflict: "男性" }),
+    proposal(3, { stale: true, conflict_dst: null }), proposal(4, { alternative: true }), proposal(5, { alternative: true, segment_id: "1/0:4" })];
+  const accept = (html) => html.match(/<button[^>]*aria-label="采用 \(1\)"[^>]*>/g) ?? [];
+  stored.set("transoria.assistant.review.s", JSON.stringify({ selected: hard.map((item) => item.id) }));
+  const html = draw({ proposals: hard });
+  stored.clear();
+  assert.equal(accept(html).length, 5);
+  assert.doesNotMatch(accept(html).join(""), /disabled/);
+  assert.match(html, /全部采用(<!-- -->| )*5/);
+  assert.match(html, /<button[^>]*title="采用 \(1\)"[^>]*>/);
+  assert.match(html, /title="别的"/);
+  assert.match(html, /title="新的别的"/);
+});
+
+test("ticked doubts with a wording to write can be accepted together", () => {
+  const list = [1, 2, 3].map((n) => ({ ...question(n), ...(n < 3 && { replacements: [`改后${n}`], bulk_dst: `改后${n}` }) }));
+  stored.set("transoria.assistant.review.s", JSON.stringify({ tab: "uncertainties", selected: list.map((q) => `question:${q.id}:${q.segment_id}`) }));
+  const html = draw({ tab: "uncertainties", uncertainties: list, onResolveUncertainty() {} });
+  stored.clear();
+  const [button] = html.match(/<button[^>]*>(?:(?!<\/button>).)*采纳所选(?:(?!<\/button>).)*<\/button>/);
+  assert.match(button, /2/);
+  assert.doesNotMatch(button, /disabled/);
+});
+
 test("dragging over a card's text does not pick the card, while clicks and shift ranges still do", () => {
   let text = false;
   globalThis.window = { getSelection: () => ({ isCollapsed: !text }) };

@@ -10,8 +10,10 @@ export function isConflict(item: AssistantProposal): boolean {
     && (item.conflict_dst !== undefined || !!item.core_conflict || !!item.stale);
 }
 
-export function currentText(item: TextProposal): string | null | undefined {
-  return item.conflict_dst === undefined && item.core_conflict ? item.original_dst : item.conflict_dst;
+export function shownEdit({ conflict_dst, conflict_result, original_dst, suggested_dst, hunks }: TextProposal) {
+  return conflict_dst && conflict_result !== undefined
+    ? { before: conflict_dst, after: conflict_result, hunks }
+    : { before: original_dst, after: suggested_dst, hunks };
 }
 
 export function headline(item: RowProposal | OpProposal, m: Labels): string {
@@ -54,14 +56,15 @@ export function proposalText(item: AssistantProposal, m: Labels): string {
       ];
     }
     const name = item.term && item.term !== item.core_conflict ? `${item.term} → ` : "";
+    const { before, after } = shownEdit(item);
     return [
       ...line(item.reference_kind === "candidate" ? `${m.core.candidate} · ${m.doubtSource}` : m.doubtSource, item.src?.trim() ? item.src : ""),
       ...(isConflict(item) ? [
         ...line(m.core.relations, item.core_conflict && name + item.core_conflict),
-        ...line(m.currentTranslation, currentText(item) ?? m.changedPassage),
+        item.conflict_dst === null ? m.changedPassage : "",
       ] : []),
-      ...line(m.diffBefore, item.original_dst),
-      ...line(m.diffAfter, item.suggested_dst),
+      ...line(m.diffBefore, before),
+      ...line(m.diffAfter, after),
     ];
   };
   return [title.filter(Boolean).join(" "), ...body(), ...line(m.doubtReason, item.reason)].filter(Boolean).join("\n");
