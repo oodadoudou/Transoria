@@ -165,7 +165,8 @@ def _collect_licenses(folder: Path) -> None:
             raise SystemExit(f"{name} comes without its license")
         for number, file in enumerate(texts):
             shutil.copyfile(str(file.locate()), folder / f"{name}-{number}-{Path(str(file)).name}")
-    python_license = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
+    python_home = Path(sys.base_prefix if sys.platform == "win32" else sysconfig.get_path("stdlib"))
+    python_license = python_home / "LICENSE.txt"
     if python_license.is_file():
         shutil.copyfile(python_license, folder / "python-LICENSE.txt")
     sources = "\n".join(f"{name}: {url}" for name, (url, _) in MODEL_FILES.items() if name != MIT_MODEL)
