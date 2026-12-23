@@ -6,6 +6,11 @@
       "unpacked_size": 263725743,
       "sha256": "22343a49b9f6c10067f2aa6a7d6f15b1b1164590020dec864e4139f92201aa2d",
       "min_macos": "14.0"
+    },
+    "win32-amd64": {
+      "size": 143481952,
+      "unpacked_size": 252660362,
+      "sha256": "7c736f3b5e0b875ed18b53705716c28c0282c69c601f8cf5c75995ddab485659"
     }
   }
 }
