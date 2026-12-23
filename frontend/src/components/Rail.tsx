@@ -102,7 +102,6 @@ function buildTree(messages: ReturnType<typeof useMessages>): {
           { page: "main", label: messages.pages.comic.main },
           { page: "presets", label: messages.pages.comic.presets },
           { page: "prompt", label: messages.pages.comic.prompt },
-          { page: "settings", label: messages.pages.comic.settings },
         ],
       },
       {

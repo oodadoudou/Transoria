@@ -89,6 +89,7 @@ export function Translation({ comic, book }: { comic: ComicSnapshot; book: Comic
   const turn = (next: string) => {
     setPath(next);
     setPicked([]);
+    table.current?.querySelector(`[data-page="${CSS.escape(next)}"]`)?.scrollIntoView({ block: "start" });
   };
   const hasDoubts = items.some(isDoubtful);
 

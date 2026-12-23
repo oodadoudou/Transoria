@@ -14,6 +14,7 @@ import { More } from "./More";
 import { Refused } from "./Refused";
 import { Speaker } from "./Speaker";
 import { canPaint } from "./presets";
+import { useComicStore } from "./useComicStore";
 import { useEnvironment } from "./useEnvironment";
 import { useTextActions } from "./useTexts";
 import styles from "./comic.module.css";
@@ -127,7 +128,13 @@ export function RegionPanel({ comic, regions, everything, isMore, onMore }: Regi
       variant: "warning",
       title: t.errors.no_image_model,
       durationMs: 8000,
-      action: { label: t.setUp, run: () => useTaskStore.getState().navigate({ module: "comic", page: "settings" }) },
+      action: {
+        label: t.setUp,
+        run: () => {
+          useTaskStore.getState().navigate({ module: "comic", page: "main" });
+          useComicStore.getState().openSettings();
+        },
+      },
     });
   };
   const [wish, setWish] = useState<string | null>(null);

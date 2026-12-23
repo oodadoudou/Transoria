@@ -4,7 +4,6 @@ import { Button } from "@/components/Button";
 import { IconButton } from "@/components/IconButton";
 import { Select } from "@/components/Select";
 import { format, useMessages } from "@/locales";
-import { useTaskStore } from "@/store/useTaskStore";
 import { BookList } from "./BookList";
 import { BookPages } from "./BookPages";
 import { chosenBooks } from "./books";
@@ -24,11 +23,10 @@ import styles from "./comic.module.css";
 export function Setup({ comic }: { comic: ComicSnapshot }) {
   const messages = useMessages();
   const t = messages.comic;
-  const { apply, save, busy, go, reconfigure } = useComicStore();
+  const { apply, save, busy, go, reconfigure, openSettings } = useComicStore();
   const { presets, used } = useComicPresets();
   const [environment, setEnvironment] = useEnvironment();
   const { editing, edit, close, leave } = usePresetEditor();
-  const navigate = useTaskStore((state) => state.navigate);
   const inUse = useInUse();
   const summary = usePresetSummary();
   const isStarted = comic.settings !== null;
@@ -123,8 +121,8 @@ export function Setup({ comic }: { comic: ComicSnapshot }) {
                 </Select>
                 <IconButton
                   label={messages.rowMenu.edit}
-                  disabled={busy}
-                  onClick={() => (preset ? edit(preset) : navigate({ module: "comic", page: "settings" }))}
+                  disabled={busy || (!preset && !isStarted)}
+                  onClick={() => (preset ? edit(preset) : openSettings())}
                 >
                   <Pencil size={16} />
                 </IconButton>

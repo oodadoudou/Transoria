@@ -4,6 +4,9 @@ import { bookOf } from "./books";
 import { lastOpen, rememberOpen } from "./lastOpen";
 import { followed, isRunning, reachable, screenToOpen, type ComicScreen } from "./steps";
 
+/** What was changed in the settings and not saved yet. */
+export type SettingsDraft = { settings?: ComicSettings; plan?: ComicPlan };
+
 interface ComicState {
   comic: ComicSnapshot | null;
   screen: ComicScreen;
@@ -16,6 +19,8 @@ interface ComicState {
   busy: boolean;
   /** The comic that was open before the page was reloaded is on its way. */
   returning: boolean;
+  /** Null while the settings are closed; kept while the person is away to add a model. */
+  settingsDraft: SettingsDraft | null;
   error: BridgeError | null;
   open: (load: () => Promise<ComicSnapshot>) => Promise<void>;
   comeBack: () => Promise<void>;
@@ -31,6 +36,9 @@ interface ComicState {
   reconfigure: (plan: ComicPlan, settings: ComicSettings | null, presetId?: string) => Promise<boolean>;
   refresh: () => Promise<void>;
   clearError: () => void;
+  openSettings: () => void;
+  draftSettings: (part: SettingsDraft) => void;
+  closeSettings: () => void;
 }
 
 const STOP_POLL_MS = 300;
@@ -86,6 +94,7 @@ export const useComicStore = create<ComicState>((set, get) => {
     pages: {},
     busy: false,
     returning: lastOpen() !== null,
+    settingsDraft: null,
     error: null,
 
     open: async (load) => {
@@ -95,7 +104,7 @@ export const useComicStore = create<ComicState>((set, get) => {
         const comic = await load();
         latest = ++tickets;
         const { place } = comic;
-        set({ comic, screen: screenToOpen(comic), wanted: null, book: place?.book || null, pages: place?.pages ?? {} });
+        set({ comic, settingsDraft: null, screen: screenToOpen(comic), wanted: null, book: place?.book || null, pages: place?.pages ?? {} });
       } catch (error) {
         set({ error: asError(error) });
       } finally {
@@ -119,7 +128,7 @@ export const useComicStore = create<ComicState>((set, get) => {
       set({ returning: false });
     },
 
-    close: () => set({ comic: null, error: null }),
+    close: () => set({ comic: null, settingsDraft: null, error: null }),
     go: (screen, wanted) => {
       const book = wanted ? (bookOf(get().comic?.books ?? [], wanted)?.id ?? null) : get().book;
       set({ screen, wanted: wanted ?? null, book, error: null });
@@ -129,6 +138,16 @@ export const useComicStore = create<ComicState>((set, get) => {
       if (get().pages[book] !== path) set({ pages: { ...get().pages, [book]: path } });
     },
     clearError: () => set({ error: null }),
+    openSettings: () => {
+      // One that was not started yet has only its preset.
+      if (get().comic?.settings) set({ settingsDraft: {}, error: null });
+    },
+    draftSettings: (part) => {
+      const { settingsDraft } = get();
+      // A field that is typed in reports after the settings were closed.
+      if (settingsDraft) set({ settingsDraft: { ...settingsDraft, ...part } });
+    },
+    closeSettings: () => set({ settingsDraft: null }),
 
     apply: async (change) => {
       if (get().busy) return false;
@@ -173,7 +192,7 @@ export const useComicStore = create<ComicState>((set, get) => {
       } catch (error) {
         const failure = asError(error);
         if (failure.code === "bridge.not_found" && get().comic?.task_id === comic.task_id) {
-          set({ comic: null, error: failure });
+          set({ comic: null, settingsDraft: null, error: failure });
         }
       }
     },

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Eye, SquareDashedMousePointer } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { BookOpen, ChevronLeft, ChevronRight, Eye, SquareDashed, SquareDashedMousePointer, X, ZoomIn, ZoomOut } from "lucide-react";
 import { comicBridge, type ComicBox, type ComicPageRegion, type ComicPlace, type ComicSnapshot } from "@/bridge";
 import { IconButton } from "@/components/IconButton";
 import { useMessages } from "@/locales";
@@ -13,6 +13,7 @@ import { regionKey, useTextActions } from "./useTexts";
 import styles from "./comic.module.css";
 
 const WIDTH = 1200;
+const ZOOMED_WIDTH = 2400;
 const NONE: ComicPageRegion[] = [];
 
 interface PageViewProps {
@@ -35,35 +36,62 @@ export function PageView({ comic, path, frame, marksDoubts = false, picked, numb
   const [comparing, setComparing] = useState(false);
   const [isDrawing, setIsDrawing] = useState(false);
   const stopDrawing = useCallback(() => setIsDrawing(false), []);
+  const [isPreview, setIsPreview] = useState(false);
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [hasBoxes, setHasBoxes] = useState(false);
+  const showPreview = useCallback((isShown: boolean) => {
+    setIsPreview(isShown);
+    setIsZoomed(false);
+    setHasBoxes(false);
+    setIsDrawing(false);
+  }, []);
   const taskId = comic.task_id;
   const key = `${taskId}\n${path}`;
   const showsResult = frame === "area";
+  const width = isZoomed ? ZOOMED_WIDTH : WIDTH;
   const texts = useLatest(key, comic.revision, () => comicBridge.page(taskId, path));
-  const original = useLatest(key, "", () => comicBridge.picture(taskId, path, false, WIDTH));
-  const result = useLatest(showsResult ? key : "", showsResult ? comic.revision : "", async () =>
-    showsResult ? comicBridge.picture(taskId, path, true, WIDTH) : null,
-  );
+  const original = useLatest(key, String(width), () => comicBridge.picture(taskId, path, false, width));
+  const ahead = useRef<{ name: string; picture: ReturnType<typeof comicBridge.picture> } | null>(null);
+  const version = `${comic.revision}\n${width}`;
+  const result = useLatest(showsResult ? key : "", showsResult ? version : "", async () => {
+    if (!showsResult) return null;
+    return ahead.current?.name === `${key}\n${version}` ? ahead.current.picture : comicBridge.picture(taskId, path, true, width);
+  });
   const at = comic.pages.findIndex((page) => page.path === path);
+  const following = comic.pages[at + 1]?.path;
+
+  // A finished page takes a moment to draw, so in the preview the next one is drawn beforehand.
+  useEffect(() => {
+    const name = `${taskId}\n${following}\n${version}`;
+    if (!isPreview || !following || !result.value || ahead.current?.name === name) return;
+    const picture = comicBridge.picture(taskId, following, true, width);
+    ahead.current = { name, picture };
+    picture.catch(() => {
+      if (ahead.current?.name === name) ahead.current = null;
+    });
+  }, [isPreview, following, result.value, taskId, version, width]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
       if (target.closest("input, textarea, [role=combobox], [role=dialog]")) return;
+      if (event.key === "Escape") showPreview(false);
       const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
       const next = step ? comic.pages[at + step] : undefined;
       if (next) onTurn(next.path);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [comic.pages, at, onTurn]);
+  }, [comic.pages, at, onTurn, showPreview]);
 
   const page = comic.pages[at];
   if (!page) return <div className={styles.canvas} />;
 
   const regions = texts.value?.regions ?? NONE;
   const isOriginal = !showsResult || comparing;
-  const source = (isOriginal ? original.value : (result.value ?? original.value))?.data_url;
+  const isAwaited = isPreview && !result.error;
+  const source = (isOriginal ? original.value : (result.value ?? (isAwaited ? null : original.value)))?.data_url;
   const problem = result.error ?? original.error;
   const release = () => setComparing(false);
 
@@ -83,7 +111,7 @@ export function PageView({ comic, path, frame, marksDoubts = false, picked, numb
   };
 
   return (
-    <div className={styles.canvas}>
+    <div className={styles.canvas} data-preview={isPreview || undefined} data-zoomed={isZoomed || undefined}>
       <div key={path} className={page.height > page.width * 2 ? styles.long : styles.single}>
         <div
           className={styles.sheet}
@@ -95,7 +123,7 @@ export function PageView({ comic, path, frame, marksDoubts = false, picked, numb
               {problemText(problem, messages)}
             </p>
           ) : null}
-          {comparing ? null : (
+          {comparing || (isPreview && !hasBoxes) ? null : (
             <Boxes
               page={page}
               frame={frame}
@@ -132,19 +160,21 @@ export function PageView({ comic, path, frame, marksDoubts = false, picked, numb
         <IconButton label={t.next} disabled={at === comic.pages.length - 1} onClick={() => onTurn(comic.pages[at + 1].path)}>
           <ChevronRight size={18} />
         </IconButton>
-        <IconButton
-          label={t.addBox}
-          active={isDrawing}
-          aria-pressed={isDrawing}
-          disabled={!page.editable}
-          onClick={(event) => {
-            // From the keyboard the box starts in the middle and is moved from there.
-            if (event.detail > 0) setIsDrawing(!isDrawing);
-            else void draw(centred(page), false);
-          }}
-        >
-          <SquareDashedMousePointer size={18} />
-        </IconButton>
+        {isPreview ? null : (
+          <IconButton
+            label={t.addBox}
+            active={isDrawing}
+            aria-pressed={isDrawing}
+            disabled={!page.editable}
+            onClick={(event) => {
+              // From the keyboard the box starts in the middle and is moved from there.
+              if (event.detail > 0) setIsDrawing(!isDrawing);
+              else void draw(centred(page), false);
+            }}
+          >
+            <SquareDashedMousePointer size={18} />
+          </IconButton>
+        )}
         {showsResult ? (
           <IconButton
             label={t.compare}
@@ -162,6 +192,21 @@ export function PageView({ comic, path, frame, marksDoubts = false, picked, numb
             onKeyUp={release}
           >
             <Eye size={18} />
+          </IconButton>
+        ) : null}
+        {isPreview ? (
+          <>
+            <IconButton label={hasBoxes ? t.hideBoxes : t.showBoxes} active={hasBoxes} onClick={() => setHasBoxes(!hasBoxes)}>
+              <SquareDashed size={18} />
+            </IconButton>
+            <IconButton label={isZoomed ? t.zoomOut : t.zoomIn} onClick={() => setIsZoomed(!isZoomed)}>
+              {isZoomed ? <ZoomOut size={18} /> : <ZoomIn size={18} />}
+            </IconButton>
+          </>
+        ) : null}
+        {showsResult ? (
+          <IconButton label={isPreview ? t.close : t.preview} onClick={() => showPreview(!isPreview)}>
+            {isPreview ? <X size={18} /> : <BookOpen size={18} />}
           </IconButton>
         ) : null}
       </div>

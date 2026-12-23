@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, Check, CircleHelp } from "lucide-react";
+import { ArrowLeft, Check, CircleHelp, Settings } from "lucide-react";
 import { IconButton } from "@/components/IconButton";
 import { useMessages } from "@/locales";
 import { BookSwitch } from "./BookSwitch";
 import { shownBook } from "./books";
 import { Export } from "./Export";
 import { Home } from "./Home";
+import { SettingsModal } from "./SettingsModal";
 import { Setup } from "./Setup";
 import { Tour } from "./Tour";
 import { reachable, SCREENS } from "./steps";
@@ -17,8 +18,9 @@ import { useOpenComic } from "./useOpenComic";
 import styles from "./comic.module.css";
 
 export function ComicPage() {
-  const t = useMessages().comic;
-  const { comic, screen, book: wantedBook, returning, go, close } = useComicStore();
+  const messages = useMessages();
+  const t = messages.comic;
+  const { comic, screen, book: wantedBook, returning, settingsDraft, go, close, openSettings } = useComicStore();
   const [replay, setReplay] = useState(0);
   const taskId = comic?.task_id;
   useOpenComic();
@@ -71,9 +73,16 @@ export function ComicPage() {
         ) : (
           <span />
         )}
-        <IconButton label={t.tour} onClick={() => setReplay((count) => count + 1)}>
-          <CircleHelp size={18} />
-        </IconButton>
+        <div className={styles.headTools}>
+          {comic?.settings ? (
+            <IconButton label={messages.pages.comic.settings} onClick={openSettings}>
+              <Settings size={18} />
+            </IconButton>
+          ) : null}
+          <IconButton label={t.tour} onClick={() => setReplay((count) => count + 1)}>
+            <CircleHelp size={18} />
+          </IconButton>
+        </div>
       </header>
       {comic === null && !returning ? <Home /> : null}
       {comic && screen === "confirm" ? <Setup key={comic.task_id} comic={comic} /> : null}
@@ -81,6 +90,7 @@ export function ComicPage() {
       {all && screen === "terms" ? <Terms key={all.task_id} comic={all} /> : null}
       {view && screen === "translation" ? <Translation key={viewKey} comic={view} book={book} /> : null}
       {comic && screen === "export" ? <Export key={comic.task_id} comic={comic} /> : null}
+      {comic?.settings && settingsDraft ? <SettingsModal comic={comic} settings={comic.settings} draft={settingsDraft} /> : null}
       {returning ? null : <Tour screen={comic ? screen : "home"} replay={replay} />}
     </div>
   );

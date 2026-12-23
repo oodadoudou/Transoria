@@ -49,7 +49,7 @@ export type AppSettingsPage = "general";
 
 export type AssistantPage = "chat";
 
-const COMIC_PAGES = ["main", "presets", "prompt", "settings"] as const;
+const COMIC_PAGES = ["main", "presets", "prompt"] as const;
 export type ComicPage = (typeof COMIC_PAGES)[number];
 
 export type ModelPage = "general";

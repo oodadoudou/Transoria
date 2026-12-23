@@ -1083,7 +1083,6 @@ export interface Messages {
     paintByHand: string;
     paintAlways: string;
     ownSettings: string;
-    noneStarted: string;
     strip: string;
     ltr: string;
     rtl: string;
@@ -1133,6 +1132,11 @@ export interface Messages {
     stopping: string;
     toExport: string;
     compare: string;
+    preview: string;
+    zoomIn: string;
+    zoomOut: string;
+    showBoxes: string;
+    hideBoxes: string;
     previous: string;
     next: string;
     original: string;
@@ -1167,7 +1171,6 @@ export interface Messages {
     savePrompt: string;
     resetPrompt: string;
     promptReset: string;
-    plan: string;
     planModel: string;
     planPrompt: string;
     planPause: string;

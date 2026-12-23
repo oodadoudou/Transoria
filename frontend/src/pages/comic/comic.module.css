@@ -19,6 +19,12 @@
   justify-self: end;
 }
 
+.headTools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .title {
   display: flex;
   align-items: center;
@@ -1052,6 +1058,15 @@
   background: var(--panel-soft);
 }
 
+.canvas[data-preview] {
+  position: fixed;
+  z-index: 95;
+  inset: 0;
+  height: auto;
+  margin: 0;
+  border-radius: 0;
+}
+
 .single,
 .long {
   display: grid;
@@ -1067,13 +1082,24 @@
 }
 
 .sheet {
+  --fit: min(100cqw, 100cqh * var(--ratio));
   position: relative;
-  width: min(100cqw, 100cqh * var(--ratio));
+  width: var(--fit);
   background: var(--panel);
 }
 
 .long .sheet {
-  width: min(100cqw, 720px);
+  --fit: min(100cqw, 720px);
+}
+
+.canvas[data-zoomed] > :first-child {
+  overflow: auto;
+  align-items: start;
+  justify-items: safe center;
+}
+
+.canvas[data-zoomed] .sheet {
+  width: max(min(100cqw, 1200px), var(--fit) * 1.8);
 }
 
 .sheet img {
