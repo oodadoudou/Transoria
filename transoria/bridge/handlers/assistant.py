@@ -1857,13 +1857,16 @@ def build_assistant_handlers(
                         (last_outcome in {"job_checkpoint", "job_summary", "job_notice"}
                          and request in {"继续", "续查", "resume", "continue"})):
                     if saved.status != "paused":
-                        if not saved.retryable():
+                        with session.store_lock:
+                            workspace, _ = load_workspace(service, sources, tasks)
+                        # The worker stops at once on a moved book and offers the version check.
+                        moved = _moved_outside(session, saved, workspace)
+                        if not moved and not saved.retryable():
                             with session.lock:
                                 session.bind_job(saved.id)
                             emit(session, "job_notice", {"job_id": saved.id, "open": len(saved.open_refusals())})
                             return
-                        with session.store_lock:
-                            workspace, _ = load_workspace(service, sources, tasks)
+                        if not moved:
                             saved.prepare_retry(workspace)
                     with session.lock:
                         session.bind_job(saved.id)
@@ -3265,7 +3268,7 @@ def build_assistant_handlers(
                 for entry in change.get("items", []):
                     pid = str(entry.get("proposal", ""))
                     if pid.startswith("unc-") and pid in reverted:
-                        restored_doubts[pid[4:]] = str(entry["before"])
+                        restored_doubts[pid[4:]] = str(entry.get("restored", entry["before"]))
                 result.skipped.extend(conflicts)
             if job:
                 reopen_refusals(service, store, session, tasks, job, reverted_all)

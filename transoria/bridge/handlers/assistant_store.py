@@ -22,7 +22,7 @@ from transoria.llm.tools import ChatMessage
 from transoria.workflows.translation.review import duplicates_translated_sentence
 from transoria.workflows.translation.review_evidence import CharacterFact, character_facts, contradicted
 from transoria.workflows.assistant.align import VALID_ROLES, suggest_workspace_roles
-from transoria.workflows.assistant.books import matches_previous_edition
+from transoria.workflows.assistant.books import matches_paired_copy, matches_previous_edition
 from transoria.workflows.assistant.discussion import RequestSlots
 from transoria.workflows.assistant.holds import card_olds, group_legacy_questions
 from transoria.workflows.assistant.job import CoverageLedger, JobState
@@ -691,7 +691,10 @@ class SessionStore:
                     if not reverse:
                         continue
                     try:
-                        if not matches_previous_edition(info.path, version, pinned, reverse):
+                        ref = workspace.books.get(info.pair_with)
+                        kept = ref and ref.role == "bilingual_ref" and ref.path and job.pinned_hashes.get(ref.id) == ref.content_hash
+                        if not matches_previous_edition(info.path, version, pinned, reverse) and not (
+                                kept and matches_paired_copy(info.path, ref.path, reverse)):
                             continue
                     except (OSError, ValueError, zipfile.BadZipFile):
                         # Missing or unreadable evidence must still take the edition-change path.

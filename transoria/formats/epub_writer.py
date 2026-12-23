@@ -324,7 +324,7 @@ def _apply_doc_segments(
     translated_rubies: set[etree._Element] = set()
 
     for segment in segments:
-        translation = _xml_compatible_text(translations[segment.index])
+        translation = xml_compatible_text(translations[segment.index])
         translated_lines = translation.split("\n")
 
         resolved: list[tuple[str, etree._Element]] = []
@@ -346,7 +346,7 @@ def _apply_doc_segments(
 
             if slot_replacements is not None:
                 for (slot, elem), text in zip(resolved, slot_replacements[segment.index], strict=True):
-                    _set_slot(slot, elem, _xml_compatible_text(text))
+                    _set_slot(slot, elem, xml_compatible_text(text))
                 continue
 
             should_insert_bilingual_block = allow_bilingual and (
@@ -686,5 +686,5 @@ _INVALID_XML_CHARACTERS = re.compile(
 )
 
 
-def _xml_compatible_text(text: str) -> str:
+def xml_compatible_text(text: str) -> str:
     return _INVALID_XML_CHARACTERS.sub("", text)

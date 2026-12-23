@@ -26,7 +26,7 @@ from transoria.formats.epub_parser import (
     read_epub_bytes,
     text_documents,
 )
-from transoria.formats.epub_writer import write_epub_to_path
+from transoria.formats.epub_writer import write_epub_to_path, xml_compatible_text
 from transoria.formats.text import parse_txt_file
 from transoria.utils.files import file_sha256, stage_revision
 
@@ -200,7 +200,13 @@ def _load_txt(path: Path) -> LoadedBook:
     return LoadedBook(path=path, kind="txt", segments=segments, bilingual=False)
 
 
-RevisionRecorder = Callable[[str, str, list[str]], None]
+# (hash before, hash after, local id -> text as the written book reads it)
+RevisionRecorder = Callable[[str, str, dict[str, str]], None]
+
+
+def same_words(left: str, right: str) -> bool:
+    """A book rejoins its text nodes when read, so an edit can come back with other spaces and line breaks."""
+    return "".join(xml_compatible_text(left).split()) == "".join(xml_compatible_text(right).split())
 
 
 def write_book_edits(path: Path, edits: Mapping[str, tuple[str, str]], *,
@@ -230,10 +236,14 @@ def _write_epub(path: Path, edits: Mapping[str, tuple[str, str]], record_revisio
         with stage_revision(path, baseline) as temporary:
             write_epub_to_path(document, translations, temporary)
             if record_revision:
-                expected = [(sid, index, translations.get(index, text), original) for sid, index, text, original in rows]
                 candidate, _ = _epub_ids(temporary)
-                if candidate == expected:
-                    record_revision(baseline, file_sha256(temporary), [sid for sid, (index, _) in by_id.items() if index in translations])
+                if len(candidate) == len(rows) and all(
+                    (new[0], new[1], new[3]) == (old[0], old[1], old[3])
+                    and (same_words(new[2], translations[old[1]]) if old[1] in translations else new[2] == old[2])
+                    for new, old in zip(candidate, rows, strict=True)
+                ):
+                    record_revision(baseline, file_sha256(temporary),
+                                    {sid: text for sid, index, text, _ in candidate if index in translations})
     return stale
 
 
@@ -247,7 +257,8 @@ def _write_txt(path: Path, edits: Mapping[str, tuple[str, str]], record_revision
         if texts.get(local_id) != before:
             stale.append(local_id)
             continue
-        changed[local_id] = after
+        # Each line is a paragraph of its own; one more would shift the ids of all that follow.
+        changed[local_id] = " ".join(filter(None, map(str.strip, re.split(r"[\r\n]+", after)))) if re.search(r"[\r\n]", after) else after
     if changed:
         body = "".join(
             f"{changed.get(f'0:{segment.index}', segment.text)}{segment.newline}" for segment in document.segments
@@ -261,7 +272,7 @@ def _write_txt(path: Path, edits: Mapping[str, tuple[str, str]], record_revision
             if record_revision:
                 expected = tuple(BookText(sid, "", changed.get(sid, text)) for sid, text in texts.items() if text.strip())
                 if _load_txt(temporary).segments == expected:
-                    record_revision(baseline, file_sha256(temporary), list(changed))
+                    record_revision(baseline, file_sha256(temporary), changed)
     return stale
 
 
@@ -274,12 +285,24 @@ def matches_previous_edition(path: Path, current: str, previous: str, reverse_ed
             return False
         stable = False
 
-        def check(_before: str, after: str, _ids: list[str]) -> None:
+        def check(_before: str, after: str, _texts: dict[str, str]) -> None:
             nonlocal stable
             stable = after == previous
 
         stale = write_book_edits(copy, reverse_edits, record_revision=check)
         return stable and not stale
+
+
+def matches_paired_copy(path: Path, paired: Path, reverse_edits: Mapping[str, tuple[str, str]]) -> bool:
+    """Whether the book is its unchanged bilingual copy plus these edits, for old records whose bytes cannot be rebuilt."""
+    current, copy = load_book(path).segments, load_book(paired).segments
+    if len(current) != len(copy) or not reverse_edits.keys() <= {row.local_id for row in current}:
+        return False
+    for row, original in zip(current, copy, strict=True):
+        after, before = reverse_edits.get(row.local_id, (row.dst, row.dst))
+        if not same_words(row.dst, after) or not same_words(before, original.dst) or (row.src and row.src != original.src):
+            return False
+    return True
 
 
 def backup_copy(path: Path) -> Path:
@@ -303,4 +326,4 @@ def find_books(folder: Path, limit: int) -> list[Path]:
     return found[:limit]
 
 
-__all__ = ["BOOK_SUFFIXES", "backup_copy", "BookText", "LoadedBook", "find_books", "load_book", "write_book_edits"]
+__all__ = ["BOOK_SUFFIXES", "backup_copy", "BookText", "LoadedBook", "find_books", "load_book", "matches_paired_copy", "matches_previous_edition", "same_words", "write_book_edits"]

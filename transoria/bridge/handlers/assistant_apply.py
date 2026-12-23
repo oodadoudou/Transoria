@@ -25,7 +25,7 @@ from transoria.workflows.assistant.align import align_books, file_sha256, normal
 from transoria.workflows.assistant.merge import Edit, Hunk, clash, hunks, merge, quoted, rivals
 from transoria.workflows.assistant.recurring import group_pending
 from transoria.workflows.assistant.relations import relation_lines, relation_rows
-from transoria.workflows.assistant.books import backup_copy, load_book, write_book_edits
+from transoria.workflows.assistant.books import backup_copy, load_book, same_words, write_book_edits
 from transoria.workflows.assistant.tables import (
     RowChange,
     apply_glossary,
@@ -392,6 +392,8 @@ def follow_texts(items: Sequence[dict], current: Mapping[TextKey, str]) -> list[
             item["status"] = "pending"
             del item["already_current"]
         if item.get("status") == "pending":
+            if latest != item["suggested_dst"] and same_words(latest, item["original_dst"]):
+                item["original_dst"] = latest
             _follow(item, latest)
     return _unique(items)
 
@@ -486,21 +488,22 @@ class Applier:
             return {row["segment_id"]: row["dst"] for row in rows}
         return {segment.local_id: segment.dst for segment in load_book(Path(str(source["path"]))).segments}
 
-    def _write_texts(self, source: Mapping[str, object], edits: Mapping[str, tuple[str, str]], result: ApplyResult) -> set[str]:
-        """Writes ``local_id -> (before, after)``; returns the local ids that did not match."""
+    def _write_texts(self, source: Mapping[str, object], edits: Mapping[str, tuple[str, str]],
+                     result: ApplyResult) -> tuple[set[str], dict[str, str]]:
+        """Writes ``local_id -> (before, after)``; returns the ids that did not match and the texts now in the book."""
 
         kind = source.get("kind")
         backup = self._backup(source)
         revision = None
 
-        def publish(before: str, after: str, ids: list[str]) -> None:
+        def publish(before: str, after: str, texts: dict[str, str]) -> None:
             if self.session.running:
-                self.session.text_updates.append((str(source["id"]), before, after, {sid: edits[sid][1] for sid in ids}))
+                self.session.text_updates.append((str(source["id"]), before, after, texts))
 
-        def record(before: str, after: str, ids: list[str]) -> None:
+        def record(before: str, after: str, texts: dict[str, str]) -> None:
             nonlocal revision
-            self.store.record_text_revision(self.session, str(source["id"]), before, after, ids)
-            revision = (before, after, ids)
+            self.store.record_text_revision(self.session, str(source["id"]), before, after, list(texts))
+            revision = (before, after, texts)
 
         if kind == "task":
             task_id = str(source.get("task_id"))
@@ -508,7 +511,7 @@ class Applier:
             before_hash = _task_text_hash(items)
             by_id = {str(item["segment_id"]): item for item in items}
             stale = set()
-            applied = []
+            applied = {}
             try:
                 for local, (before, after) in edits.items():
                     item = by_id.get(local)
@@ -517,14 +520,14 @@ class Applier:
                         continue
                     self.tasks.update_segment({"task_id": task_id, "segment_id": local, "dst": after})
                     item["dst"] = after
-                    applied.append(local)
+                    applied[local] = after
             finally:
                 if applied:
                     record(before_hash, _task_text_hash(items), applied)
                     publish(*revision)
             if applied and self._regenerate(task_id, backup, result) and backup:
                 self.session.backed_up.append(str(source["id"]))
-            return stale
+            return stale, applied
         path = Path(str(source.get("path")))
         self._backup_file(source, path)
         stale = write_book_edits(path, edits, record_revision=record)
@@ -535,7 +538,7 @@ class Applier:
                     if saved.get("id") == source["id"] and saved.get("path") == str(path) and saved.get("content_hash") == revision[0]:
                         saved["content_hash"] = revision[1]
                         break
-        return set(stale)
+        return set(stale), revision[2] if revision else {}
 
     def _write_rows(self, source: Mapping[str, object], changes: Sequence[RowChange], result: ApplyResult,
                     *, deleted: dict[int, tuple[int, dict[str, object]]] | None = None) -> set[int]:
@@ -660,9 +663,12 @@ class Applier:
                 planned[local] = steps
             if choices:
                 result.warnings.append(f"{choices} 条是同一处的不同改法，请选择其一。")
-            stale = self._write_texts(source, edits, result) if edits else set()
+            stale, written = self._write_texts(source, edits, result) if edits else (set(), {})
             applied = []
             for local, steps in planned.items():
+                if local in written:
+                    entry, before, _ = steps[-1]
+                    steps = [*steps[:-1], (entry, before, written[local])]
                 for entry, before, after in steps:
                     if local in stale:
                         entry["conflict_dst"] = current[local]
@@ -754,15 +760,26 @@ class Applier:
             for local in blocked:
                 inverse.pop(local)
             live = self._live_texts(source) if inverse else {}
+            undoing = {str(item["proposal"]) for item in items}
+            others = {(str(item["local_id"]), item["after"]) for row in self.store.read_changes(self.session)
+                      if row.get("kind") == "text" and row.get("source") == change.get("source")
+                      for item in row["items"] if str(item["proposal"]) not in undoing}
             for local, (after, before) in list(inverse.items()):
                 now = live.get(local)
-                if now is not None and now != after and (restored := rebase_edit(after, before, now)) is not None:
+                if now is not None and now != after and same_words(now, after) and (local, now) not in others:
+                    # Earlier versions saved the wording asked for, not how the book reads it.
+                    inverse[local] = (now, before)
+                elif now is not None and now != after and (restored := rebase_edit(after, before, now)) is not None:
                     # Edits accepted later in this paragraph stay; only this one is taken out.
                     inverse[local] = (now, restored)
                     for item in items:
                         if str(item["local_id"]) == local:
                             item["restored"] = restored
-            stale = blocked | (self._write_texts(source, inverse, result) if inverse else set())
+            stale, written = self._write_texts(source, inverse, result) if inverse else (set(), {})
+            stale = blocked | stale
+            for item in items:
+                if (now := written.get(str(item["local_id"]))) is not None and now != item["before"]:
+                    item["restored"] = now
             conflicts = {str(item["proposal"]) for item in items if item["local_id"] in stale}
         elif kind == "row":
             reverse = [RowChange(before=_row(item.get("after")), after=_row(item.get("before")),

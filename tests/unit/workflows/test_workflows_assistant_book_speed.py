@@ -89,7 +89,7 @@ def test_one_edit_parses_only_its_own_chapter(tmp_path, monkeypatch, chapters):
     assert write_book_edits(path, {"7:7": ("第7章。", "第七章。")}, record_revision=lambda *row: recorded.append(row)) == []
     assert load_book(path).segments[7].dst == "第七章。"
     assert set(parsed) == {"OEBPS/p7.xhtml"} and len(parsed) == 2
-    assert recorded[0][2] == ["7:7"]
+    assert recorded[0][2] == {"7:7": "第七章。"}
 
 
 def test_the_chapter_cache_stays_within_its_limit(tmp_path, monkeypatch):

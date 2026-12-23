@@ -24,7 +24,7 @@ def _workspace(service, store: SessionStore, session: Session, tasks: TaskAccess
     workspace, errors = load_workspace(service, sources, tasks)
     store.reconcile_text_revisions(session, job, workspace)
     if changed_versions(job, workspace) or job.changed_sources:
-        raise BridgeError.invalid_argument("文件版本已变化，请先核对版本。")
+        raise BridgeError.invalid_argument("书稿在校对之外被改动过，请发送“继续”核对版本。")
     for sid in job.refused:
         seg = workspace.get(sid)
         if not seg or not workspace.is_editable_book(seg.book):
@@ -99,7 +99,7 @@ def handle_refusal(service, store: SessionStore, session: Session, tasks: TaskAc
         store.write_job(session, job)
         rows = _passages(job, workspace)
         if action == "edit_refused":
-            next(row for row in rows if row["segment_id"] == sid)["dst"] = text
+            next(row for row in rows if row["segment_id"] == sid)["dst"] = result.changes[0]["items"][0]["after"]
     store.persist(session)
     return {"job": job.snapshot(), "passages": rows, "warnings": warnings}
 

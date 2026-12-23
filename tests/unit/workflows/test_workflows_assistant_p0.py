@@ -1682,3 +1682,159 @@ def test_explicit_refusal_retry_excludes_skipped_and_preserves_block_on_other_fa
     env.call("job_action", {**args, "action": "retry_failed"})
     env.wait(sid)
     assert not transport.captured
+
+
+@pytest.mark.parametrize("heading, before, after, reads", [
+    ("<h1><span>Prologue</span>\n</h1>", "Prologue\n", "序章\n", "序章"),
+    ("<p>一<b>二</b>三</p>", "一\n二\n三", "甲乙丙", "甲乙丙"),
+    ("<p>第一章</p>", "第一章", "第 \x0b一  章", "第 一 章"),
+])
+def test_own_edits_keep_the_job_when_the_book_rereads_them_with_other_spaces(tmp_path, heading, before, after, reads):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", [heading, "<p>第二段。</p>", "<p>第三段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    env, sid, act, calls = _refusal_job(tmp_path, sources)
+    store = SessionStore(env.root / "cache" / "assistant")
+    first = act("refusals")["passages"][0]
+    assert first["dst"] == before
+    reviewed = store.read_job(store.load(sid)).snapshot()["coverage"]["reviewed_total"]
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    act("edit_refused", segment_id=first["segment_id"], expected_dst=before, dst=after)
+    assert load_book(path).segments[0].dst == reads
+
+    passages = act("refusals")["passages"]
+    assert [row["status"] for row in passages] == ["edited", "open"] and passages[0]["dst"] == reads
+    assert store.read_job(store.load(sid)).snapshot()["coverage"]["reviewed_total"] == reviewed
+    [change] = env.call("changes", {"session_id": sid})["changes"]
+    assert change["items"][0]["after"] == reads
+
+    undone = env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})
+    assert not undone.get("conflicts")
+    assert "".join(load_book(path).segments[0].dst.split()) == "".join(before.split())
+    assert act("refusals")["job"]["refusals"]["open"] == 2 and not calls
+
+
+def test_a_change_saved_with_other_spaces_can_still_be_undone(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<h1><span>Prologue</span>\n</h1>", "<p>第二段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    env, sid, act, _calls = _refusal_job(tmp_path, sources)
+    first = act("refusals")["passages"][0]
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    act("edit_refused", segment_id=first["segment_id"], expected_dst="Prologue\n", dst="序章\n")
+    store = SessionStore(env.root / "cache" / "assistant")
+    changes = store.read_changes(store.load(sid))
+    changes[0]["items"][0]["after"] = "序章\n"  # as earlier versions saved it
+    store.write_changes(store.load(sid), changes)
+    env.call("undo", {"session_id": sid, "change_ids": [changes[0]["id"]]})
+    assert load_book(path).segments[0].dst.strip() == "Prologue"
+
+
+def test_continue_after_an_outside_edit_leads_to_the_version_check(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>第一段。</p>", "<p>第二段。</p>", "<p>第三段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    env, sid, act, calls = _refusal_job(tmp_path, sources)
+    env.send("继续", session_id=sid)
+    assert env.wait(sid)["job"]["status"] == "partial"
+    write_book_edits(path, {"0:2": ("第三段。", "外部修改。")})
+    with pytest.raises(BridgeError, match="继续"):
+        act("refusals")
+    env.send("继续", session_id=sid)
+    job = env.wait(sid)["job"]
+    assert (job["status"], job["pause_reason"]) == ("paused", "target_changed") and not calls
+
+
+def test_an_undone_suggestion_can_be_accepted_again_when_the_book_rereads_it_with_other_spaces(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<h1><span>Prologue</span>\n</h1>", "<p>第二段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    env = _env(tmp_path, QueuedTransport(responses=[
+        _tool_reply(("propose_edits", {"edits": [{"segment_id": "1/0:0", "old": "Prologue", "new": "序章",
+                                                  "issue": "residue", "reason": "外文残留"}]})),
+        _text_reply("好了。"),
+    ]))
+    sid = env.send_with("把标题译成中文", sources=sources, mode="chat")
+    env.wait(sid)
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    for _ in range(2):
+        [proposal] = [item for item in env.proposals(sid) if item["status"] == "pending"]
+        assert not env.call("resolve", {"session_id": sid, "action": "accept", "ids": [proposal["id"]]})["skipped"]
+        assert load_book(path).segments[0].dst == "序章"
+        change = [item for item in env.call("changes", {"session_id": sid})["changes"] if not item.get("undone")][-1]
+        env.call("undo", {"session_id": sid, "change_ids": [change["id"]]})
+        assert load_book(path).segments[0].dst == "Prologue"
+
+
+@pytest.mark.parametrize("latest, expected", [
+    ("一 二", ("pending", "一 二", None)),
+    ("新", ("accepted", "一\n二", None)),
+    ("别的", ("pending", "一\n二", "别的")),
+])
+def test_a_suggestion_follows_the_text_an_undo_left(latest, expected):
+    from transoria.bridge.handlers.assistant_apply import follow_texts
+
+    card = {"id": "p", "kind": "text", "source": "1", "segment_id": "1/0:0", "status": "pending",
+            "original_dst": "一\n二", "suggested_dst": "新"}
+    [item] = follow_texts([card], {("1", "0:0"): latest})
+    assert (item["status"], item["original_dst"], item.get("conflict_dst")) == expected
+
+
+def test_a_line_break_in_an_edit_adds_no_paragraph_to_a_txt_book(tmp_path):
+    path = tmp_path / "书.txt"
+    path.write_text("第一段。\n第二段。\n第三段。\n", encoding="utf-8")
+    sources, _ = resolve_paths([str(path)])
+    env, sid, act, _calls = _refusal_job(tmp_path, sources)
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    act("edit_refused", segment_id="1/0:0", expected_dst="第一段。", dst="甲。\r乙。\n")
+    assert path.read_text(encoding="utf-8") == "甲。 乙。\n第二段。\n第三段。\n"
+    assert [row["dst"] for row in act("refusals")["passages"]] == ["甲。 乙。", "第二段。"]
+
+
+@pytest.mark.parametrize("outside", ["", "target", "reference"])
+def test_a_job_stuck_on_its_own_edit_recovers_only_with_proof_from_the_bilingual_copy(tmp_path, outside):
+    heading = "<h1><span>Prologue</span>\n</h1>"
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", [heading, "<p>第二段。</p>", "<p>第三段。</p>"])])
+    pair = _make_epub(tmp_path / "双语" / "书-ko.epub", [("ch.xhtml", [
+        _bi("프롤로그", "Prologue"), _bi("둘째.", "第二段。"), _bi("셋째.", "第三段。")])])
+    sources, _ = resolve_paths([str(path), str(pair)])
+    target = next(row for row in sources if row["path"] == str(path))
+    env, sid, act, calls = _refusal_job(tmp_path, [
+        {**row, "role": "target", "pair_with": "2"} if row is target else {**row, "role": "bilingual_ref", "pair_with": "1"}
+        for row in sorted(sources, key=lambda row: row is not target)
+    ])
+    first = act("refusals")["passages"][0]
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    act("edit_refused", segment_id=first["segment_id"], expected_dst="Prologue\n", dst="序章\n")
+    store = SessionStore(env.root / "cache" / "assistant")
+    session = store.load(sid)
+    job = store.read_job(session)
+    book = first["segment_id"].split("/")[0]
+    [revision] = json.loads((session.directory / "text-revisions.json").read_text(encoding="utf-8"))[book]
+    # As an earlier version left it: the edit is in the book, with no record of the two editions.
+    (session.directory / "text-revisions.json").unlink()
+    job.pinned_hashes[book] = revision["before"]
+    store.write_job(session, job)
+    changes = store.read_changes(session)
+    changes[0]["items"][0]["after"] = "序章\n"
+    store.write_changes(session, changes)
+    if outside:
+        write_book_edits(path if outside == "target" else pair,
+                         {"0:2" if outside == "target" else "0:5": ("第三段。", "外部修改。")})
+        with pytest.raises(BridgeError, match="版本"):
+            act("refusals")
+    else:
+        assert [row["status"] for row in act("refusals")["passages"]] == ["edited", "open"]
+    assert not calls
+
+
+def test_undoing_an_edit_never_drops_a_later_one_that_only_joins_lines(tmp_path):
+    path = _make_epub(tmp_path / "书.epub", [("ch.xhtml", ["<p>一<br/>二</p>", "<p>第二段。</p>"])])
+    sources, _ = resolve_paths([str(path)])
+    env, sid, act, _calls = _refusal_job(tmp_path, sources)
+    env.call("set_backup", {"session_id": sid, "backup": False})
+    act("edit_refused", segment_id="1/0:0", expected_dst="一\n二", dst="一\n三")
+    store = SessionStore(env.root / "cache" / "assistant")
+    session = store.load(sid)
+    assert write_book_edits(path, {"0:0": ("一\n三", "一三")}) == []
+    [first] = store.read_changes(session)
+    later = {**first, "id": "later", "items": [{"proposal": "later", "local_id": "0:0", "before": "一\n三", "after": "一三"}]}
+    store.write_changes(session, [first, later])
+    outcome = env.call("undo", {"session_id": sid, "change_ids": [first["id"]]})
+    assert outcome["skipped"] and load_book(path).segments[0].dst == "一三"
