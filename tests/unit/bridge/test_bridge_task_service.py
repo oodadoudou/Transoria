@@ -2383,7 +2383,7 @@ def test_continue_self_heals_stalled_live_translation_task(
         cache=service._cache_for_kind("translation"),
         created_at=created_at,
     )
-    running._last_heartbeat_monotonic = 0.0
+    running._last_heartbeat_monotonic = time.monotonic() - 86_400
     service.registry.add(running)
     continued: list[str] = []
 
@@ -3430,7 +3430,7 @@ def test_read_snapshot_self_heals_stalled_live_running_task(tmp_path: Path):
         cache=service.cache,
         created_at=created_at,
     )
-    running._last_heartbeat_monotonic = 0.0
+    running._last_heartbeat_monotonic = time.monotonic() - 86_400
     service.registry.add(running)
 
     response = service.read_snapshot(kind="translation", task_id=task_id)

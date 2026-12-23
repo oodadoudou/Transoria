@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import random
 import zipfile
 from collections import OrderedDict
@@ -152,3 +153,13 @@ def test_random_edits_match_a_full_parse_and_a_full_write(tmp_path, seed):
         missing = {"99:99": ("没有", "x")}
         assert write_book_edits(path, {**edits, **missing}) == ["99:99"]
         assert path.read_bytes() == expected.read_bytes()
+
+
+def test_an_edition_saved_in_the_same_instant_is_not_mistaken_for_the_one_before(tmp_path: Path) -> None:
+    book = tmp_path / "book.txt"
+    for text in ("他挥手。", "他招手。", "他摆手。"):
+        edition = tmp_path / "edition.txt"
+        edition.write_text(text, encoding="utf-8")
+        os.utime(edition, ns=(1_000_000_000, 1_000_000_000))
+        os.replace(edition, book)
+        assert [segment.dst for segment in load_book(book).segments] == [text]

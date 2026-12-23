@@ -54,13 +54,14 @@ class LoadedBook:
     bilingual: bool
 
 
-_cache: dict[tuple[str, int, int], LoadedBook] = {}
+_cache: dict[tuple[str, int, int, int], LoadedBook] = {}
 _cache_lock = threading.Lock()
 
 
 def load_book(path: Path) -> LoadedBook:
     stat = path.stat()
-    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    # Windows clocks are coarse: two saves in one tick can share time and size, but each is a new file.
+    key = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
     with _cache_lock:
         cached = _cache.get(key)
     if cached is not None:
