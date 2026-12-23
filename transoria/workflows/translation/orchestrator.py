@@ -42,7 +42,7 @@ from typing import Callable, Mapping, Sequence
 from uuid import uuid4
 
 from transoria.domain import DocumentFile, SubtaskStatus, TaskKind, TaskStatus
-from transoria.formats.epub_parser import parse_epub_file
+from transoria.formats.epub_parser import EPUB_LINES_KEY, parse_epub_file, splits_epub_lines
 from transoria.formats.epub_writer import write_bilingual_epub, write_translated_epub
 from transoria.formats.scanner import scan_input_directory
 from transoria.formats.text import (
@@ -165,8 +165,21 @@ class TranslationOrchestrator:
 
     async def run(self, config: TranslationConfig) -> TranslationRunResult:
         started_at = self.clock()
+        task_id = self.id_factory()
+        # "Continue path" means subtasks were already seeded — i.e. the
+        # orchestrator ran for this task_id at least once. A bare
+        # TaskRecord without subtasks (e.g. a placeholder seeded by
+        # TaskService for early read_snapshot reads) is treated as
+        # "fresh start".
+        existing_subtasks = (
+            self.cache.load_subtasks(task_id) if self.cache.has_task(task_id) else ()
+        )
+        split_lines = not existing_subtasks or splits_epub_lines(
+            self.cache.load_record(task_id).metadata
+        )
         parsed_files = _scan_and_parse(
             config.input_dir, buffer_epub_archives=config.buffer_epub_archives,
+            split_lines=split_lines,
             on_progress=self.on_preparation_progress,
         )
         prepared, prepared_per_file = _prepare_segments(
@@ -184,15 +197,6 @@ class TranslationOrchestrator:
                 ),
             )
 
-        task_id = self.id_factory()
-        # "Continue path" means subtasks were already seeded — i.e. the
-        # orchestrator ran for this task_id at least once. A bare
-        # TaskRecord without subtasks (e.g. a placeholder seeded by
-        # TaskService for early read_snapshot reads) is treated as
-        # "fresh start".
-        existing_subtasks = (
-            self.cache.load_subtasks(task_id) if self.cache.has_task(task_id) else ()
-        )
         if existing_subtasks:
             retry_phase = self.cache.load_record(task_id).metadata.get("advanced_retry_state")
             if not config.routes or retry_phase != "running":
@@ -217,6 +221,7 @@ class TranslationOrchestrator:
                 updated_at=started_at,
                 metadata={
                     "input_dir": str(config.input_dir),
+                    EPUB_LINES_KEY: True,
                     "source_files": source_fingerprints(
                         [parsed.document.path for parsed in parsed_files], config.input_dir
                     ),
@@ -637,17 +642,17 @@ def _should_split_failed_subtask(subtask: Subtask) -> bool:
 
 
 def _scan_and_parse(
-    input_dir: Path, *, buffer_epub_archives: bool,
+    input_dir: Path, *, buffer_epub_archives: bool, split_lines: bool = True,
     on_progress: Callable[[], None] | None = None,
 ) -> tuple[_ParsedFile, ...]:
     return _parse_documents(
         scan_input_directory(input_dir), buffer_epub_archives=buffer_epub_archives,
-        on_progress=on_progress,
+        split_lines=split_lines, on_progress=on_progress,
     )
 
 
 def _parse_documents(
-    documents: Sequence[DocumentFile], *, buffer_epub_archives: bool,
+    documents: Sequence[DocumentFile], *, buffer_epub_archives: bool, split_lines: bool = True,
     on_progress: Callable[[], None] | None = None,
 ) -> tuple[_ParsedFile, ...]:
     parsed: list[_ParsedFile] = []
@@ -667,7 +672,7 @@ def _parse_documents(
             )
         else:
             epub_doc = parse_epub_file(
-                document_file.path, buffer_archive=buffer_epub_archives
+                document_file.path, buffer_archive=buffer_epub_archives, split_lines=split_lines
             )
             parsed.append(
                 _ParsedFile(

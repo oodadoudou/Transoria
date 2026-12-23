@@ -29,7 +29,7 @@ from uuid import uuid4
 
 from transoria.domain import SubtaskStatus, TaskKind, TaskStatus
 from transoria.domain import language_prompt_label
-from transoria.formats.epub_parser import parse_epub_file
+from transoria.formats.epub_parser import EPUB_LINES_KEY, parse_epub_file, splits_epub_lines
 from transoria.formats.scanner import scan_input_directory
 from transoria.formats.text import parse_txt_file
 from transoria.llm.client import LlmClient
@@ -163,7 +163,17 @@ class GlossaryOrchestrator:
 
     async def run(self, config: GlossaryConfig) -> GlossaryExtractionResult:
         started_at = self.clock()
-        source_segments_by_file = _scan_and_parse(config.input_dir)
+        task_id = self.id_factory()
+        # "Continue path" means subtasks were already seeded. A bare
+        # TaskRecord without subtasks (e.g. a placeholder seeded by
+        # TaskService for early read_snapshot reads) is "fresh start".
+        existing_subtasks = (
+            self.cache.load_subtasks(task_id) if self.cache.has_task(task_id) else ()
+        )
+        split_lines = not existing_subtasks or splits_epub_lines(
+            self.cache.load_record(task_id).metadata
+        )
+        source_segments_by_file = _scan_and_parse(config.input_dir, split_lines=split_lines)
 
         if not source_segments_by_file:
             return self._finalize_empty(
@@ -227,13 +237,6 @@ class GlossaryOrchestrator:
                 ),
             )
 
-        task_id = self.id_factory()
-        # "Continue path" means subtasks were already seeded. A bare
-        # TaskRecord without subtasks (e.g. a placeholder seeded by
-        # TaskService for early read_snapshot reads) is "fresh start".
-        existing_subtasks = (
-            self.cache.load_subtasks(task_id) if self.cache.has_task(task_id) else ()
-        )
         if existing_subtasks:
             # Continue path: reset FAILED → PENDING; preserve subtask
             # ids so chunk_id matches the original parse.
@@ -256,6 +259,7 @@ class GlossaryOrchestrator:
                 updated_at=started_at,
                 metadata={
                     "input_dir": str(config.input_dir),
+                    EPUB_LINES_KEY: True,
                     "output_dir": str(config.output_dir),
                     "source_language": config.source_language.value,
                     "target_language": config.target_language.value,
@@ -493,7 +497,7 @@ class GlossaryOrchestrator:
         return result
 
 
-def _scan_and_parse(input_dir: Path) -> dict[Path, tuple[str, ...]]:
+def _scan_and_parse(input_dir: Path, *, split_lines: bool = True) -> dict[Path, tuple[str, ...]]:
     """Parse every supported file and return its non-empty source segments.
 
     The dict is ordered by the scanner's deterministic order so chunk ids,
@@ -513,7 +517,7 @@ def _scan_and_parse(input_dir: Path) -> dict[Path, tuple[str, ...]]:
                 segment.text for segment in doc.segments if segment.text.strip()
             )
         else:
-            doc = parse_epub_file(document_file.path)
+            doc = parse_epub_file(document_file.path, split_lines=split_lines)
             result[document_file.path] = tuple(
                 segment.text for segment in doc.segments if segment.text.strip()
             )

@@ -389,7 +389,7 @@ def replace_epub_file(
     in_place: bool = False,
     on_rule: RuleProgress | None = None,
 ) -> FileReplacementResult:
-    document = parse_epub_file(source_path, buffer_archive=True)
+    document = parse_epub_file(source_path, buffer_archive=True, split_lines=False)
     replacements: dict[int, tuple[str, ...]] = {}
     replacement_count = 0
     errors: list[str] = []

@@ -72,9 +72,9 @@ def _count_parses(monkeypatch) -> list[str]:
     parsed: list[str] = []
     parse = epub_parser.append_xhtml_segments
 
-    def spy(archive, doc_path, *args):
+    def spy(archive, doc_path, *args, **kwargs):
         parsed.append(doc_path)
-        return parse(archive, doc_path, *args)
+        return parse(archive, doc_path, *args, **kwargs)
 
     monkeypatch.setattr(epub_parser, "append_xhtml_segments", spy)
     return parsed

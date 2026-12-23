@@ -7,6 +7,7 @@ from collections.abc import Callable
 from lxml import etree
 from lxml import html as lxml_html
 
+from transoria.formats.epub_parser import local_name
 from transoria.tools.epub_content import MAX_TEXT_BYTES, XHTML, ContentSession, _decode, _encode, _xml
 from transoria.tools.epub_transform import _unwrap
 
@@ -167,6 +168,11 @@ def remove_bilingual(session: ContentSession, apply: bool) -> dict[str, object]:
     def mutate(root: etree._Element) -> int:
         clones = _clones(root)
         for node in clones:
+            following = node.getnext()
+            # An original line sits in a span and is followed by the line break written with it.
+            if local_name(node.tag) == "span" and following is not None and isinstance(following.tag, str) \
+                    and local_name(following.tag) == "br" and not (node.tail or "").strip():
+                _drop(following)
             _drop(node)
         return len(clones)
 

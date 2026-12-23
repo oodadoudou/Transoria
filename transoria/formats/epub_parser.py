@@ -9,7 +9,7 @@ import io
 import posixpath
 import re
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Mapping
 import zipfile
 
 from lxml import etree
@@ -63,6 +63,12 @@ BLOCK_TAGS = {
     "hgroup",
     "body",
 }
+# Tags that hold one paragraph each; other blocks may hold a whole page of lines.
+PARAGRAPH_TAGS = {
+    "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th",
+    "caption", "figcaption", "dt", "dd", "summary",
+}
+LINE_BREAK_TAGS = {"br", "hr"}
 SKIP_SUBTREE_TAGS = {
     "script",
     "style",
@@ -75,6 +81,9 @@ SKIP_SUBTREE_TAGS = {
     "rt",
     "rp",
 }
+
+# Task metadata key; tasks without it keep the numbering they were started with.
+EPUB_LINES_KEY = "epub_lines_split"
 
 RE_SLOT_INLINE_WHITESPACE = re.compile(r"[\r\n\t]+")
 RE_MULTI_SPACE = re.compile(r"[ ]{2,}")
@@ -130,6 +139,7 @@ class EpubTextSegment:
     kind: EpubTextKind
     parts: list[EpubPartRef]
     row: int
+    is_line: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,7 +153,9 @@ class EpubDocument:
 _MAX_EPUB_BYTES: int = 500 * 1024 * 1024  # 500 MB hard cap
 
 
-def parse_epub_file(path: Path, *, buffer_archive: bool = False) -> EpubDocument:
+def parse_epub_file(
+    path: Path, *, buffer_archive: bool = False, split_lines: bool = True
+) -> EpubDocument:
     """Parse an EPUB file.
 
     When ``buffer_archive`` is true the full archive bytes are kept on the
@@ -157,15 +169,22 @@ def parse_epub_file(path: Path, *, buffer_archive: bool = False) -> EpubDocument
     true that prevents an OOM kill on the parent process; even with the
     flag false the in-memory data structures alongside ``archive_bytes``
     grow with file size, so a hard ceiling protects the desktop session.
+
+    ``split_lines=False`` keeps the segment numbering of tasks started before
+    pages made of bare ``<br>`` lines were split into one segment per line.
     """
 
     raw = read_epub_bytes(path) if buffer_archive else None
     with open_epub(path, raw) as archive:
         package = parse_package(archive)
-        segments = extract_segments(archive, package)
+        segments = extract_segments(archive, package, split_lines=split_lines)
     return EpubDocument(
         path=path, package=package, segments=segments, archive_bytes=raw
     )
+
+
+def splits_epub_lines(task_metadata: Mapping[str, object]) -> bool:
+    return bool(task_metadata.get(EPUB_LINES_KEY))
 
 
 def _check_epub_size(path: Path) -> None:
@@ -305,14 +324,17 @@ def text_documents(package: EpubPackageInfo) -> list[tuple[str, EpubTextKind, in
 
 def append_document_segments(
     archive: zipfile.ZipFile, doc_path: str, kind: EpubTextKind, spine_index: int, segments: list[EpubTextSegment],
+    *, split_lines: bool = True,
 ) -> None:
     if kind is EpubTextKind.NCX:
         append_ncx_segments(archive, doc_path, segments)
     else:
-        append_xhtml_segments(archive, doc_path, spine_index, kind, segments)
+        append_xhtml_segments(archive, doc_path, spine_index, kind, segments, split_lines=split_lines)
 
 
-def extract_segments(archive: zipfile.ZipFile, package: EpubPackageInfo) -> list[EpubTextSegment]:
+def extract_segments(
+    archive: zipfile.ZipFile, package: EpubPackageInfo, *, split_lines: bool = True
+) -> list[EpubTextSegment]:
     # OPF metadata <dc:title> is intentionally NOT extracted: many users
     # keep the original-language title alongside the translation as a
     # reference, and the title is part of the user's own metadata. NCX
@@ -321,7 +343,7 @@ def extract_segments(archive: zipfile.ZipFile, package: EpubPackageInfo) -> list
     segments: list[EpubTextSegment] = []
 
     for doc_path, kind, spine_index in text_documents(package):
-        append_document_segments(archive, doc_path, kind, spine_index, segments)
+        append_document_segments(archive, doc_path, kind, spine_index, segments, split_lines=split_lines)
     return segments
 
 
@@ -335,15 +357,26 @@ def append_xhtml_segments(
     spine_index: int,
     kind: EpubTextKind,
     segments: list[EpubTextSegment],
+    *,
+    split_lines: bool = True,
 ) -> None:
     root = parse_xhtml_or_html(read_archive_entry(archive, doc_path))
     path_map = build_elem_path_map(root)
     in_skipped_map = build_skipped_map(root)
     has_block_descendant_map = build_has_block_descendant_map(root)
-    units = collect_document_units(root, root, path_map, in_skipped_map, has_block_descendant_map)
+    line_body = find_line_page_body(root) if split_lines and kind is EpubTextKind.BODY else None
+    if line_body is not None:
+        units = collect_line_units(root, line_body, path_map, in_skipped_map, has_block_descendant_map)
+    else:
+        units = [
+            (block_path, slots, False)
+            for block_path, slots in collect_document_units(
+                root, root, path_map, in_skipped_map, has_block_descendant_map
+            )
+        ]
 
     unit_index = 0
-    for block_path, slots in units:
+    for block_path, slots, is_line in units:
         part_texts: list[str] = []
         parts: list[EpubPartRef] = []
         raw_texts: list[str] = []
@@ -366,6 +399,7 @@ def append_xhtml_segments(
             raw_texts=raw_texts,
             kind=kind,
             row=spine_index * ROW_MULTIPLIER + unit_index,
+            is_line=is_line,
         )
         unit_index += 1
 
@@ -404,6 +438,7 @@ def append_segment(
     raw_texts: list[str] | None = None,
     kind: EpubTextKind,
     row: int,
+    is_line: bool = False,
 ) -> None:
     segments.append(
         EpubTextSegment(
@@ -415,6 +450,7 @@ def append_segment(
             kind=kind,
             parts=parts,
             row=row,
+            is_line=is_line,
         )
     )
 
@@ -490,6 +526,92 @@ def collect_document_units(
             )
 
     return units
+
+
+def find_line_page_body(root: etree._Element) -> etree._Element | None:
+    """The body of a page whose text is bare lines kept apart by ``<br>``, with no paragraphs."""
+
+    body = next((elem for elem in iter_elements(root) if local_name(elem.tag) == "body"), None)
+    if body is None:
+        return None
+    sizes: dict[etree._Element, int] = {}
+    broken: set[etree._Element] = set()
+
+    def walk(elem: etree._Element, block: etree._Element) -> None:
+        sizes[block] = sizes.get(block, 0) + len((elem.text or "").strip())
+        for child in elem:
+            name = local_name(child.tag) if isinstance(child.tag, str) else ""
+            if name == "br":
+                broken.add(block)
+            # A recovered unclosed <br> holds the rest of the page.
+            if name and name not in SKIP_SUBTREE_TAGS:
+                walk(child, child if name in BLOCK_TAGS else block)
+            sizes[block] += len((child.tail or "").strip())
+
+    walk(body, body)
+    if body not in broken or not sizes[body]:
+        return None
+    if any(size and local_name(block.tag) == "p" for block, size in sizes.items()):
+        return None
+    lined = sum(size for block, size in sizes.items() if block in broken and local_name(block.tag) not in PARAGRAPH_TAGS)
+    return body if lined * 2 > sum(sizes.values()) else None
+
+
+def collect_line_units(
+    root: etree._Element,
+    body: etree._Element,
+    path_map: dict[etree._Element, str],
+    in_skipped_map: dict[etree._Element, bool],
+    has_block_descendant_map: dict[etree._Element, bool],
+) -> list[tuple[str, list[tuple[EpubPartRef, str]], bool]]:
+    units: list[tuple[str, list[tuple[EpubPartRef, str]], bool]] = []
+    line: list[tuple[EpubPartRef, str, etree._Element]] = []
+
+    def flush() -> None:
+        filled = [i for i, (_, text, _owner) in enumerate(line) if text.strip()]
+        if filled:
+            kept = line[filled[0] : filled[-1] + 1]
+            container = common_ancestor([owner for _, _, owner in kept])
+            units.append((path_map[container], [(part, text) for part, text, _ in kept], True))
+        line.clear()
+
+    def walk(elem: etree._Element) -> None:
+        if elem.text:
+            line.append((EpubPartRef(slot="text", path=path_map[elem]), elem.text, elem))
+        for child in elem:
+            name = local_name(child.tag) if isinstance(child.tag, str) else ""
+            if name in PARAGRAPH_TAGS and not has_block_descendant_map[child]:
+                flush()
+                units.extend(
+                    (path, slots, False)
+                    for path, slots in collect_document_units(
+                        root, child, path_map, in_skipped_map, has_block_descendant_map
+                    )
+                )
+            elif name in LINE_BREAK_TAGS:
+                flush()
+                walk(child)
+            elif name in BLOCK_TAGS:
+                flush()
+                walk(child)
+                flush()
+            elif name and name not in SKIP_SUBTREE_TAGS:
+                walk(child)
+            if child.tail:
+                line.append((EpubPartRef(slot="tail", path=_text_slot_path(child, path_map)), child.tail, elem))
+
+    walk(body)
+    flush()
+    return units
+
+
+def common_ancestor(elems: list[etree._Element]) -> etree._Element:
+    common = elems[0]
+    for elem in elems[1:]:
+        ancestors = {elem, *elem.iterancestors()}
+        while common not in ancestors:
+            common = common.getparent()
+    return common
 
 
 def iter_translatable_text_slots(

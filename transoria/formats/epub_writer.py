@@ -15,8 +15,11 @@ import regex
 from transoria.domain import Language, language_tag, normalize_target_script, translated_path
 from transoria.formats.epub_parser import (
     EpubDocument,
+    BLOCK_TAGS,
+    LINE_BREAK_TAGS,
     EpubTextKind,
     build_elem_by_path,
+    common_ancestor,
     find_by_path,
     local_name,
     normalize_slot_text,
@@ -322,6 +325,7 @@ def _apply_doc_segments(
     original_root = copy.deepcopy(root) if allow_bilingual else None
     original_paths = build_elem_by_path(original_root) if original_root is not None else {}
     translated_rubies: set[etree._Element] = set()
+    line_clones: list[tuple[tuple[str, etree._Element], etree._Element]] = []
 
     for segment in segments:
         translation = xml_compatible_text(translations[segment.index])
@@ -352,7 +356,12 @@ def _apply_doc_segments(
             should_insert_bilingual_block = allow_bilingual and (
                 not dedup_when_same or segment.text != translation
             )
-            if should_insert_bilingual_block and segment.block_path not in inserted_block_paths:
+            if should_insert_bilingual_block and segment.is_line:
+                originals = [
+                    (part.slot, _resolve_elem(original_root, original_paths, part.path)) for part in segment.parts
+                ]
+                line_clones.append((_line_start(resolved), _clone_line(originals)))
+            elif should_insert_bilingual_block and segment.block_path not in inserted_block_paths:
                 block = _resolve_elem(root, elem_by_path, segment.block_path)
                 if block is not None:
                     original = original_paths[segment.block_path]
@@ -361,7 +370,10 @@ def _apply_doc_segments(
 
             if translation == segment.text:
                 continue
-            unmapped = _replace_text_slots(resolved, current_texts, translated_lines, translation)
+            if segment.is_line:
+                unmapped = _replace_line(resolved, current_texts, translated_lines, translation)
+            else:
+                unmapped = _replace_text_slots(resolved, current_texts, translated_lines, translation)
             if unmapped:
                 record = {
                     "doc_path": doc_path,
@@ -386,6 +398,12 @@ def _apply_doc_segments(
 
     for ruby in translated_rubies:
         _remove_ruby_annotations(ruby)
+
+    for start, clone in line_clones:
+        _mark_bilingual_clone(clone)
+        if source_lang:
+            clone.set("lang", source_lang)
+        _insert_line(start, clone)
 
     if allow_bilingual:
         cloned_blocks = {block for block, _ in block_refs}
@@ -416,14 +434,106 @@ def _set_slot(slot: str, elem: etree._Element, text: str) -> None:
         elem.tail = text
 
 
+def _slot_text(slot: str, elem: etree._Element) -> str:
+    return (elem.text if slot == "text" else elem.tail) or ""
+
+
 def _common_container(resolved: list[tuple[str, etree._Element]]) -> etree._Element:
-    owners = [_slot_owner(slot, elem) for slot, elem in resolved]
-    common = owners[0]
-    for owner in owners[1:]:
-        ancestors = {owner, *owner.iterancestors()}
-        while common not in ancestors:
-            common = common.getparent()
-    return common
+    return common_ancestor([_slot_owner(slot, elem) for slot, elem in resolved])
+
+
+def _line_container(resolved: list[tuple[str, etree._Element]]) -> etree._Element:
+    common = _common_container(resolved)
+    ruby = next((node for node in (common, *common.iterancestors()) if local_name(node.tag) == "ruby"), None)
+    return common if ruby is None else ruby.getparent()
+
+
+def _spans_lines(node: etree._Element) -> bool:
+    return any(
+        isinstance(inner.tag, str) and local_name(inner.tag) in LINE_BREAK_TAGS | BLOCK_TAGS for inner in node.iter()
+    )
+
+
+def _child_holding(container: etree._Element, node: etree._Element) -> etree._Element:
+    while node.getparent() is not container:
+        node = node.getparent()
+    return node
+
+
+def _line_start(resolved: list[tuple[str, etree._Element]]) -> tuple[str, etree._Element]:
+    """The slot where a line's text can begin without joining another line or an inline style."""
+
+    slot, elem = resolved[0]
+    container = _line_container(resolved)
+    carrier = _slot_owner(slot, elem)
+    if carrier is container or _spans_lines(carrier):
+        return slot, elem
+    while carrier.getparent() is not container and not _spans_lines(carrier.getparent()):
+        carrier = carrier.getparent()
+    previous = carrier.getprevious()
+    return ("text", carrier.getparent()) if previous is None else ("tail", previous)
+
+
+def _replace_line(
+    resolved: list[tuple[str, etree._Element]],
+    current_texts: list[str],
+    translated_lines: list[str],
+    translation: str,
+) -> bool:
+    first = _slot_text(*resolved[0])
+    indent = first[: len(first) - len(first.lstrip())]
+    if len(translated_lines) == len(resolved):
+        unmapped = _replace_text_slots(resolved, current_texts, translated_lines, translation)
+        _set_slot(*resolved[0], indent + _slot_text(*resolved[0]).lstrip())
+        return unmapped
+    start = _line_start(resolved)
+    common = _line_container(resolved)
+    unmapped = any(
+        text.strip() and _slot_owner(slot, elem) is not common
+        for (slot, elem), text in zip(resolved, current_texts, strict=True)
+    )
+    for slot, elem in resolved:
+        _set_slot(slot, elem, "")
+    _set_slot(*start, _slot_text(*start) + indent + translation.lstrip())
+    return unmapped
+
+
+def _clone_line(resolved: list[tuple[str, etree._Element]]) -> etree._Element:
+    common = _line_container(resolved)
+    clone = etree.Element(etree.QName(etree.QName(common).namespace, "span"))
+    (first_slot, first), (last_slot, last) = resolved[0], resolved[-1]
+    children = list(common)
+    if _slot_owner(first_slot, first) is common:
+        clone.text = _slot_text(first_slot, first)
+        begin = 0 if first_slot == "text" else children.index(first) + 1
+    else:
+        begin = children.index(_child_holding(common, _slot_owner(first_slot, first)))
+        start = _line_start(resolved)
+        if start != resolved[0]:
+            clone.text = _slot_text(*start)
+    if last is common:
+        end = 0
+    else:
+        end = children.index(_child_holding(common, last)) + 1
+    nodes = [copy.deepcopy(node) for node in children[begin:end]]
+    if any(_spans_lines(node) for node in nodes):
+        clone.text = "".join(_slot_text(slot, elem) for slot, elem in resolved)
+        return clone
+    if nodes and _slot_owner(last_slot, last) is not common:
+        nodes[-1].tail = None
+    clone.extend(nodes)
+    return clone
+
+
+def _insert_line(start: tuple[str, etree._Element], clone: etree._Element) -> None:
+    slot, elem = start
+    line_break = etree.Element(etree.QName(etree.QName(clone).namespace, "br"))
+    line_break.tail = _slot_text(slot, elem)
+    _set_slot(slot, elem, "")
+    parent = elem if slot == "text" else elem.getparent()
+    index = 0 if slot == "text" else parent.index(elem) + 1
+    parent.insert(index, clone)
+    parent.insert(index + 1, line_break)
 
 
 def _initial_scope(
