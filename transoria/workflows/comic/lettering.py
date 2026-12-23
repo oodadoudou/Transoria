@@ -236,6 +236,10 @@ def _writing(face: Face, font_px: int, is_vertical: bool) -> _Letters | Columns:
     return Columns(letters) if is_vertical else letters
 
 
+def _px(font: _Letters | Columns) -> int:
+    return font.letters.size if isinstance(font, Columns) else font.size
+
+
 def _measure(
     text: str, size: tuple[int, int], face: Face, font_px: int, whole: tuple[str, ...] | None, is_vertical: bool
 ) -> Lettering:
@@ -262,6 +266,11 @@ def _wrap(text: str, width: int, font: _Letters | Columns, whole: tuple[str, ...
         line = lines[-1]
         if line and font.getlength("".join(line) + token) > width:
             carried = _carry(line, token)
+            rest = "".join([*carried, token])
+            is_torn = rest[0] in _NOT_AT_LINE_START or line[-1][-1] in _NOT_AT_LINE_END
+            if is_torn and _px(font) > MIN_FONT_PX and re.search(_WORD, line[-1] + rest):
+                line.extend([*carried, token])  # Too long, so that smaller letters are tried.
+                continue
             lines.append(carried)
             if token.isspace():
                 continue
@@ -282,7 +291,7 @@ def _balanced(
 
 def _cut(tokens: list[str], rows: int, width: int, font: _Letters | Columns) -> list[str]:
     """The best way to make exactly so many lines; none if there is no allowed one."""
-    size = font.letters.size if isinstance(font, Columns) else font.size
+    size = _px(font)
     ends = [0.0, *accumulate(map(font.getlength, tokens))]
     average = ends[-1] / rows
     best: dict[int, tuple[float, list[str]]] = {0: (0.0, [])}

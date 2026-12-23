@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from transoria.domain import Language
 from transoria.workflows.comic import typeface
 from transoria.workflows.comic.canvas import PAGED, Box, PageReader
 from transoria.workflows.comic.columns import Columns
-from transoria.workflows.comic.lettering import Lettering, _Letters, fit_text
+from transoria.workflows.comic.lettering import MIN_FONT_PX, Lettering, _Letters, fit_text
 from transoria.workflows.comic.lines import broken_like, on_one_line, swapped, tidy
 from transoria.workflows.comic.pipeline import _erase
 from transoria.workflows.comic.polish import is_too_long
@@ -59,6 +59,7 @@ def _comic(
     texts: list[tuple[Image.Image, tuple[int, int], Box, Box]],
     source: Language = JAPANESE,
     target: Language = CHINESE,
+    kind: str = "dialogue",
 ) -> ComicProject:
     """One page; each text is its ink, where that goes, and the box and the room it is said to have."""
     root = tmp_path / "book"
@@ -68,7 +69,7 @@ def _comic(
         page.paste("black", (*place, place[0] + ink.width, place[1] + ink.height), ink)
     page.save(root / PAGE)
     project = ComicProject.create(tmp_path / "p", root, ComicSettings(source, PAGED, True, target))
-    project.save_detection(PAGE, [Region(f"r{index}", box, room) for index, (*_, box, room) in enumerate(texts)])
+    project.save_detection(PAGE, [Region(f"r{index}", box, room, kind) for index, (*_, box, room) in enumerate(texts)])
     return project
 
 
@@ -359,14 +360,84 @@ def test_a_wrong_line_break_is_not_believed(tmp_path: Path, plain: Face) -> None
     assert _columns(_ink(project, plain, (250, 150, 500, 460))) == 2
 
 
-def test_a_text_without_a_balloon_goes_where_the_original_was(tmp_path: Path, plain: Face) -> None:
+def _middle(ink: Image.Image) -> tuple[float, float]:
+    left, top, right, bottom = ink.getbbox()
+    return (left + right) / 2, (top + bottom) / 2
+
+
+@pytest.mark.parametrize("kind", ["aside", "sfx"])
+def test_a_text_without_a_balloon_goes_where_the_original_was(tmp_path: Path, plain: Face, kind: str) -> None:
     ink = _down(["国有我道国有", "国有我道"], plain)
     box = (100, 100, 400, 600)
-    project = _comic(tmp_path, [(ink, (270, 160), box, box)])
+    project = _comic(tmp_path, [(ink, (270, 160), box, box)], kind=kind)
     _made(project, "r0", "国有我道国有\n国有我道", "国国国\n国国")
-    before, after = ink.getbbox(), _ink(project, plain, box).getbbox()
-    assert after[1] == pytest.approx(before[1] + 60, abs=4)
-    assert (after[0] + after[2]) / 2 == pytest.approx((before[0] + before[2]) / 2 + 170, abs=6)
+    (x, y), after = _middle(ink), _middle(_ink(project, plain, box))
+    assert after == pytest.approx((x + 170, y + 60), abs=6)
+
+
+@pytest.mark.parametrize("wider", [0, 12, 60])
+@pytest.mark.parametrize(
+    ("source", "text", "translation"),
+    [(JAPANESE, "国有我道国有\n国有我道", "国国国\n国国"), (KOREAN, "국국국국국국\n국국국국", "国国国\n国国")],
+)
+def test_a_text_in_a_balloon_stands_in_its_middle(
+    tmp_path: Path, plain: Face, source: Language, text: str, translation: str, wider: int
+) -> None:
+    ink = _down(text.replace("국", "国").splitlines(), plain) if source is JAPANESE else _across("国国国国国国\n国国国国", plain, "left")
+    box = (200, 200, 500, 500)
+    room = (box[0] - wider, box[1] - wider, box[2] + wider, box[3] + wider)
+    project = _comic(tmp_path, [(ink, (210, 205), box, room)], source)
+    _made(project, "r0", text, translation)
+    assert _middle(_ink(project, plain, room)) == pytest.approx((150 + wider, 150 + wider), abs=5)
+
+
+def test_a_text_a_person_framed_loosely_stays_where_it_was(tmp_path: Path, plain: Face) -> None:
+    ink = _down(["国有我道国有"], plain)
+    box = (100, 100, 400, 600)
+    project = _comic(tmp_path, [(ink, (270, 160), (800, 800, 860, 860), (800, 800, 860, 860))])
+    region = project.add_region(PAGE, box, lambda regions: regions)
+    _made(project, region.id, "国有我道国有", "国国国")
+    (x, y), after = _middle(ink), _middle(_ink(project, plain, box))
+    assert after == pytest.approx((x + 170, y + 60), abs=6)
+
+
+@dataclass(frozen=True)
+class _Lopsided(_Letters):
+    """Signs drawn at the left of their room, as in several fonts."""
+
+    def parts(self, text: str) -> list[tuple[ImageFont.FreeTypeFont, str]]:
+        return [(_LeftHalf(font), chars) for font, chars in super().parts(text)]
+
+
+class _LeftHalf:
+    def __init__(self, font: ImageFont.FreeTypeFont) -> None:
+        self._font = font
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._font, name)
+
+    def getlength(self, text: str, *args: object, **options: object) -> float:
+        return 2 * self._font.getlength(text) if text in ("！", "？", "!", "?") else self._font.getlength(text)
+
+
+@pytest.mark.parametrize("sign", ["！", "？", "!", "?"])
+@pytest.mark.parametrize("stroke", [0, 3])
+def test_a_single_mark_stands_in_the_middle_of_its_column(plain: Face, sign: str, stroke: int) -> None:
+    even, lopsided = (Columns(letters(plain, 40)).mask(f"国{sign}国", stroke) for letters in (_Letters, _Lopsided))
+    top, bottom = 40 + stroke + 44, 40 + stroke + 76
+    marks = [mask.crop((0, top, mask.width, bottom)).getbbox() for mask in (even, lopsided)]
+    for left, _, right, _ in marks:
+        assert (left + right) / 2 == pytest.approx(even.width / 2, abs=1.5)
+    assert marks[0][1::2] == marks[1][1::2]
+
+
+@pytest.mark.parametrize("whole", [(), ("CONNERS", "ROB")])
+def test_no_mark_is_left_alone_in_a_narrow_room(plain: Face, whole: tuple[str, ...]) -> None:
+    for text in ("OH... (SIGH) I SEE, CONNERS.", "HMPH. EVERYTHING, ROB... EVERYTHING!"):
+        for width in range(60, 200, 5):
+            lettering = fit_text(text, (width, 400), plain, 30, whole)
+            if lettering.fits and lettering.font_px > MIN_FONT_PX:
+                assert not any(line[0] in ",.!)" or line[-1] == "(" for line in lettering.lines), lettering
 
 
 def test_a_place_a_person_chose_is_kept(tmp_path: Path, plain: Face) -> None:

@@ -24,6 +24,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",
+  "setuptools>=70; sys_platform == 'win32'",
 ]
 gui = [
   "pywebview>=5.0",

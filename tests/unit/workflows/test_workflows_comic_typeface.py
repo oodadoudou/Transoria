@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from transoria.domain import Language
 from transoria.workflows.comic import typeface
@@ -67,6 +67,26 @@ def _strokes(text: str, face: Face, px: int = 40) -> Image.Image:
 def test_the_size_of_the_letters_is_measured(plain: Face, text: str, px: int) -> None:
     measured = read_look(_strokes(text, plain, px), text, CHINESE).font_px
     assert measured == pytest.approx(px, rel=0.4 if text == "一" else 0.15)
+
+
+@pytest.mark.parametrize("px", [30, 40, 56])
+@pytest.mark.parametrize("gap", [0.1, 0.17])
+def test_the_size_is_measured_where_the_lines_nearly_touch(plain: Face, px: int, gap: float) -> None:
+    lines = ["国，国国，", "国国国，", "国国，国，"]
+    font, ink = ImageFont.truetype(str(plain.path), px, index=plain.index), Image.new("L", SIZE)
+    _, high, _, low = font.getbbox("国", anchor="ls")
+    step = low - high + round(gap * px)
+    for index, line in enumerate(lines):
+        ImageDraw.Draw(ink).text((20, px + 10 + step * index), line, font=font, fill=255, anchor="ls")
+    assert read_look(ink, "\n".join(lines), CHINESE, False).font_px == pytest.approx(px, rel=0.08)
+
+
+def test_single_hangul_letters_are_measured_like_whole_ones(plain: Face) -> None:
+    ink = Image.new("L", SIZE)
+    for top in (20, 63, 106):
+        ImageDraw.Draw(ink).rectangle((20, top, 180, top + 42), fill=255)
+    whole, single = (read_look(ink, "\n".join([text] * 3), KOREAN, False).font_px for text in ("가가가가", "ㅋㅋㅋㅋ"))
+    assert whole == single
 
 
 def test_text_in_columns_is_measured_by_its_columns(plain: Face) -> None:
@@ -332,6 +352,30 @@ def test_letters_and_border_are_told_apart_on_dots(
     colour = ink_colours(written, strokes).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
     assert (max(colour) < 80) if ink == "black" else (min(colour) > 180)
     assert border is None or around is not None
+
+
+@pytest.mark.parametrize(("radius", "phase"), [(1.5, 0), (1.5, 2), (1.5, 4), (2, 4), (2.5, 4)])
+@pytest.mark.parametrize("step", [6, 7])
+def test_paper_shut_in_by_letters_on_dots_is_no_letter(radius: float, step: int, phase: int) -> None:
+    def dots(shift: int) -> Image.Image:
+        picture = Image.new("RGB", (230, 80), "white")
+        draw = ImageDraw.Draw(picture)
+        for row, y in enumerate(range(-shift, 90, step)):
+            for x in range(row % 2 * step // 2 - shift, 240, step):
+                draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=(70, 70, 70))
+        return picture
+
+    ink = Image.new("L", (230, 80))
+    draw = ImageDraw.Draw(ink)
+    for left in range(20, 200, 48):
+        draw.rectangle((left, 20, left + 24, 44), outline=255, width=4)
+    written = Image.composite(Image.new("RGB", ink.size), dots(phase), ink)
+    erased = Image.composite(dots(phase + step // 2), written, ink.filter(ImageFilter.MaxFilter(7)))
+
+    strokes, _ = removed_strokes(written, erased)
+
+    colour = ink_colours(written, strokes).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+    assert max(colour) < 80
 
 
 @pytest.mark.parametrize(("radius", "step"), [(1.5, 6), (3, 8), (5, 14)])

@@ -25,6 +25,7 @@ _CELL = re.compile(
 _TURNED_QUOTES = str.maketrans("“”‘’", "『』「」")
 _NARROW = str.maketrans("！？", "!?")
 _HALF_CELL = 0.5
+_MARKS = frozenset("！？!?")
 _ON_ITS_SIDE = ("line", "bracket", "turned", "word")
 _TOGETHER = 0.96
 _CORNER = 0.44
@@ -66,7 +67,9 @@ class Columns:
                     tile, middle = tile.crop(box), top
                     place = (round(margin + _CORNER * size + stroke) - tile.width, round(middle + 0.06 * size - stroke))
                 else:
-                    if is_on_ink and (box := tile.getbbox()):
+                    if part in _MARKS and (box := tile.getbbox()):
+                        tile = tile.crop((box[0], 0, box[2], tile.height))
+                    elif is_on_ink and (box := tile.getbbox()):
                         tile = tile.crop(box)
                     place = (round(margin - tile.width / 2), round(middle - tile.height / 2))
                 _lay(column, tile, place)
@@ -120,7 +123,7 @@ def _middle(font: ImageFont.FreeTypeFont) -> float:
 
 def _is_ragged(font: ImageFont.FreeTypeFont, char: str) -> bool:
     """Hearts, notes and Latin letters sit anywhere in their own room."""
-    return not ("\u3040" <= char <= "\u9fff" or char in "！？!?")
+    return not ("\u3040" <= char <= "\u9fff" or char in _MARKS)
 
 
 def _lay(column: Image.Image, tile: Image.Image, place: tuple[int, int]) -> None:

@@ -1068,6 +1068,7 @@ build = [
 ]
 dev = [
     { name = "pytest" },
+    { name = "setuptools", marker = "sys_platform == 'win32'" },
 ]
 gui = [
     { name = "pywebview" },
@@ -1090,6 +1091,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pywebview", marker = "extra == 'gui'", specifier = ">=5.0" },
     { name = "regex", specifier = ">=2024.0" },
+    { name = "setuptools", marker = "sys_platform == 'win32' and extra == 'dev'", specifier = ">=70" },
     { name = "spylls", specifier = ">=0.1.7" },
     { name = "tinycss2", specifier = ">=1.4" },
 ]

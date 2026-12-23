@@ -223,7 +223,7 @@ class RenderedPages(Mapping[str, Image.Image]):
             lettering = lettering if lettering.fits else fit_text(text, room, face, limit, (), is_vertical, rows)
         lines = self._lines_around(canvas, region, patch)
         if lettering.fits and lines is not None:
-            x, y = _way_back(region, strokes, letters_box(lettering, size, face), is_vertical)
+            x, y = _way_back(region, strokes, letters_box(lettering, size, face))
             lines = lines.transform(size, Image.Transform.AFFINE, (1, 0, x, 0, 1, y))
         if lettering.fits and lines is not None:
             lettering = fit_beside(lines, lettering, text, room, face, whole, around is not None, rows)
@@ -248,7 +248,7 @@ class RenderedPages(Mapping[str, Image.Image]):
         if not lettering.is_vertical and len(lettering.lines) > 1 and starts_even(strokes):
             lettering = replace(lettering, starts_even=True)
         layer = draw_lettering(lettering, size, face, colours, border, slant)
-        return ImageChops.offset(layer, *_way_back(region, strokes, layer.getchannel("A").getbbox(), lettering.is_vertical))
+        return ImageChops.offset(layer, *_way_back(region, strokes, layer.getchannel("A").getbbox()))
 
     def _lines_around(self, canvas: Canvas, region: Region, patch: Image.Image) -> Image.Image | None:
         room = region.area
@@ -288,8 +288,10 @@ def _depth(changed: Image.Image, original: Image.Image) -> Image.Image:
     return ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
 
 
-def _way_back(region: Region, strokes: Image.Image, letters: Box | None, is_vertical: bool) -> tuple[int, int]:
-    """From the middle of the room to where the original letters were, unless a balloon gives more room than they took."""
+def _way_back(region: Region, strokes: Image.Image, letters: Box | None) -> tuple[int, int]:
+    """From the middle of the room to the middle of the original letters; in a balloon the room is the better middle."""
+    if region.kind == "dialogue" and not region.added:
+        return (0, 0)
     size = _area_size(region)
     ink = strokes.point(lambda value: 255 if value > 127 else 0).getbbox()
     is_elsewhere = overlap(region.box, region.area) != region.box
@@ -297,8 +299,6 @@ def _way_back(region: Region, strokes: Image.Image, letters: Box | None, is_vert
         return (0, 0)
     ink = shift(ink, region.box[0] - region.area[0], region.box[1] - region.area[1])
     across, down = ((ink[side] + ink[side + 2] - letters[side] - letters[side + 2]) // 2 for side in (0, 1))
-    if is_vertical and region.area == region.box and letters[3] - letters[1] < ink[3] - ink[1]:
-        down = ink[1] - letters[1]
     return (
         max(-letters[0], min(across, size[0] - letters[2])),
         max(-letters[1], min(down, size[1] - letters[3])),

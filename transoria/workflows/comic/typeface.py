@@ -70,12 +70,15 @@ PATTERN_PX = 6
 _PATTERN_CONTRAST = 20
 _LARGEST_DOT_PX = 14
 _CLEAN = 0.85
-_NEARLY_ALL = 0.95
+_NEARLY_ALL = 0.9
+_LEAST_BESIDE = 0.33
 _FAR_MORE = 3
+_LEAST_WHOLE = 0.3
 _A_FEW_SPOTS = 0.02
 _WIDEST_BORDER_PX = 10
 _MOSTLY = 0.7
 _HALF = 0.5
+_NEARLY_HALF = 0.4
 _ONE_COLUMN = 0.6
 _COLOUR_GRID = 4
 _LIKE_THE_REST = 40
@@ -176,17 +179,21 @@ def _bordered_strokes(before: Image.Image, after: Image.Image, is_dotted: bool, 
     beyond = ImageChops.invert(covered)
     inner = [ImageChops.subtract(ink, reached_from_edge(ImageChops.lighter(ink, beyond))) for ink in found]
     best, cleanest = None, _CLEAN
-    for strength, ink, others, other in zip(sides, inner, reversed(inner), reversed(found), strict=True):
+    for strength, ink, others, all_ink, other in zip(sides, inner, reversed(inner), found, reversed(found), strict=True):
         beside = ImageChops.multiply(ImageChops.subtract(grown(ink, 3), grown(ink, 1)), covered)
-        if ImageStat.Stat(beside).sum[0] <= _HALF * ImageStat.Stat(ink).sum[0]:
+        if ImageStat.Stat(beside).sum[0] <= _LEAST_BESIDE * ImageStat.Stat(ink).sum[0]:
             continue
         # Paper between the strokes is still there; of dots many are as light or dark as the letters.
-        is_gone = ImageStat.Stat(_above(difference, _FLAT), ink).mean[0] / 255 > _HALF
-        if not is_gone and not is_dotted:
+        gone = ImageStat.Stat(_above(difference, _FLAT), ink).mean[0] / 255
+        if gone <= (_NEARLY_HALF if is_dotted else _HALF):
             continue
-        # Paper shut in between strokes is little and lies near few of them, letters near all of a narrow border.
-        is_most = is_gone and ImageStat.Stat(ink).sum[0] > _FAR_MORE * ImageStat.Stat(others).sum[0] > 0
-        if not is_most and _share_near(ink, others if others.getbbox() else other) <= _NEARLY_ALL:
+        # Paper shut in between strokes lies near some of them only, letters near all of a narrow border.
+        # Where the border runs into light paper there are still far more letters than anything shut in,
+        # though on dots both can be little: most of the letters have run into those.
+        amount = ImageStat.Stat(ink).sum[0]
+        is_most = gone > _HALF and amount > _FAR_MORE * ImageStat.Stat(others).sum[0] > 0
+        is_whole = not is_dotted or amount > _LEAST_WHOLE * ImageStat.Stat(all_ink).sum[0]
+        if not (is_most and is_whole) and _share_near(ink, other) <= _NEARLY_ALL:
             continue
         clean = ImageStat.Stat(other, beside).mean[0] / 255
         if clean > cleanest:
@@ -284,6 +291,9 @@ def _font_px(ink: Image.Image, text: str, language: Language, is_vertical: bool 
         return known
     pens = [next(pen for kind, pen in _PEN if kind.match(char)) for char in text if not char.isspace()]
     latin = not any(kind.match(char) for kind, _ in _PEN[:2] for char in text)
+    tall = _LATIN_INK if latin else _TALL_INK
+    # Han lines that touch stand one letter apart, so each holds the space between them too.
+    touching = 1.0 if _PEN[1][1] in pens else tall
     if (box := ink.getbbox()) and pens and set(text) <= set(".… "):
         return round((box[3] - box[1]) / _DOT)
     guesses = []
@@ -295,14 +305,16 @@ def _font_px(ink: Image.Image, text: str, language: Language, is_vertical: bool 
             continue
         if not pens:
             return round(_line_height(lines) / _TALL_INK)
-        guess = _guess(turned, lines, sum(pens), latin)
+        guess = _guess(turned, lines, sum(pens), tall)
         if guess[0] >= _ADDS_UP:
             # Lines that lean into each other look like one tall line.
             top, bottom = lines[0][0], lines[-1][1]
             for count in range(len(lines), min(_MOST_LINES, len(pens)) + 1):
                 step = (bottom - top) / count
                 even = [(round(top + step * index), round(top + step * (index + 1))) for index in range(count)]
-                guess = min(guess, _guess(turned, even, sum(pens), latin))
+                ratio, px = _guess(turned, even, sum(pens), tall)
+                if (ratio, px) < guess:
+                    guess = ratio, _guess(turned, even, sum(pens), touching)[1] if count > 1 else px
         guesses.append(guess)
     return round(min(guesses)[1]) if guesses else 0
 
@@ -357,14 +369,14 @@ def starts_even(strokes: Image.Image) -> bool:
     return len(boxes) > 1 and max(starts) - min(starts) < tallest / 4 and max(ends) - min(ends) > tallest
 
 
-def _guess(ink: Image.Image, lines: list[tuple[int, int]], pens: float, latin: bool) -> tuple[float, float]:
+def _guess(ink: Image.Image, lines: list[tuple[int, int]], pens: float, tall: float) -> tuple[float, float]:
     """The font size, after how far its height and the length of the text disagree about it."""
     # A line of dots only, or of small readings, does not count.
     tallest = max(bottom - top for top, bottom in lines)
     lines = [(top, bottom) for top, bottom in lines if (bottom - top) * 2 >= tallest]
     boxes = [ink.crop((0, top, ink.width, bottom)).getbbox() for top, bottom in lines]
     by_length = max(1, sum(box[2] - box[0] for box in boxes if box)) / pens
-    by_height = _line_height(lines) / (_LATIN_INK if latin else _TALL_INK)
+    by_height = _line_height(lines) / tall
     ratio = max(by_length, by_height) / min(by_length, by_height)
     if by_length > by_height:
         # Letters are never wider than tall, unless there is only a stroke such as a dash.
