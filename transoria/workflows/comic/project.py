@@ -15,7 +15,7 @@ from transoria.domain import Language
 from transoria.formats.comic_books import error_code, join_books
 from transoria.formats.comic_folder import ComicFolder, ComicFolderError, open_comic_folder
 from transoria.runtime.cache import atomic_write_text
-from transoria.workflows.comic.canvas import LAYOUTS, Box, Canvas, build_canvases, overlap
+from transoria.workflows.comic.canvas import LAYOUTS, STRIP, Box, Canvas, build_canvases, overlap, page_of
 from transoria.workflows.comic.languages import READ, WRITTEN, Part, exchange
 
 
@@ -68,6 +68,7 @@ _MADE_WITH = {
         "too_small",
     ),
 }
+_NOT_REFUSED: dict[str, object] = {"refused": "", "refused_box": None, "refused_basis": ""}
 _TYPED_DETAILS: dict[str, dict[str, float]] = {"source_text": {"confidence": 1.0}}
 
 
@@ -93,7 +94,13 @@ class Region:
     terms_differ: bool = False
     patch: str = ""
     patch_basis: str = ""
+    # Older jobs do not have it: there the patch is as large as the box.
+    patch_box: Box | None = None
     painted_basis: str = ""
+    # A painting that was paid for but not taken; a person can still take it.
+    refused: str = ""
+    refused_box: Box | None = None
+    refused_basis: str = ""
     keep_original: bool = False
     wish: str = ""
     face: str = ""
@@ -253,6 +260,8 @@ class ComicProject:
     # The books of a job that has several, and what is wrong with those that cannot be used now.
     books: Mapping[str, ComicFolder] = field(default_factory=dict)
     broken: Mapping[str, str] = field(default_factory=dict)
+    # Pages a person wants left as they are.
+    skipped: frozenset[str] = frozenset()
 
     @classmethod
     def create(cls, directory: Path, source: Path, settings: ComicSettings, has_books: bool = False) -> ComicProject:
@@ -289,8 +298,9 @@ class ComicProject:
         atomic_write_text(directory / "project.json", json.dumps({**manifest, "books": books}, ensure_ascii=False, indent=1))
 
     @classmethod
-    def open(cls, directory: Path, chosen: Sequence[str] = ()) -> ComicProject:
+    def open(cls, directory: Path, chosen: Sequence[str] = (), skipped: Iterable[str] = ()) -> ComicProject:
         """`chosen` are the books to work on, in reading order; the results of others are kept but not shown."""
+        left_out = frozenset(skipped)
         try:
             manifest = json.loads((directory / "project.json").read_text(encoding="utf-8"))
             settings = ComicSettings(
@@ -305,11 +315,11 @@ class ComicProject:
         if books is not None:
             opened, broken = _open_books(books, chosen)
             folder = join_books(source, opened)
-            return cls(directory, settings, folder, build_canvases(folder, settings.layout), opened, broken)
+            return cls(directory, settings, folder, build_canvases(folder, settings.layout), opened, broken, left_out)
         folder = open_comic_folder(source)
         if _page_hashes(folder) != pages:
             raise ComicFolderError(f"The comic changed since this project was created: {source}")
-        return cls(directory, settings, folder, build_canvases(folder, settings.layout))
+        return cls(directory, settings, folder, build_canvases(folder, settings.layout), skipped=left_out)
 
     def change_settings(self, wanted: ComicSettings, order: Callable[[list[Region]], list[Region]]) -> None:
         """Nothing is lost: what was made for the languages before comes back when they are chosen again.
@@ -356,9 +366,21 @@ class ComicProject:
             row = db.execute("SELECT detected, error FROM canvases WHERE id = ?", (canvas_id,)).fetchone()
             rows = db.execute("SELECT data FROM regions WHERE canvas = ? ORDER BY position", (canvas_id,)).fetchall()
             detected, error = row or (0, "")
-            regions = tuple(_region_from_json(data) for (data,) in rows)
+            regions = self._without_skipped(canvas_id, tuple(_region_from_json(data) for (data,) in rows))
             shown = tuple(region for region in regions if with_removed or not (region.removed or region.is_blank))
             return CanvasState(canvas_id, bool(detected), error, shown)
+
+    def _without_skipped(self, canvas_id: str, regions: tuple[Region, ...]) -> tuple[Region, ...]:
+        """As if a person had deleted them: scenes keep their borders, so nothing is read again once the page is back."""
+        if not self.skipped or not regions:
+            return regions
+        if self.settings.layout != STRIP:
+            return tuple(replace(region, removed=True) for region in regions) if canvas_id in self.skipped else regions
+        canvas = next(canvas for canvas in self.canvases if canvas.id == canvas_id)
+        return tuple(
+            replace(region, removed=True) if page_of(canvas, region.box).relative_path in self.skipped else region
+            for region in regions
+        )
 
     def region(self, canvas_id: str, region_id: str) -> Region:
         with self._transaction() as db:
@@ -557,6 +579,38 @@ class ComicProject:
                 region = _region_from_json(data)
                 if "translation" not in region.locked and region.translation is not None:
                     _save_region(db, canvas_id, replace(region, translation_basis=""))
+
+    def save_patch(self, canvas_id: str, region_id: str, name: str, box: Box, basis: str) -> None:
+        self.save_result(canvas_id, region_id, "patch", name, basis, patch_box=box, **_NOT_REFUSED)
+
+    def save_erased(self, canvas_id: str, region_id: str, name: str, box: Box, basis: str) -> None:
+        """Made on this computer; a painting that was paid for and refused can still be taken instead."""
+        self.save_result(canvas_id, region_id, "patch", name, basis, patch_box=box)
+
+    def save_refused(self, canvas_id: str, region_id: str, name: str, box: Box, problem: str, basis: str) -> None:
+        self._change(
+            canvas_id,
+            region_id,
+            lambda region: (
+                replace(
+                    region,
+                    refused=name,
+                    refused_box=box,
+                    refused_basis=basis,
+                    errors={**region.errors, "patch": problem},
+                )
+                if region.accepts("patch", basis)
+                else region
+            ),
+        )
+
+    def use_refused(self, canvas_id: str, region_id: str) -> Region:
+        def apply(region: Region) -> Region:
+            if self.refused_path(region) is None:
+                raise ComicProjectError("There is no such picture any more")
+            return region.made("patch", region.refused, patch_box=region.refused_box, **_NOT_REFUSED)
+
+        return self._change(canvas_id, region_id, apply)
 
     def start_painting(self, canvas_id: str, region_id: str, basis: str) -> None:
         """Recorded before the call, so a crash or a lost answer is never paid for twice."""
@@ -845,10 +899,16 @@ class ComicProject:
         path = self.directory / "assets" / region.patch
         return path if region.patch and region.is_current("patch") and path.is_file() else None
 
+    def refused_path(self, region: Region) -> Path | None:
+        path = self.directory / "assets" / region.refused
+        is_current = region.refused_basis == region.basis("patch")
+        return path if region.refused and is_current and path.is_file() else None
+
     def drop_unused_pictures(self) -> None:
         """Erased pictures that newer ones took the place of."""
         with self._transaction() as db:
-            used = {_region_from_json(data).patch for (data,) in db.execute("SELECT data FROM regions")}
+            regions = [_region_from_json(data) for (data,) in db.execute("SELECT data FROM regions")]
+            used = {name for region in regions for name in (region.patch, region.refused)}
             for path in (self.directory / "assets").iterdir():
                 if path.name not in used:
                     path.unlink(missing_ok=True)

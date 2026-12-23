@@ -8,7 +8,7 @@ from typing import Protocol
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
 from transoria.domain import Language
-from transoria.workflows.comic.canvas import Box, overlap, union
+from transoria.workflows.comic.canvas import Box, overlap, shift, union
 from transoria.workflows.comic.project import REGION_KINDS, Character, Term, is_storable
 
 
@@ -41,6 +41,14 @@ class SceneRefused(ComicStageError):
 
 class PainterBusy(PainterUnavailable):
     """Too many pictures at once for the service; nothing was charged."""
+
+
+class PainterUnfit(RuntimeError):
+    """One painting after the other was no use, so this model is not asked, and paid, any further."""
+
+
+class PictureUnwelcome(ComicStageError):
+    """What the picture shows is against the service's rules; this says nothing about the painter."""
 
 
 class PictureNotAccepted(ComicStageError):
@@ -215,9 +223,17 @@ class Eraser(Stage, Protocol):
     def erase(self, image: Image.Image) -> Image.Image: ...
 
 
+class Filler(Stage, Protocol):
+    def fill(self, picture: Image.Image, box: Box, others: Iterable[Box] = ()) -> Painting:
+        """Draws what the text in `box` covers; refused when part of the text would stay."""
+
+    def is_left(self, before: Image.Image, after: Image.Image, box: Box, others: Iterable[Box] = ()) -> bool:
+        """Whether there are still letters, or new ones."""
+
+
 class Painter(Stage, Protocol):
-    async def remove_text(self, picture: Image.Image, text: str) -> Image.Image:
-        """The same picture without that lettering, redrawn by a paid model."""
+    async def remove_text(self, picture: Image.Image, text: str, box: Box) -> Image.Image:
+        """The same picture without the lettering in `box`, redrawn by a paid model."""
 
 
 def checked_detections(found: object, size: tuple[int, int]) -> list[DetectedText]:
@@ -307,42 +323,82 @@ def split_surroundings(image: Image.Image) -> tuple[tuple[int, int, int], Image.
 
 
 def reached_from_edge(marks: Image.Image) -> Image.Image:
+    width, height = marks.size
+    edge = [(x, y) for x in range(width) for y in (0, height - 1)]
+    return _reached(marks, edge + [(x, y) for y in range(height) for x in (0, width - 1)])
+
+
+def _reached(marks: Image.Image, start: Iterable[tuple[int, int]]) -> Image.Image:
     filled = marks.copy()
     pixels = filled.load()
-    width, height = filled.size
-    edge = [(x, y) for x in range(width) for y in (0, height - 1)]
-    edge += [(x, y) for y in range(height) for x in (0, width - 1)]
-    for point in edge:
+    for point in start:
         if pixels[point] == 255:
             ImageDraw.floodfill(filled, point, _OUTSIDE)
     return filled.point(lambda value: 255 if value == _OUTSIDE else 0)
 
 
-def painted_patch(picture: Image.Image, painted: Image.Image, box: Box, others: Iterable[Box] = ()) -> Image.Image:
-    """The painted background inside `box`, taking only what really changed from the original picture.
+@dataclass(frozen=True)
+class Painting:
+    """What a painter changed, see-through where nothing did, and where it goes."""
+
+    picture: Image.Image
+    box: Box
+    problem: str = ""
+
+
+def painted_patch(picture: Image.Image, painted: Image.Image, box: Box, others: Iterable[Box] = ()) -> Painting:
+    """The painted background of the text in `box`, with the strokes that lead out of it.
 
     `others` are texts beside it: a painter often clears the same word there too, which does no harm.
     """
-    original = picture.convert("RGB")
+    original, others = picture.convert("RGB"), tuple(others)
     if painted.size != original.size:
         raise ComicStageError(f"the painter returned {painted.size}, expected {original.size}")
-    alone = _all_but(original.size, (box,))
-    around = _all_but(original.size, (box, *map(_with_strokes, others)))
+    beside = tuple(map(with_strokes, others))
+    around = _all_but(original.size, (box, *beside))
     if around.getbbox() is None:
-        around = alone
+        around = _all_but(original.size, (box,))
     painted = _same_tone(painted.convert("RGB"), original, around)
     bands = ImageChops.difference(original, painted).split()
     difference = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
     # Redrawn lines sit a hair off the old ones; only solid changes count.
     solid = difference.filter(ImageFilter.MedianFilter(5)).point(lambda value: 255 if value > REDRAWN_DIFFERENCE else 0)
-    if ImageStat.Stat(solid, around).mean[0] > 255 * MAX_REDRAWN_AROUND:
-        raise ComicStageError("the painter changed the picture around the text")
+    strokes = _leading_out(solid, box, others)
     inside = difference.crop(box).point(lambda value: 255 if value > REDRAWN_DIFFERENCE else 0)
-    if ImageStat.Stat(inside).mean[0] < 255 * MIN_REDRAWN_INSIDE:
-        raise ComicStageError("the painter left the text in place")
+    problem = ""
+    if ImageStat.Stat(ImageChops.subtract(solid, strokes), around).mean[0] > 255 * MAX_REDRAWN_AROUND:
+        problem = "the painter changed the picture around the text"
+    elif ImageStat.Stat(inside).mean[0] < 255 * MIN_REDRAWN_INSIDE:
+        problem = "the painter left the text in place"
     changed = difference.point(lambda value: 255 if value > TAKEN_DIFFERENCE else 0)
     soft = changed.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1))
-    return Image.composite(painted, original, soft).crop(box)
+    taken = strokes.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(2))
+    for other in others:
+        taken.paste(0, other)
+    taken.paste(255, box)
+    whole = taken.getbbox() or box
+    painted.putalpha(ImageChops.darker(soft, taken))
+    return Painting(painted.crop(whole), whole, problem)
+
+
+def _leading_out(solid: Image.Image, box: Box, others: Iterable[Box]) -> Image.Image:
+    """The changes just outside `box` that go on from those inside it."""
+    reach = overlap(with_strokes(box), (0, 0, *solid.size))
+    assert reach is not None
+    marks = solid.copy()
+    for other in others:
+        marks.paste(0, other)
+    marks.paste(solid.crop(box), box)
+    # Only the rim is needed to start from; filling the letters themselves takes long.
+    marks.paste(0, (box[0] + 1, box[1] + 1, max(box[0] + 1, box[2] - 1), max(box[1] + 1, box[3] - 1)))
+    left, top, right, bottom = shift(box, -reach[0], -reach[1])
+    ring = marks.crop(reach)
+    rim = [(x, y) for x in range(left, right) for y in (top, bottom - 1)]
+    rim += [(x, y) for y in range(top, bottom) for x in (left, right - 1)]
+    found = Image.new("L", solid.size, 0)
+    found.paste(_reached(ring, rim), reach)
+    found.paste(0, box)
+    return found
 
 
 def _all_but(size: tuple[int, int], boxes: Iterable[Box]) -> Image.Image:
@@ -352,7 +408,7 @@ def _all_but(size: tuple[int, int], boxes: Iterable[Box]) -> Image.Image:
     return mask
 
 
-def _with_strokes(box: Box) -> Box:
+def with_strokes(box: Box) -> Box:
     """Drawn letters and their glow reach past the box around them."""
     more = min(box[2] - box[0], box[3] - box[1]) // 4
     return (box[0] - more, box[1] - more, box[2] + more, box[3] + more)

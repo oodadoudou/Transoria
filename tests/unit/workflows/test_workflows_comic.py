@@ -6,7 +6,7 @@ import itertools
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from random import Random
@@ -16,21 +16,24 @@ import pytest
 from PIL import Image, ImageChops, ImageDraw
 
 from transoria.domain import Language
-from transoria.formats.comic_folder import ComicFolderError
+from transoria.formats.comic_folder import ComicFolderError, StripSlot, open_comic_folder
 from transoria.workflows.comic import lettering, pipeline, reading
-from transoria.workflows.comic.canvas import PAGED, STRIP, PageReader
+from transoria.workflows.comic.canvas import PAGED, STRIP, Canvas, PageReader
 from transoria.workflows.comic.lettering import draw_lettering, fit_text, missing_glyphs
 from transoria.workflows.comic.local_models import NoLocalReader
 from transoria.workflows.comic.pipeline import ComicStages, run_comic
 from transoria.workflows.comic.project import ComicProject, ComicProjectError, ComicSettings, Region
-from transoria.workflows.comic.render import RenderedPages, export_comic, is_drawable, region_issues
+from transoria.workflows.comic.render import RenderedPages, export_comic, is_drawable, put_on, region_issues
 from transoria.workflows.comic.stages import (
     ComicStageError,
     DetectedText,
     FlatFillEraser,
     PainterBusy,
     PainterUnavailable,
+    PainterUnfit,
+    Painting,
     PictureNotAccepted,
+    PictureUnwelcome,
     Recognized,
     StoryNotes,
     TextLine,
@@ -1319,7 +1322,7 @@ class _Painter(_Stage):
         self.font = font
         self.asked: list[tuple[str, tuple[int, int]]] = []
 
-    async def remove_text(self, picture: Image.Image, text: str) -> Image.Image:
+    async def remove_text(self, picture: Image.Image, text: str, box: tuple[int, int, int, int]) -> Image.Image:
         self.asked.append((text, picture.size))
         return self.paint(picture)
 
@@ -1382,10 +1385,52 @@ def test_a_text_that_covers_the_whole_cutout_does_not_switch_the_check_off(besid
     picture = Image.new("RGB", (200, 200), ART)
     ImageDraw.Draw(picture).rectangle((80, 90, 120, 110), fill=INK)
     clean = Image.new("RGB", (200, 200), ART)
-    assert painted_patch(picture, clean, (70, 80, 130, 120), [beside]).size == (60, 40)
+    painting = painted_patch(picture, clean, (70, 80, 130, 120), [beside])
+    assert (painting.box, painting.problem) == ((70, 80, 130, 120), "")
     ImageDraw.Draw(clean).rectangle((0, 0, 60, 60), fill=INK)
-    with pytest.raises(ComicStageError, match="around the text"):
-        painted_patch(picture, clean, (70, 80, 130, 120), [beside])
+    assert "around the text" in painted_patch(picture, clean, (70, 80, 130, 120), [beside]).problem
+
+
+def _shown(picture: Image.Image, painting: Painting) -> Image.Image:
+    return put_on(picture, (0, 0, *picture.size), painting.picture, painting.box)
+
+
+def _furthest(one: Image.Image, other: Image.Image) -> int:
+    return max(high for _, high in ImageChops.difference(one, other).getextrema())
+
+
+def test_strokes_that_leave_the_box_go_too_and_words_beside_it_stay() -> None:
+    clean = Image.new("RGB", (400, 400), ART)
+    picture = clean.copy()
+    draw = ImageDraw.Draw(picture)
+    draw.rectangle((120, 150, 280, 250), fill=INK)
+    draw.rectangle((118, 122, 281, 150), fill=INK)
+    draw.rectangle((284, 110, 300, 260), fill=INK)
+    box, beside = (110, 145, 282, 255), (284, 110, 301, 261)
+    painting = painted_patch(picture, clean, box, [beside])
+    assert painting.problem == "" and painting.box[1] < 122 and painting.box[3] == 255
+    shown = _shown(picture, painting)
+    left = (0, 0, 283, 400)
+    assert _furthest(shown.crop(left), clean.crop(left)) <= 10
+    assert shown.crop(beside).tobytes() == picture.crop(beside).tobytes()
+
+
+def test_a_change_that_does_not_come_from_the_text_is_still_refused_and_left_out() -> None:
+    clean = Image.new("RGB", (400, 400), ART)
+    picture = clean.copy()
+    ImageDraw.Draw(picture).rectangle((120, 150, 280, 250), fill=INK)
+    ImageDraw.Draw(clean).rectangle((130, 262, 270, 330), fill=PAPER)
+    painting = painted_patch(picture, clean, (110, 145, 290, 255))
+    assert "around the text" in painting.problem and painting.box == (110, 145, 290, 255)
+    assert _furthest(_shown(picture, painting), Image.new("RGB", (400, 400), ART)) <= 3
+
+
+def test_a_change_that_goes_on_far_from_the_text_is_refused() -> None:
+    clean = Image.new("RGB", (400, 400), ART)
+    picture = clean.copy()
+    ImageDraw.Draw(picture).rectangle((120, 150, 280, 250), fill=INK)
+    ImageDraw.Draw(picture).rectangle((180, 250, 230, 399), fill=INK)
+    assert "around the text" in painted_patch(picture, clean, (110, 145, 290, 255)).problem
 
 
 def test_a_failed_repainting_leaves_the_picture_that_was_paid_for(tmp_path: Path, font: Path) -> None:
@@ -1401,6 +1446,81 @@ def test_a_failed_repainting_leaves_the_picture_that_was_paid_for(tmp_path: Path
     region = project.region("", region.id)
     assert project.patch_path(region) == before is not None
     assert "patch" in region.errors
+
+
+def _without_ink_but_changed(picture: Image.Image) -> Image.Image:
+    changed = _without_ink(picture)
+    ImageDraw.Draw(changed).rectangle((0, 0, 150, 150), fill=PAPER)
+    return changed
+
+
+def test_a_text_erased_beside_another_does_not_come_back(tmp_path: Path, font: Path) -> None:
+    root = tmp_path / "book"
+    root.mkdir()
+    picture = Image.new("RGB", (600, 600), PAPER)
+    draw = ImageDraw.Draw(picture)
+    draw.rectangle((100, 100, 199, 139), fill=INK)
+    draw.rectangle((230, 100, 329, 139), fill=INK)
+    picture.save(root / "1.png")
+    project = _project(tmp_path, root)
+    canvas = project.canvases[0]
+    boxes = ((95, 95, 215, 145), (180, 95, 335, 145))
+    project.save_detection(canvas.id, [Region(f"r{n}", box, (400, 400, 500, 500)) for n, box in enumerate(boxes)])
+    for n, ink in enumerate(((100, 100, 199, 139), (230, 100, 329, 139))):
+        region = project.region(canvas.id, f"r{n}")
+        patch = picture.copy()
+        # A painter draws the other text again, a hair off.
+        patch = patch.point(lambda value: min(255, value + 9))
+        ImageDraw.Draw(patch).rectangle(ink, fill=PAPER)
+        patch.crop(region.box).save(project.directory / "assets" / f"{n}.png")
+        project.save_patch(canvas.id, region.id, f"{n}.png", region.box, region.basis("patch"))
+        project.edit(canvas.id, region.id, source_text="GRAB", translation="抓")
+    out = RenderedPages(project, font)["1.png"].convert("RGB")
+    assert out.crop((0, 0, 600, 390)).getcolors() == [(600 * 390, PAPER)]
+
+
+def test_a_painting_that_was_not_taken_can_still_be_used(tmp_path: Path, font: Path) -> None:
+    project, _ = _busy_project(tmp_path)
+    models = FakeModels({100: "GRAB"}, lambda line: "抓")
+    _run_painted(project, models, _Painter(models, _without_ink_but_changed, font))
+    (region,) = project.state("").regions
+    assert project.patch_path(region) is None and project.refused_path(region) is not None
+    assert "not_repainted" in region_issues(project, project.canvases[0], region, font)
+
+    # A call that costs nothing and brings nothing leaves it there.
+    with pytest.raises(PainterUnavailable):
+        _again(project, _painted_stages(models, _Painter(models, _unreachable, font)), "patch", region.id, canvas_id="")
+    project.drop_unused_pictures()
+    assert project.refused_path(project.region("", region.id)) is not None
+
+    project.use_refused("", region.id)
+    project.drop_unused_pictures()
+    region = project.region("", region.id)
+    assert project.patch_path(region) is not None and project.refused_path(region) is None
+    assert region_issues(project, project.canvases[0], region, font) == ()
+    out = Image.open(export_comic(project, tmp_path / "out", font) / "1.png").convert("RGB")
+    # Only the text was taken from it.
+    assert out.crop((0, 0, 600, 380)).tobytes() == PageReader(project.folder).crop(project.canvases[0], (0, 0, 600, 380)).tobytes()
+    with pytest.raises(ComicProjectError):
+        project.use_refused("", region.id)
+
+
+def _unreachable(picture: Image.Image) -> Image.Image:
+    raise PainterUnavailable("no connection")
+
+
+def test_a_refused_painting_is_gone_when_the_box_moves_or_a_new_one_succeeds(tmp_path: Path, font: Path) -> None:
+    project, _ = _busy_project(tmp_path)
+    models = FakeModels({100: "GRAB"}, lambda line: "抓")
+    _run_painted(project, models, _Painter(models, _without_ink_but_changed, font))
+    (before,) = project.state("").regions
+    project.move("", before.id, (before.box[0] - 5, *before.box[1:]))
+    assert project.refused_path(project.region("", before.id)) is None
+    project.move("", before.id, before.box)
+    assert project.refused_path(project.region("", before.id)) is not None
+    _again(project, _painted_stages(models, _Painter(models, _without_ink, font)), "patch", before.id, canvas_id="")
+    after = project.region("", before.id)
+    assert project.patch_path(after) is not None and project.refused_path(after) is None and not after.errors
 
 
 def test_text_on_artwork_is_painted_away_once_and_lettered_with_an_outline(tmp_path: Path, font: Path) -> None:
@@ -1605,26 +1725,27 @@ class _Service(_Painter):
         super().__init__(models, _without_ink, font)
         self.holds = holds
         self.now = self.most = self.painted = 0
+        self.takes = 0.02
 
-    async def remove_text(self, picture: Image.Image, text: str) -> Image.Image:
+    async def remove_text(self, picture: Image.Image, text: str, box: tuple[int, int, int, int]) -> Image.Image:
         if self.now >= self.holds:
             raise PainterBusy("HTTP 429")
         self.now += 1
         self.most = max(self.most, self.now)
         try:
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(self.takes)
             self.painted += 1
-            return await super().remove_text(picture, text)
+            return await super().remove_text(picture, text, box)
         finally:
             self.now -= 1
 
 
-def _many_to_paint(tmp_path: Path) -> tuple[ComicProject, FakeModels]:
+def _many_to_paint(tmp_path: Path, count: int = 6) -> tuple[ComicProject, FakeModels]:
     root = tmp_path / "book"
-    root.mkdir()
-    for number in range(6):
+    root.mkdir(parents=True)
+    for number in range(count):
         _, source = _busy_project(tmp_path / str(number))
-        (source / "1.png").rename(root / f"{number}.png")
+        (source / "1.png").rename(root / f"{number:02}.png")
     return _project(tmp_path, root), FakeModels({100: "GRAB"}, lambda line: "抓")
 
 
@@ -1644,12 +1765,161 @@ def _unpainted(project: ComicProject) -> list[str]:
 
 @pytest.mark.parametrize("holds", [9, 2, 1])
 def test_pictures_are_painted_side_by_side_as_far_as_the_service_goes(tmp_path: Path, font: Path, holds: int) -> None:
-    project, models = _many_to_paint(tmp_path)
+    project, models = _many_to_paint(tmp_path, 12)
     service = _Service(models, font, holds)
+    service.takes = 0.1
     is_done, steps = _run_service(project, models, service)
     assert is_done and _unpainted(project) == []
-    assert (service.most, service.painted) == (min(4, holds), 6)
-    assert steps == [("paint", done, 6) for done in range(7)]
+    assert (service.most, service.painted) == (min(4, holds), 12)
+    assert steps == [("paint", done, 12) for done in range(13)]
+
+
+def test_a_painter_that_is_no_use_is_not_paid_for_every_text(tmp_path: Path, font: Path) -> None:
+    project, models = _many_to_paint(tmp_path, 8)
+    service = _Service(models, font, 9)
+    service.paint = lambda picture: picture
+    with pytest.raises(PainterUnfit, match="painter_unfit"):
+        _run_service(project, models, service)
+    assert service.painted == 3
+
+    # Going on is a decision of the person; what was refused is not asked for again.
+    service.paint = _without_ink
+    assert _run_service(project, models, service)[0]
+    assert service.painted == 8 and len(_unpainted(project)) == 3
+
+
+def test_the_other_books_are_finished_without_an_unfit_painter(tmp_path: Path, font: Path) -> None:
+    ComicProject.create(tmp_path / "task", tmp_path, ComicSettings(Language.ENGLISH, STRIP), has_books=True)
+    for name in ("one", "two"):
+        _many_to_paint(tmp_path / name, 5)
+        ComicProject.add_book(tmp_path / "task", name, open_comic_folder(tmp_path / name / "book"))
+    project = ComicProject.open(tmp_path / "task", ("one", "two"))
+    models = FakeModels({100: "GRAB"}, lambda line: "抓")
+    service = _Service(models, font, 9)
+    service.paint = lambda picture: picture
+    with pytest.raises(PainterUnfit):
+        _run_service(project, models, service)
+    regions = [region for canvas in project.canvases for region in project.state(canvas.id).regions]
+    assert service.painted == 3 and [region.translation for region in regions] == ["抓"] * 10
+
+
+@pytest.mark.parametrize("failure", [ComicStageError("no picture"), PictureNotAccepted("bad size")])
+def test_a_painter_that_brings_no_picture_is_no_use_either(tmp_path: Path, font: Path, failure: Exception) -> None:
+    project, models = _many_to_paint(tmp_path, 8)
+    service = _Service(models, font, 9)
+
+    def fail(picture: Image.Image) -> Image.Image:
+        raise failure
+
+    service.paint = fail
+    with pytest.raises(PainterUnfit):
+        _run_service(project, models, service)
+    assert service.painted == 3
+
+
+def test_pictures_against_the_rules_and_single_failures_do_not_stop_the_painter(tmp_path: Path, font: Path) -> None:
+    project, models = _many_to_paint(tmp_path, 10)
+    service = _Service(models, font, 1)
+    answers = iter("xx.xx.uuu.")
+
+    def paint(picture: Image.Image) -> Image.Image:
+        answer = next(answers)
+        if answer == "u":
+            raise PictureUnwelcome("against the rules")
+        return _without_ink(picture) if answer == "." else picture
+
+    service.paint = paint
+    stages = replace(_painted_stages(models, service), paint_at_once=1)
+    assert asyncio.run(run_comic(project, stages))
+    assert service.painted == 10
+
+
+class _Filler(_Stage):
+    """Sees every block of ink as text."""
+
+    def __init__(self, models: FakeModels, can_fill: bool = True) -> None:
+        super().__init__(models)
+        self.can_fill = can_fill
+        self.filled = 0
+
+    def fill(
+        self, picture: Image.Image, box: tuple[int, int, int, int], others: Iterable[tuple[int, int, int, int]] = ()
+    ) -> Painting:
+        self.filled += 1
+        if not self.can_fill:
+            raise ComicStageError("part of the text would stay")
+        return Painting(_without_ink(picture).convert("RGBA").crop(box), box)
+
+    def is_left(
+        self,
+        before: Image.Image,
+        after: Image.Image,
+        box: tuple[int, int, int, int],
+        others: Iterable[tuple[int, int, int, int]] = (),
+    ) -> bool:
+        return bool(_blocks(after.crop(box)))
+
+
+def test_what_cannot_be_erased_is_filled_here_before_a_painter_is_paid(tmp_path: Path, font: Path) -> None:
+    project, _ = _busy_project(tmp_path)
+    models = FakeModels({100: "GRAB"}, lambda line: "抓")
+    painter, filler = _Painter(models, _without_ink, font), _Filler(models)
+    assert asyncio.run(run_comic(project, replace(_painted_stages(models, painter), filler=filler)))
+    assert _unpainted(project) == [] and painter.asked == [] and filler.filled == 1
+    assert "_Filler" in models.released
+
+    # A person who likes it better painted still can have that.
+    (region,) = project.state("").regions
+    before = project.patch_path(region)
+    stages = replace(_painted_stages(models, painter), filler=filler)
+    assert _again(project, stages, "patch", region.id, canvas_id="")
+    assert len(painter.asked) == 1 and project.patch_path(project.region("", region.id)) != before
+
+
+def test_what_cannot_be_filled_well_is_left_to_the_painter(tmp_path: Path, font: Path) -> None:
+    project, _ = _busy_project(tmp_path)
+    models = FakeModels({100: "GRAB"}, lambda line: "抓")
+    painter = _Painter(models, _without_ink, font)
+    stages = replace(_painted_stages(models, painter), filler=_Filler(models, can_fill=False))
+    assert asyncio.run(run_comic(project, stages))
+    assert _unpainted(project) == [] and len(painter.asked) == 1
+
+
+def test_text_the_eraser_left_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _project(tmp_path, _strip(tmp_path))
+    models = FakeModels(TEXTS)
+    monkeypatch.setattr(_Eraser, "erase", lambda self, image: image)
+    filler = _Filler(models)
+    asyncio.run(run_comic(project, replace(models.stages(), filler=filler)))
+    regions = project.state("Ch.1").regions
+    assert "_Filler" in models.released
+    assert filler.filled == len(regions) and all(project.patch_path(region) for region in regions)
+
+
+def test_a_painting_with_letters_in_it_is_refused(tmp_path: Path, font: Path) -> None:
+    project, _ = _busy_project(tmp_path)
+    models = FakeModels({100: "GRAB"}, lambda line: "抓")
+
+    def with_new_letters(picture: Image.Image) -> Image.Image:
+        (block,) = _blocks(picture)
+        painted = _without_ink(picture)
+        ImageDraw.Draw(painted).rectangle((block[0] + 10, block[1] + 10, block[0] + 40, block[1] + 30), fill=INK)
+        return painted
+
+    painter = _Painter(models, with_new_letters, font)
+    filler = _Filler(models, can_fill=False)
+    asyncio.run(run_comic(project, replace(_painted_stages(models, painter), filler=filler)))
+    region = project.state("").regions[0]
+    assert "still letters" in region.errors["patch"] and project.refused_path(region) is not None
+
+    # In a later run it can be filled after all. The painting stays on offer.
+    filler.can_fill = True
+    asyncio.run(run_comic(project, replace(_painted_stages(models, painter), filler=filler)))
+    region = project.state("").regions[0]
+    assert project.patch_path(region) is not None and not region.errors and len(painter.asked) == 1
+    assert project.refused_path(region) is not None
+    project.drop_unused_pictures()
+    assert project.use_refused("", region.id).patch == region.refused
 
 
 def test_pictures_asked_for_meanwhile_are_painted_beside_the_others(tmp_path: Path, font: Path) -> None:
@@ -1659,7 +1929,7 @@ def test_pictures_asked_for_meanwhile_are_painted_beside_the_others(tmp_path: Pa
     waiting = deque(places[:1])
     service, steps = _Service(models, font, 9), []
 
-    async def slow(picture: Image.Image, text: str) -> Image.Image:
+    async def slow(picture: Image.Image, text: str, box: tuple[int, int, int, int]) -> Image.Image:
         waiting.extend(places[len(service.asked) + 1 :] if not service.asked else [])
         service.asked.append((text, picture.size))
         service.most = max(service.most, len(service.asked))
@@ -1770,7 +2040,7 @@ def test_background_is_not_paid_for_when_the_translation_cannot_be_drawn(
 def test_a_slight_colour_shift_leaves_no_rectangle() -> None:
     picture = Image.new("RGB", (200, 200), (100, 100, 100))
     ImageDraw.Draw(picture).rectangle((90, 90, 110, 110), fill=INK)
-    patch = painted_patch(picture, Image.new("RGB", (200, 200), (118, 104, 91)), (70, 70, 130, 130))
+    patch = _shown(picture, painted_patch(picture, Image.new("RGB", (200, 200), (118, 104, 91)), (70, 70, 130, 130)))
     assert all(abs(value - 100) <= 2 for _, colour in patch.getcolors() for value in colour)
 
 
@@ -1781,8 +2051,8 @@ def test_a_colour_shift_beside_pure_white_and_black_leaves_no_seam(shift: int) -
     ImageDraw.Draw(clean).rectangle((160, 0, 239, 199), fill="black")
     picture = clean.copy()
     ImageDraw.Draw(picture).rectangle((60, 90, 180, 110), fill=(200, 0, 0))
-    patch = painted_patch(picture, clean.point(lambda value: max(0, min(255, value + shift))), (40, 70, 200, 130))
-    difference = ImageChops.difference(patch, clean.crop((40, 70, 200, 130)))
+    painted = clean.point(lambda value: max(0, min(255, value + shift)))
+    difference = ImageChops.difference(_shown(picture, painted_patch(picture, painted, (40, 70, 200, 130))), clean)
     assert max(high for _, high in difference.getextrema()) <= 2
 
 
@@ -1798,7 +2068,8 @@ def test_a_colour_shift_beside_pure_white_and_black_leaves_no_seam(shift: int) -
 def test_painted_area_holds_the_text_and_is_never_too_narrow(
     size: tuple[int, int], box: tuple[int, int, int, int], sent: tuple[int, int] | None
 ) -> None:
-    around = pipeline._surroundings(SimpleNamespace(width=size[0], height=size[1]), box)
+    page = SimpleNamespace(width=size[0], height=size[1])
+    around = pipeline.surroundings(Canvas("", (StripSlot(page=page, x=0, y=0, joins_previous=False),)), box)
     if sent is None:
         assert around is None
     else:
@@ -1806,6 +2077,22 @@ def test_painted_area_holds_the_text_and_is_never_too_narrow(
         assert (around[2] - around[0], around[3] - around[1]) == sent
         assert reading.overlap(around, box) == box
         assert around[0] >= 0 and around[1] >= 0 and around[2] <= size[0] and around[3] <= size[1]
+
+
+@pytest.mark.parametrize(
+    ("box", "sent"),
+    [
+        ((200, 900, 500, 1000), (150, 680, 650, 1220)),
+        # Taller than twice the page is wide.
+        ((160, 500, 640, 1600), (0, 250, 800, 1850)),
+    ],
+)
+def test_the_empty_sides_of_a_narrow_page_are_only_sent_when_needed(
+    box: tuple[int, int, int, int], sent: tuple[int, int, int, int]
+) -> None:
+    narrow, wide = SimpleNamespace(width=500, height=2000), SimpleNamespace(width=800, height=2000)
+    slots = (StripSlot(narrow, 150, 0, False), StripSlot(wide, 0, 2000, False))
+    assert pipeline.surroundings(Canvas("", slots), box) == sent
 
 
 def test_combinations_that_could_do_nothing_are_refused(font: Path) -> None:
@@ -1877,7 +2164,7 @@ def test_lost_painted_picture_is_painted_again(tmp_path: Path, font: Path) -> No
     _run_painted(project, models, painter)
 
     assert len(painter.asked) == 2
-    assert path.is_file()
+    assert project.patch_path(project.state("").regions[0]) is not None
 
 
 def test_accented_words_stay_whole(font: Path) -> None:

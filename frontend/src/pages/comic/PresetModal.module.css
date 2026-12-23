@@ -1,0 +1,28 @@
+.overlay {
+  composes: overlay from '../../components/modal.module.css';
+}
+
+.modal {
+  composes: surface from '../../components/modal.module.css';
+  max-width: 720px;
+}
+
+.header {
+  composes: header from '../../components/modal.module.css';
+}
+
+.title {
+  composes: title from '../../components/modal.module.css';
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  overflow-y: auto;
+  padding: 4px 24px 16px;
+}
+
+.footer {
+  composes: footer from '../../components/modal.module.css';
+}

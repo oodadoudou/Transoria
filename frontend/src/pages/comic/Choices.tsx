@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Plus } from "lucide-react";
-import type { ComicPlan, ComicSettings, Language } from "@/bridge";
+import type { ComicLanguages, ComicPlan, ComicSettings, ComicShape, Language } from "@/bridge";
 import { Button } from "@/components/Button";
 import { HelpTip } from "@/components/HelpTip";
 import { Select } from "@/components/Select";
@@ -10,10 +10,9 @@ import { useSettingsStore } from "@/store/useSettingsStore";
 import { useTaskStore } from "@/store/useTaskStore";
 import { useToastStore } from "@/store/useToastStore";
 import { PromptField } from "./PromptField";
+import { planInUse, shapeOf } from "./presets";
 import { SOURCES, TARGETS, withSource, withPrompt } from "./steps";
 import styles from "./comic.module.css";
-
-type Shape = "ltr" | "rtl" | "strip";
 
 export const Field = ({ label, help, children }: { label: string; help?: string; children: ReactNode }) => (
   <div className={styles.field}>
@@ -29,18 +28,16 @@ interface PickProps<T extends string> {
   label: string;
   value: T;
   options: ReadonlyArray<readonly [id: T, label: string]>;
-  disabled?: boolean;
   onChange: (value: T) => void;
 }
 
-function Pick<T extends string>({ label, value, options, disabled, onChange }: PickProps<T>) {
+function Pick<T extends string>({ label, value, options, onChange }: PickProps<T>) {
   return (
     <Field label={label}>
       <Select
         variant="field"
         aria-label={label}
         value={value}
-        disabled={disabled}
         onChange={({ target }) => onChange(target.value as T)}
       >
         {options.map(([id, name]) => (
@@ -53,63 +50,82 @@ function Pick<T extends string>({ label, value, options, disabled, onChange }: P
   );
 }
 
+type Choice = ComicLanguages & { shape: ComicShape };
+
 interface LanguagesProps {
-  value: ComicSettings;
-  /** Only a comic has a shape. */
-  withShape?: boolean;
-  disabled?: boolean;
-  onChange: (value: ComicSettings) => void;
+  value: Choice;
+  /** Whether the shape can be left to the program. */
+  canGuess?: boolean;
+  onChange: (value: Choice) => void;
 }
 
-export function Languages({ value, withShape = true, disabled, onChange }: LanguagesProps) {
+const useShapes = (): ReadonlyArray<readonly [ComicShape, string]> => {
+  const t = useMessages().comic;
+  return [
+    ["", t.auto],
+    ["ltr", t.ltr],
+    ["rtl", t.rtl],
+    ["strip", t.strip],
+  ];
+};
+
+export function Languages({ value, canGuess = false, onChange }: LanguagesProps) {
   const messages = useMessages();
   const t = messages.comic;
+  const shapes = useShapes();
+  const { source_language, target_language, shape } = value;
   const language = (id: Language) => [id, messages.language.options[id]] as const;
   return (
-    <div className={styles.options} data-tour="options">
+    <div className={styles.options}>
       <Pick
         label={t.source}
-        value={value.source_language}
+        value={source_language}
         options={SOURCES.map(language)}
-        disabled={disabled}
-        onChange={(source) => onChange({ ...value, ...withSource(value, source) })}
+        onChange={(source) => onChange({ ...withSource(value, source), shape })}
       />
       <Pick
         label={t.target}
-        value={value.target_language}
-        options={TARGETS.filter((id) => id !== value.source_language).map(language)}
-        disabled={disabled}
-        onChange={(target_language) => onChange({ ...value, target_language })}
+        value={target_language}
+        options={TARGETS.filter((id) => id !== source_language).map(language)}
+        onChange={(target) => onChange({ source_language, target_language: target, shape })}
       />
-      {withShape ? (
-        <Pick<Shape>
-          label={t.layout}
-          value={value.layout === "strip" ? "strip" : value.right_to_left ? "rtl" : "ltr"}
-          options={[
-            ["ltr", t.ltr],
-            ["rtl", t.rtl],
-            ["strip", t.strip],
-          ]}
-          disabled={disabled}
-          onChange={(shape) =>
-            onChange({ ...value, layout: shape === "strip" ? "strip" : "paged", right_to_left: shape === "rtl" })
-          }
-        />
-      ) : null}
+      <Pick
+        label={t.layout}
+        value={shape}
+        options={shapes.slice(canGuess ? 0 : 1)}
+        onChange={(next) => onChange({ source_language, target_language, shape: next })}
+      />
     </div>
   );
 }
 
-/** The plan with the model that will really be used, when none was chosen or the chosen one is gone. */
-export function usePlanInUse(chosen: ComicPlan): ComicPlan {
-  const { profiles, hydrate } = useModelProfilesStore();
+/** Tells which models a plan will really use, when one was not chosen or is gone. */
+export function useInUse(): (plan: ComicPlan) => ComicPlan {
+  const { profiles, imageModels, hydrated, hydrate } = useModelProfilesStore();
   const usual = useSettingsStore((state) => state.app.draft?.active_translation_model_id ?? null);
   useEffect(() => {
     void hydrate();
   }, [hydrate]);
-  const known = (id: string | null) => profiles.find((profile) => profile.id === id)?.id;
-  return { ...chosen, profile_id: known(chosen.profile_id) ?? known(usual) ?? profiles[0]?.id ?? "" };
+  return (plan) => (hydrated ? planInUse(plan, profiles, imageModels, usual) : plan);
 }
+
+/** What is in a preset, or what a comic is set to, in one line. */
+export function usePresetSummary(): (value: (Partial<ComicSettings> & Partial<Choice> & { plan: ComicPlan }) | null) => string {
+  const { options } = useMessages().language;
+  const shapes = useShapes();
+  const { profiles } = useModelProfilesStore();
+  const inUse = useInUse();
+  return (value) => {
+    if (!value?.source_language || !value.target_language) return "";
+    const shape = value.layout ? shapeOf(value as ComicSettings) : value.shape;
+    const model = profiles.find(({ id }) => id === inUse(value.plan).profile_id)?.display_name;
+    const languages = `${options[value.source_language]} → ${options[value.target_language]}`;
+    return [languages, shape && shapes.find(([id]) => id === shape)?.[1], model].filter(Boolean).join(" · ");
+  };
+}
+
+/** Where the models are set up. */
+export const goToModels = () => useTaskStore.getState().navigate({ module: "model", page: "general" });
 
 interface TranslationProps {
   plan: ComicPlan;
@@ -121,7 +137,6 @@ interface TranslationProps {
 export function TranslationChoice({ plan, target, onChange }: TranslationProps) {
   const t = useMessages().comic;
   const { profiles } = useModelProfilesStore();
-  const navigate = useTaskStore((state) => state.navigate);
   const latest = useRef(plan);
   latest.current = plan;
 
@@ -154,7 +169,7 @@ export function TranslationChoice({ plan, target, onChange }: TranslationProps) 
           variant="ghost"
           className={styles.soft}
           icon={<Plus size={16} />}
-          onClick={() => navigate({ module: "model", page: "general" })}
+          onClick={goToModels}
         >
           {t.addModel}
         </Button>

@@ -48,7 +48,33 @@ MODEL_FILES = {
         "https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml",
         "27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067",
     ),
+    "strokes/model.onnx": (
+        "https://huggingface.co/neavo/LGTextMask-ONNX/resolve/c70db9e3b6cb457b87e9fbe9e25aa95903ad0f90/model.onnx",
+        "f95983616e081b9450a81de62423370ec40e6255bd481540cbd4ca2502e74cb4",
+    ),
+    "fill/model.onnx": (
+        "https://huggingface.co/neavo/LGLaMa-ONNX/resolve/97975125bb845c568bddac5b1a6e4a390f6c0094/model.onnx",
+        "9c1c6ef2c6f680ed3646d75d24b3b345e9717fe97dfc0e53459f64f087a9423c",
+    ),
 }
+MIT_MODEL = "fill/model.onnx"
+MIT_LICENSE = """Unchanged file, MIT License:
+{source}
+Made from AnimeMangaInpainting (https://huggingface.co/dreMaz/AnimeMangaInpainting).
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated \
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the \
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit \
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the \
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE \
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR \
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR \
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
 SHIPPED_PACKAGES = ("onnxruntime", "numpy", "pillow", "pyinstaller")
 UNUSED_MODULES = ("PIL._avif", "PIL._webp", "PIL.ImageTk", "tkinter", "unittest", "pydoc")
 
@@ -142,7 +168,7 @@ def _collect_licenses(folder: Path) -> None:
     python_license = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
     if python_license.is_file():
         shutil.copyfile(python_license, folder / "python-LICENSE.txt")
-    sources = "\n".join(f"{name}: {url}" for name, (url, _) in MODEL_FILES.items())
+    sources = "\n".join(f"{name}: {url}" for name, (url, _) in MODEL_FILES.items() if name != MIT_MODEL)
     apache = next(
         file.locate()
         for package in distributions(path=_site_packages(WORK_DIR / "venv"))
@@ -151,6 +177,8 @@ def _collect_licenses(folder: Path) -> None:
     )
     text = Path(str(apache)).read_text(encoding="utf-8")
     (folder / "models.txt").write_text(f"Unchanged files, Apache License 2.0:\n{sources}\n\n{text}", encoding="utf-8")
+    mit = MIT_LICENSE.format(source=f"{MIT_MODEL}: {MODEL_FILES[MIT_MODEL][0]}")
+    (folder / "models-mit.txt").write_text(mit, encoding="utf-8")
 
 
 def _is_license(path: Path) -> bool:

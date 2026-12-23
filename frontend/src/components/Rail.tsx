@@ -100,6 +100,8 @@ function buildTree(messages: ReturnType<typeof useMessages>): {
         label: messages.rail.comic,
         children: [
           { page: "main", label: messages.pages.comic.main },
+          { page: "presets", label: messages.pages.comic.presets },
+          { page: "prompt", label: messages.pages.comic.prompt },
           { page: "settings", label: messages.pages.comic.settings },
         ],
       },

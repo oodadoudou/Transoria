@@ -6,11 +6,14 @@ import { IconButton } from "@/components/IconButton";
 import { Select } from "@/components/Select";
 import { format, useMessages } from "@/locales";
 import type { Messages } from "@/locales/types";
+import { useModelProfiles } from "@/store/useModelProfilesStore";
 import { useTaskStore } from "@/store/useTaskStore";
 import { useToastStore } from "@/store/useToastStore";
 import { DraftField } from "./DraftField";
 import { More } from "./More";
+import { Refused } from "./Refused";
 import { Speaker } from "./Speaker";
+import { canPaint } from "./presets";
 import { useEnvironment } from "./useEnvironment";
 import { useTextActions } from "./useTexts";
 import styles from "./comic.module.css";
@@ -99,9 +102,9 @@ export const isAskedFor = (item: ComicText): boolean => item.painting || item.qu
 export function RegionPanel({ comic, regions, everything, isMore, onMore }: RegionPanelProps) {
   const t = useMessages().comic;
   const { canRun, edit, redo, remove } = useTextActions(comic);
-  const [environment] = useEnvironment();
+  const { imageModels, hydrated } = useModelProfiles();
   const repaint = (wanted: ComicText[]) => {
-    if (!environment || environment.painter) return void redo(wanted, "patch");
+    if (!hydrated || canPaint(imageModels.find(({ id }) => id === comic.plan.painter))) return void redo(wanted, "patch");
     useToastStore.getState().push({
       variant: "warning",
       title: t.errors.no_image_model,
@@ -188,6 +191,7 @@ export function RegionPanel({ comic, regions, everything, isMore, onMore }: Regi
           ))}
         </ul>
       ) : null}
+      {isOne && region.refused && !isAskedFor(region) ? <Refused comic={comic} region={region} /> : null}
       {isOne ? (
         <>
           <div className={styles.field}>

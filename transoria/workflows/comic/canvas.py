@@ -93,6 +93,16 @@ def slot_box(slot: StripSlot) -> Box:
     return (slot.x, slot.y, slot.x + slot.page.width, slot.y + slot.page.height)
 
 
+def page_of(canvas: Canvas, box: Box) -> ComicPage:
+    """A text across a page cut belongs to the page that shows most of it."""
+
+    def shown(slot: StripSlot) -> int:
+        part = overlap(box, slot_box(slot))
+        return part[3] - part[1] if part else 0
+
+    return max(canvas.slots_in(box) or canvas.slots[:1], key=shown).page
+
+
 def shift(box: Box, dx: int, dy: int) -> Box:
     return (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
 

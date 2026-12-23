@@ -48,6 +48,7 @@ from transoria.workflows.comic.stages import (
     PainterBusy,
     PainterUnavailable,
     PictureNotAccepted,
+    PictureUnwelcome,
     Recognized,
     TextLine,
 )
@@ -429,7 +430,7 @@ def _paint(handler: Callable[[httpx.Request], httpx.Response], size: tuple[int, 
     async def go() -> Image.Image:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             painter = ArkPainter(client, "https://image.test/images/generations", "painter", "secret")
-            return await painter.remove_text(Image.new("RGB", size, "red"), "GRAB")
+            return await painter.remove_text(Image.new("RGB", size, "red"), "GRAB", (0, 30, size[0] // 2, size[1]))
 
     return asyncio.run(go())
 
@@ -453,13 +454,14 @@ def test_painter_sends_a_large_enough_picture_and_returns_the_original_size(size
     painted = _paint(answer, size)
     assert (painted.size, painted.getpixel((5, 5))) == (size, (0, 0, 255))
     assert (bodies[0]["size"], bodies[0]["watermark"], "GRAB" in str(bodies[0]["prompt"])) == (sent, False, True)
+    assert f"<bbox>0 {round(30000 / size[1])} 500 999</bbox>" in str(bodies[0]["prompt"])
     assert "secret" not in str(bodies)
 
 
 @pytest.mark.parametrize(
     ("response", "error"),
     [
-        (httpx.Response(400, text="InputImageSensitiveContentDetected"), ComicStageError),
+        (httpx.Response(400, text="InputImageSensitiveContentDetected"), PictureUnwelcome),
         (httpx.Response(200, json={"data": []}), ComicStageError),
         (httpx.Response(200, json={"data": [{"b64_json": "AAAA"}]}), ComicStageError),
         (httpx.Response(401, text="no"), PainterUnavailable),

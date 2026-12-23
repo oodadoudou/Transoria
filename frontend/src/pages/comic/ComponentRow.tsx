@@ -103,6 +103,7 @@ export function ComponentRow({ environment, onChange }: ComponentRowProps) {
                       </li>
                     ))}
                   </ul>
+                  <p>{t.manualHint}</p>
                   <Button
                     variant="ghost"
                     className={styles.soft}

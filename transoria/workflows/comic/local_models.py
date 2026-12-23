@@ -63,13 +63,14 @@ class LocalModel:
         self._log: IO[bytes] | None = None
         self.peak_memory_mb = 0
 
-    def ask(self, image: Image.Image) -> object:
+    def ask(self, image: Image.Image, mask: Image.Image | None = None) -> object:
         process = self._started()
         assert process.stdin is not None
         picture = image.convert("RGB")
-        header = json.dumps({"width": picture.width, "height": picture.height}).encode()
+        header = json.dumps({"width": picture.width, "height": picture.height, "mask": mask is not None}).encode()
+        marked = mask.tobytes() if mask else b""
         try:
-            process.stdin.write(len(header).to_bytes(4, "big") + header + picture.tobytes())
+            process.stdin.write(len(header).to_bytes(4, "big") + header + picture.tobytes() + marked)
             process.stdin.flush()
         except OSError as exc:
             raise self._stopped() from exc
@@ -80,7 +81,7 @@ class LocalModel:
         if self.peak_memory_mb > self._component.max_memory_mb:
             self.release()
             raise ComponentError(f"The image component used {self.peak_memory_mb} MB, over its limit")
-        return reply["result"]
+        return reply["picture"] if "picture" in reply else reply["result"]
 
     def release(self) -> None:
         process, self._process = self._process, None
@@ -139,13 +140,16 @@ class LocalModel:
         watchdog.start()
         try:
             head = process.stdout.read(4)
-            body = process.stdout.read(int.from_bytes(head, "big")) if len(head) == 4 else b""
-        finally:
-            watchdog.cancel()
-        try:
-            return dict(json.loads(body))
+            reply = json.loads(process.stdout.read(int.from_bytes(head, "big")) if len(head) == 4 else b"")
+            if not (made := reply.get("picture")):
+                return dict(reply)
+            size = (made["width"], made["height"])
+            pixels = process.stdout.read(size[0] * size[1] * len(made["mode"]))
+            return {**reply, "picture": Image.frombytes(made["mode"], size, pixels)}
         except ValueError as exc:
             raise self._stopped() from exc
+        finally:
+            watchdog.cancel()
 
 
 class LocalDetector(LocalModel):

@@ -25,11 +25,11 @@ export function ComicPage() {
 
   const book = comic ? shownBook(comic, wantedBook) : null;
   const bookId = book?.id;
-  // The screens for one book see only its pages.
+  // After the first screen there are only the pages that are translated, and for one book only its own.
+  const all = useMemo(() => comic && { ...comic, pages: comic.pages.filter((page) => page.state === "on") }, [comic]);
   const view = useMemo(
-    () =>
-      comic && bookId !== undefined ? { ...comic, pages: comic.pages.filter((page) => page.book === bookId) } : comic,
-    [comic, bookId],
+    () => (all && bookId !== undefined ? { ...all, pages: all.pages.filter((page) => page.book === bookId) } : all),
+    [all, bookId],
   );
   const viewKey = `${taskId}\n${bookId ?? ""}`;
   const open = comic ? reachable(comic) : [];
@@ -78,7 +78,7 @@ export function ComicPage() {
       {comic === null && !returning ? <Home /> : null}
       {comic && screen === "confirm" ? <Setup key={comic.task_id} comic={comic} /> : null}
       {view && screen === "texts" ? <Texts key={viewKey} comic={view} book={book} /> : null}
-      {comic && screen === "terms" ? <Terms key={comic.task_id} comic={comic} /> : null}
+      {all && screen === "terms" ? <Terms key={all.task_id} comic={all} /> : null}
       {view && screen === "translation" ? <Translation key={viewKey} comic={view} book={book} /> : null}
       {comic && screen === "export" ? <Export key={comic.task_id} comic={comic} /> : null}
       {returning ? null : <Tour screen={comic ? screen : "home"} replay={replay} />}

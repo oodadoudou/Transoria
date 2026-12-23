@@ -1,4 +1,4 @@
-import type { ComicLanguages, ComicPlan, ComicSettings, ComicSnapshot, ComicStage, ComicStep, Language, PromptKind } from "@/bridge";
+import type { ComicLanguages, ComicPlan, ComicSnapshot, ComicStage, ComicStep, Language, PromptKind } from "@/bridge";
 
 export type ComicScreen = "confirm" | "texts" | "terms" | "translation" | "export";
 export type ComicResult = Exclude<ComicScreen, "confirm" | "export">;
@@ -15,27 +15,8 @@ export const withSource = ({ target_language }: ComicLanguages, source: Language
   target_language: target_language === source ? (TARGETS.find((id) => id !== source) ?? target_language) : target_language,
 });
 
-/** The settings of a comic, or what it would start with. */
-export const settingsOf = (comic: Pick<ComicSnapshot, "settings" | "suggested" | "layout">): ComicSettings =>
-  comic.settings ?? {
-    source_language: comic.suggested?.source_language ?? "kr",
-    target_language: comic.suggested?.target_language ?? "zh",
-    layout: comic.layout,
-    right_to_left: false,
-  };
-
 /** The stages that work for the translation. */
 export const HELPERS = ["read", "story", "terms"] as const satisfies readonly ComicStage[];
-
-/** The steps beside the translation that do not go the usual way. */
-export const ownStages = (plan: ComicPlan, canPaint: boolean): ComicStep[] => [
-  ...HELPERS.filter((stage) => {
-    const { profile_id, prompt_id } = plan.stages[stage];
-    return profile_id !== "" || (prompt_id !== "" && !prompt_id.startsWith("default-"));
-  }),
-  ...(plan.check && plan.check_model === "" ? [] : (["check"] as const)),
-  ...(canPaint && plan.paint ? (["paint"] as const) : []),
-];
 
 /** The usual prompt; it is English when the app or the translation is. */
 export const usualPrompt = (kind: PromptKind, locale: string, target: Language): string =>

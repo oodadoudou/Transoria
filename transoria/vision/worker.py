@@ -1,7 +1,8 @@
 """Runs one local image model in its own process.
 
 Started by path with the image component's Python, so it must not import the main program.
-Request: length-prefixed JSON {width, height}, then raw RGB bytes. Reply: length-prefixed JSON.
+Request: length-prefixed JSON {width, height, mask}, then raw RGB bytes and, if `mask`, one byte for each pixel.
+Reply: length-prefixed JSON; one with `picture` {width, height, mode} is followed by its raw bytes.
 """
 
 from __future__ import annotations
@@ -29,13 +30,18 @@ def main() -> None:
     task, model = sys.argv[1], Path(sys.argv[2])
     source, reply = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr
-    run = {"detect": Detector, "recognize": LineReader}[task](model)
+    run = {"detect": Detector, "recognize": LineReader, "strokes": Strokes, "fill": Filler}[task](model)
     _send(reply, {"ready": True})
     while (request := _receive(source)) is not None:
         try:
-            pixels = source.read(request["width"] * request["height"] * 3)
-            picture = np.frombuffer(pixels, np.uint8).reshape(request["height"], request["width"], 3)
-            _send(reply, {"result": run(picture), "memory_mb": _memory_mb()})
+            size = request["height"], request["width"]
+            given = [_pixels(source, *size, 3), *([_pixels(source, *size, 1)] if request.get("mask") else [])]
+            result = run(*given)
+            if isinstance(result, np.ndarray):
+                made = {"width": result.shape[1], "height": result.shape[0], "mode": "RGB" if result.ndim == 3 else "L"}
+                _send(reply, {"picture": made, "memory_mb": _memory_mb()}, result.tobytes())
+            else:
+                _send(reply, {"result": result, "memory_mb": _memory_mb()})
         except Exception as exc:  # onnxruntime errors share no other base class
             _send(reply, {"error": f"{type(exc).__name__}: {exc}"})
 
@@ -80,6 +86,36 @@ class LineReader:
         tensor[0, :, :, :width] = values.transpose(2, 0, 1)
         (scores,) = self._session.run(None, {self._input: tensor})
         return decode(scores[0], self._characters)
+
+
+class Strokes:
+    """How surely each pixel belongs to the letters in the marked place. Sides are multiples of 32."""
+
+    def __init__(self, model: Path) -> None:
+        self._session = _session(model)
+
+    def __call__(self, picture: np.ndarray, place: np.ndarray) -> np.ndarray:
+        (found,) = self._session.run(None, {"input": np.concatenate([_tensor(picture), _tensor(place)], 1)})
+        return _levels(found[0, 0])
+
+
+class Filler:
+    """Draws what the marked pixels cover, from what is around them. Sides are multiples of 64."""
+
+    def __init__(self, model: Path) -> None:
+        self._session = _session(model)
+
+    def __call__(self, picture: np.ndarray, holes: np.ndarray) -> np.ndarray:
+        (filled,) = self._session.run(None, {"image": _tensor(picture), "mask": _tensor(holes)})
+        return _levels(filled[0].transpose(1, 2, 0))
+
+
+def _tensor(pixels: np.ndarray) -> np.ndarray:
+    return (np.asarray(pixels, np.float32) / 255).transpose(2, 0, 1)[None]
+
+
+def _levels(values: np.ndarray) -> np.ndarray:
+    return (values * 255).clip(0, 255).round().astype(np.uint8)
 
 
 def decode(scores: np.ndarray, characters: list[str]) -> tuple[str, float]:
@@ -162,14 +198,18 @@ def _memory_mb() -> int:
     return peak // (2**20 if sys.platform == "darwin" else 2**10)
 
 
+def _pixels(source: BinaryIO, height: int, width: int, channels: int) -> np.ndarray:
+    return np.frombuffer(source.read(height * width * channels), np.uint8).reshape(height, width, channels)
+
+
 def _receive(source: BinaryIO) -> dict[str, int] | None:
     head = source.read(4)
     return json.loads(source.read(int.from_bytes(head, "big"))) if len(head) == 4 else None
 
 
-def _send(reply: BinaryIO, message: dict[str, object]) -> None:
+def _send(reply: BinaryIO, message: dict[str, object], pixels: bytes = b"") -> None:
     data = json.dumps(message).encode()
-    reply.write(len(data).to_bytes(4, "big") + data)
+    reply.write(len(data).to_bytes(4, "big") + data + pixels)
     reply.flush()
 
 

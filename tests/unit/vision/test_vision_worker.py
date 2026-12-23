@@ -63,3 +63,31 @@ def test_repeated_letters_need_a_gap_between_them() -> None:
     scores = np.zeros((6, 4))
     scores[range(6), [1, 1, 0, 1, 2, 0]] = 0.9
     assert worker.decode(scores, ["", "A", "B", " "]) == ("AAB", pytest.approx(0.9))
+
+
+class _Session:
+    """Answers with what it was given, brighter than white in the first pixel."""
+
+    def run(self, _: None, given: dict[str, np.ndarray]) -> tuple[np.ndarray]:
+        self.given = given
+        answer = (given["image"] if "image" in given else given["input"][:, 3:]).copy()
+        answer[..., 0, 0] = 1.2
+        return (answer,)
+
+
+@pytest.mark.parametrize(("task", "shape"), [("Strokes", (32, 64)), ("Filler", (32, 64, 3))])
+def test_a_marked_picture_is_put_the_way_the_models_take_it(
+    monkeypatch: pytest.MonkeyPatch, task: str, shape: tuple[int, ...]
+) -> None:
+    session = _Session()
+    monkeypatch.setattr(worker, "_session", lambda model: session)
+    picture = np.random.default_rng(1).integers(0, 256, (32, 64, 3), np.uint8)
+    marks = np.zeros((32, 64, 1), np.uint8)
+    marks[4:9, 5:20] = 255
+    answer = getattr(worker, task)(Path("model"))(picture, marks)
+    expected = (marks[..., 0] if task == "Strokes" else picture).copy()
+    expected[0, 0] = 255
+    assert answer.shape == shape and answer.dtype == np.uint8 and (answer == expected).all()
+    given = np.concatenate(list(session.given.values()), 1)
+    assert given.shape == (1, 4, 32, 64) and given.dtype == np.float32
+    assert (given[0, 3] == marks[..., 0] / 255).all() and given[0, :3].max() <= 1

@@ -16,12 +16,12 @@ import styles from "./PromptConfigPage.module.css";
 interface PromptConfigPageProps {
   kind: PromptKind;
   stageSwitch: ReactNode;
+  /** False when something else says which prompt is used, so none is marked here. */
+  isChosenHere?: boolean;
 }
 
 function defaultPromptId(kind: PromptKind, locale: string): string {
-  if (kind === "glossary_review") return `default-glossary-review-${locale}`;
-  if (kind === "translation_review") return `default-translation-review-${locale}`;
-  return `default-${kind}-${locale}`;
+  return `default-${kind.replace("_", "-")}-${locale}`;
 }
 
 type ModalState =
@@ -29,7 +29,7 @@ type ModalState =
   | { mode: "edit"; presetId: string }
   | null;
 
-export function PromptConfigPage({ kind, stageSwitch }: PromptConfigPageProps) {
+export function PromptConfigPage({ kind, stageSwitch, isChosenHere = true }: PromptConfigPageProps) {
   const messages = useMessages();
   const { prompt: p } = messages;
   const store = usePromptPresets(kind);
@@ -90,7 +90,7 @@ export function PromptConfigPage({ kind, stageSwitch }: PromptConfigPageProps) {
         subtitle={p.pageSub}
         titleExtra={
           <>
-            {activeSummary ? (
+            {activeSummary && isChosenHere ? (
               <Button
                 variant="ghost"
                 icon={<Copy size={16} />}
@@ -131,11 +131,11 @@ export function PromptConfigPage({ kind, stageSwitch }: PromptConfigPageProps) {
                 badge={
                   preset.is_system
                     ? messages.rowMenu.systemBadge
-                    : isActive
+                    : isActive && isChosenHere
                       ? messages.workflowPresets.activeBadge
                       : p.badgeCustom
                 }
-                selected={isActive}
+                selected={isChosenHere ? isActive : undefined}
                 onSelect={() => void store.selectActive(kind, preset.id)}
                 onEdit={() =>
                   setModalState({ mode: "edit", presetId: preset.id })

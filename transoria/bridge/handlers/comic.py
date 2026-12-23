@@ -27,7 +27,11 @@ def register(router: BridgeRouter, *, service: ComicService) -> None:
         return service.configure(expect_string(payload, "task_id"), _mapping(payload, "settings"))
 
     def plan(payload: Payload) -> Mapping[str, object]:
-        return service.plan(expect_string(payload, "task_id"), _mapping(payload, "plan"))
+        preset_id = expect_string(payload, "preset_id") if payload.get("preset_id") else ""
+        return service.plan(expect_string(payload, "task_id"), _mapping(payload, "plan"), preset_id)
+
+    def save_preset(payload: Payload) -> Mapping[str, object]:
+        return service.save_preset(expect_string(payload, "id", allow_empty=True), _mapping(payload, "preset"))
 
     def export(payload: Payload) -> Mapping[str, object]:
         folder = payload.get("folder") or ""
@@ -45,6 +49,13 @@ def register(router: BridgeRouter, *, service: ComicService) -> None:
     def choose_books(payload: Payload) -> Mapping[str, object]:
         return service.choose_books(expect_string(payload, "task_id"), _texts(payload, "books"))
 
+    def skip_pages(payload: Payload) -> Mapping[str, object]:
+        task_id, state = expect_string(payload, "task_id"), expect_string(payload, "state")
+        return service.skip_pages(task_id, _texts(payload, "paths"), state)
+
+    def book_pages(payload: Payload) -> Mapping[str, object]:
+        return service.book_pages(expect_string(payload, "task_id"), expect_string(payload, "book"))
+
     def in_book(method):
         return lambda payload: method(expect_string(payload, "task_id"), _book(payload))
 
@@ -52,11 +63,16 @@ def register(router: BridgeRouter, *, service: ComicService) -> None:
         return service.page(expect_string(payload, "task_id"), expect_string(payload, "path"))
 
     def picture(payload: Payload) -> Mapping[str, object]:
-        width = payload.get("width", 1200)
-        if type(width) is not int:
-            raise BridgeError.invalid_argument("width must be a number.", field="width")
         task_id, path = expect_string(payload, "task_id"), expect_string(payload, "path")
-        return service.picture(task_id, path, payload.get("result") is True, width)
+        return service.picture(task_id, path, payload.get("result") is True, _width(payload))
+
+    def refused_picture(payload: Payload) -> Mapping[str, object]:
+        (region,) = _regions({"regions": [payload.get("region")]})
+        return service.refused_picture(expect_string(payload, "task_id"), *region, _width(payload))
+
+    def use_refused(payload: Payload) -> Mapping[str, object]:
+        (region,) = _regions({"regions": [payload.get("region")]})
+        return service.use_refused(expect_string(payload, "task_id"), *region)
 
     def edit(payload: Payload) -> Mapping[str, object]:
         return service.edit(expect_string(payload, "task_id"), _regions(payload), _mapping(payload, "changes"))
@@ -115,19 +131,18 @@ def register(router: BridgeRouter, *, service: ComicService) -> None:
         return service.request_log(expect_string(payload, "task_id"), limit, offset, "" if status == "all" else status)
 
     router.register("comic.environment", lambda payload: service.environment())
-    router.register(
-        "comic.set_image_model",
-        lambda payload: service.set_image_model(expect_string(payload, "profile_id", allow_empty=True)),
-    )
     router.register("comic.component_install", install_component)
     router.register("comic.component_cancel", lambda payload: service.cancel_component())
     router.register("comic.open", open_comic)
     router.register("comic.made_from", lambda payload: service.made_from(_texts(payload, "paths")))
     router.register("comic.choose_books", choose_books)
+    router.register("comic.skip_pages", skip_pages)
+    router.register("comic.book_pages", book_pages)
     router.register("comic.list", lambda payload: service.list_jobs())
     router.register("comic.configure", configure)
-    router.register("comic.defaults", lambda payload: service.defaults())
-    router.register("comic.set_defaults", lambda payload: service.set_defaults(_mapping(payload, "defaults")))
+    router.register("comic.presets", lambda payload: service.presets())
+    router.register("comic.save_preset", save_preset)
+    router.register("comic.delete_preset", lambda payload: service.delete_preset(expect_string(payload, "id")))
     router.register("comic.plan", plan)
     router.register(
         "comic.remember", lambda payload: service.remember(expect_string(payload, "task_id"), _mapping(payload, "place"))
@@ -148,6 +163,8 @@ def register(router: BridgeRouter, *, service: ComicService) -> None:
     router.register("comic.read_request_events", request_log)
     router.register("comic.page", page)
     router.register("comic.picture", picture)
+    router.register("comic.refused_picture", refused_picture)
+    router.register("comic.use_refused", use_refused)
     router.register("comic.edit", edit)
     router.register("comic.replace_texts", replace_texts)
     router.register("comic.undo_replace", on_task(service.undo_replace))
@@ -166,6 +183,13 @@ def _regions(payload: Payload) -> list[tuple[str, str]]:
     if not all(isinstance(region, Mapping) for region in regions):
         raise BridgeError.invalid_argument("regions must be a list of regions.", field="regions")
     return [(expect_string(region, "canvas_id", allow_empty=True), expect_string(region, "region_id")) for region in regions]
+
+
+def _width(payload: Payload) -> int:
+    width = payload.get("width", 1200)
+    if type(width) is not int:
+        raise BridgeError.invalid_argument("width must be a number.", field="width")
+    return width
 
 
 def _entries(payload: Payload) -> list[Mapping[str, object]]:

@@ -120,6 +120,15 @@ def open_book(kind: str, path: Path, directory: Path, *, is_flat: bool = False) 
     return open_comic_folder(known.pages)
 
 
+def is_unpacked(kind: str, directory: Path) -> bool:
+    if kind == FOLDER:
+        return False
+    try:
+        return (_pdf_tools().load_comic_pdf(directory) if kind == PDF else load_comic_epub(directory)) is not None
+    except ComicFolderError:
+        return False
+
+
 def kept_pages(kind: str, directory: Path) -> tuple[int, ...]:
     book = _pdf_tools().load_comic_pdf(directory) if kind == PDF else None
     return book.kept if book else ()

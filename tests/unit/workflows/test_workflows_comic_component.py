@@ -23,14 +23,20 @@ from transoria.workflows.comic.component import MANIFEST, MODELS, PROGRAM, Compo
 WORKER = f"""#!{sys.executable}
 import json, sys
 source, reply = sys.stdin.buffer, sys.stdout.buffer
-def send(message):
+def send(message, pixels=b""):
     data = json.dumps(message).encode()
-    reply.write(len(data).to_bytes(4, "big") + data); reply.flush()
+    reply.write(len(data).to_bytes(4, "big") + data + pixels); reply.flush()
 send({{"ready": True}})
 while len(head := source.read(4)) == 4:
     size = json.loads(source.read(int.from_bytes(head, "big")))
-    source.read(size["width"] * size["height"] * 3)
-    send({{"result": [], "memory_mb": 1}})
+    count = size["width"] * size["height"]
+    pixels = source.read(count * 3)
+    marks = source.read(count) if size["mask"] else b""
+    if sys.argv[1] in ("strokes", "fill"):
+        made = {{"width": size["width"], "height": size["height"], "mode": "L" if sys.argv[1] == "strokes" else "RGB"}}
+        send({{"picture": made, "memory_mb": 1}}, marks if sys.argv[1] == "strokes" else pixels)
+    else:
+        send({{"result": [], "memory_mb": 1}})
 """
 
 
@@ -242,10 +248,20 @@ def test_pressing_twice_downloads_once(installer: Callable[..., ComponentInstall
     assert server.starts == [0]
 
 
+@pytest.mark.parametrize(
+    "worker",
+    [
+        "#!/bin/sh\nexit 1\n",
+        *(
+            WORKER.replace("import json, sys\n", f"import json, sys\nif sys.argv[1] == '{task}': sys.exit(1)\n")
+            for task in ("detect", "recognize", "strokes", "fill")
+        ),
+    ],
+)
 def test_a_program_that_does_not_run_is_not_installed(
-    installer: Callable[..., ComponentInstaller], server: Server, tmp_path: Path
+    installer: Callable[..., ComponentInstaller], server: Server, tmp_path: Path, worker: str
 ) -> None:
-    server.data = _archive(tmp_path / "broken", "#!/bin/sh\nexit 1\n")
+    server.data = _archive(tmp_path / "broken", worker)
     first = installer()
     first.install()
     state = _settled(first)

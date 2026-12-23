@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import shutil
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -22,6 +23,7 @@ from transoria.formats.comic_books import (
     export_book,
     find_books,
     free_name,
+    is_unpacked,
     kept_pages,
     open_book,
 )
@@ -38,6 +40,7 @@ PICTURES = "pictures"
 PICTURES_ID = ":pictures"
 _STAGING = re.compile(r"\.cmx-[0-9a-f]{8}(\.pdf|\.epub)?")
 _ABANDONED_SECONDS = 24 * 3600
+_UNPACKING = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,11 @@ def chosen_of(record: TaskRecord) -> tuple[str, ...]:
     return tuple(record.metadata.get("chosen", []))
 
 
+def skipped_of(record: TaskRecord) -> dict[str, str]:
+    """Pages that stay as they are: `off` ones are still listed, `removed` ones are not."""
+    return dict(record.metadata.get("skipped", {}))
+
+
 def with_errors(books: Sequence[Book], errors: Mapping[str, str]) -> list[dict[str, object]]:
     return [asdict(replace(book, error=errors.get(book.id, book.error))) for book in books]
 
@@ -123,13 +131,9 @@ def prepare_books(
         if should_stop():
             return None
         report("open", index, len(new))
-        directory = unpack_dir(task_dir, book.id)
-        # Left behind by a run that was cut short.
-        shutil.rmtree(directory, ignore_errors=True)
         try:
-            folder = _open(book, source, task_dir)
+            folder = look_into(book, source, task_dir)
         except ComicFolderError as error:
-            shutil.rmtree(directory, ignore_errors=True)
             errors[book.id] = error_code(error)
             continue
         ComicProject.add_book(project.directory, book.id, folder)
@@ -141,10 +145,19 @@ def is_missing(book: Book, record: TaskRecord, project: ComicProject) -> bool:
     return book.id in chosen_of(record) and not known and not book.error
 
 
-def _open(book: Book, source: Path, task_dir: Path) -> ComicFolder:
+def look_into(book: Book, source: Path, task_dir: Path) -> ComicFolder:
     if book.kind == PICTURES:
         return open_book(FOLDER, task_dir / PICTURES, task_dir, is_flat=True)
-    return open_book(book.kind, source / book.id, unpack_dir(task_dir, book.id), is_flat=True)
+    directory = unpack_dir(task_dir, book.id)
+    with _UNPACKING:
+        if not is_unpacked(book.kind, directory):
+            # Left behind by a run that was cut short.
+            shutil.rmtree(directory, ignore_errors=True)
+        try:
+            return open_book(book.kind, source / book.id, directory, is_flat=True)
+        except ComicFolderError:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
 
 
 def kept_in(book: Book, task_dir: Path) -> tuple[int, ...]:

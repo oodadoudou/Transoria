@@ -1,14 +1,17 @@
 import { useState } from "react";
-import { Pencil } from "lucide-react";
+import { Pencil, Plus } from "lucide-react";
 import type { ComicPlan, ComicStage, ComicStagePlan, Language, PromptKind, PromptPresetBody } from "@/bridge";
+import { Button } from "@/components/Button";
+import { HelpTip } from "@/components/HelpTip";
 import { IconButton } from "@/components/IconButton";
 import { PromptPresetModal } from "@/components/PromptPresetModal";
 import { Select } from "@/components/Select";
 import { format, useI18n, useMessages } from "@/locales";
 import { useModelProfilesStore } from "@/store/useModelProfilesStore";
 import { usePromptPresets } from "@/store/usePromptPresetsStore";
-import { More } from "./More";
-import { HELPERS, ownStages, STAGES, usualPrompt } from "./steps";
+import { goToModels } from "./Choices";
+import { canPaint } from "./presets";
+import { HELPERS, STAGES, usualPrompt } from "./steps";
 import styles from "./comic.module.css";
 
 const OFF = "-";
@@ -110,44 +113,78 @@ function StagePrompt({ stage, kind, value, target, onChange }: Omit<PromptPickPr
 interface StagesProps {
   plan: ComicPlan;
   target: Language;
-  painter: string | null;
+  /** The translation itself is one of the rows too. */
+  withTranslation?: boolean;
   onChange: (plan: ComicPlan) => void;
+  onAddModel?: () => void;
 }
 
-/** The steps beside the translation itself, and where to stop for a look. */
-export function StageRows({ plan, target: language, painter, onChange }: StagesProps) {
+/** What each step works with, and where to stop for a look. */
+export function StageRows({ plan, target: language, withTranslation = false, onChange, onAddModel = goToModels }: StagesProps) {
   const t = useMessages().comic;
-  const { profiles } = useModelProfilesStore();
+  const { profiles, imageModels } = useModelProfilesStore();
   const change = (stage: ComicStage, part: Partial<ComicStagePlan>) =>
     onChange({ ...plan, stages: { ...plan.stages, [stage]: { ...plan.stages[stage], ...part } } });
-  const models = profiles.map((profile) => (
-    <option key={profile.id} value={profile.id}>
-      {profile.display_name}
-    </option>
-  ));
+  const named = (all: typeof profiles) =>
+    all.map((profile) => (
+      <option key={profile.id} value={profile.id}>
+        {profile.display_name}
+      </option>
+    ));
+  const models = named(profiles);
+  const add = (label: string) => (
+    <Button variant="ghost" className={styles.soft} icon={<Plus size={16} />} onClick={onAddModel}>
+      {label}
+    </Button>
+  );
+  const promptOf = (stage: ComicStage) => {
+    const kind = GUIDES[stage];
+    return kind ? (
+      <StagePrompt
+        stage={stage}
+        kind={kind}
+        value={plan.stages[stage].prompt_id}
+        target={language}
+        onChange={(id) => change(stage, { prompt_id: id })}
+      />
+    ) : null;
+  };
+  const painter = imageModels.find(({ id }) => id === plan.painter);
   return (
     <div className={styles.stages}>
-      {HELPERS.map((stage) => {
-        const { profile_id, prompt_id } = plan.stages[stage];
-        const kind = GUIDES[stage];
-        return (
-          <div key={stage} className={styles.stage}>
-            <span>{t.stages[stage]}</span>
+      {withTranslation ? (
+        <div className={styles.stage}>
+          <span>{t.stages.translate}</span>
+          {profiles.length > 0 ? (
             <Select
               variant="field"
-              aria-label={`${t.stages[stage]} ${t.planModel}`}
-              value={profile_id}
-              onChange={({ target }) => change(stage, { profile_id: target.value })}
+              aria-label={t.model}
+              value={plan.profile_id}
+              onChange={({ target }) => onChange({ ...plan, profile_id: target.value })}
             >
-              <option value="">{t.sameModel}</option>
               {models}
             </Select>
-            {kind ? (
-              <StagePrompt stage={stage} kind={kind} value={prompt_id} target={language} onChange={(id) => change(stage, { prompt_id: id })} />
-            ) : null}
-          </div>
-        );
-      })}
+          ) : (
+            add(t.addModel)
+          )}
+          {promptOf("translate")}
+        </div>
+      ) : null}
+      {HELPERS.map((stage) => (
+        <div key={stage} className={styles.stage}>
+          <span>{t.stages[stage]}</span>
+          <Select
+            variant="field"
+            aria-label={`${t.stages[stage]} ${t.planModel}`}
+            value={plan.stages[stage].profile_id}
+            onChange={({ target }) => change(stage, { profile_id: target.value })}
+          >
+            <option value="">{t.sameModel}</option>
+            {models}
+          </Select>
+          {promptOf(stage)}
+        </div>
+      ))}
       <div className={styles.stage}>
         <span>{t.stages.check}</span>
         <Select
@@ -163,20 +200,36 @@ export function StageRows({ plan, target: language, painter, onChange }: StagesP
           {models}
         </Select>
       </div>
-      {painter ? (
-        <div className={styles.stage}>
-          <span>{t.stages.paint}</span>
+      <div className={styles.stage}>
+        <span className={styles.label}>
+          {t.stages.paint}
+          <HelpTip>{t.painterTip}</HelpTip>
+        </span>
+        {imageModels.length > 0 ? (
           <Select
             variant="field"
             aria-label={t.painter}
+            value={painter?.id ?? ""}
+            onChange={({ target }) => onChange({ ...plan, painter: target.value, paint: plan.paint && target.value !== "" })}
+          >
+            <option value="">{t.noPainter}</option>
+            {named(imageModels)}
+          </Select>
+        ) : (
+          add(t.addPainter)
+        )}
+        {canPaint(painter) ? (
+          <Select
+            variant="field"
+            aria-label={t.paintWhen}
             value={plan.paint ? "on" : "off"}
             onChange={({ target }) => onChange({ ...plan, paint: target.value === "on" })}
           >
-            <option value="off">{t.noPainter}</option>
-            <option value="on">{painter}</option>
+            <option value="off">{t.paintByHand}</option>
+            <option value="on">{t.paintAlways}</option>
           </Select>
-        </div>
-      ) : null}
+        ) : null}
+      </div>
       <div className={styles.stage} role="group" aria-label={t.planPause}>
         <span>{t.planPause}</span>
         <div className={styles.stops}>
@@ -192,26 +245,6 @@ export function StageRows({ plan, target: language, painter, onChange }: StagesP
           ))}
         </div>
       </div>
-    </div>
-  );
-}
-
-/** The same behind one line that says what is set in there. */
-export function Stages(props: StagesProps) {
-  const { plan, painter } = props;
-  const t = useMessages().comic;
-  const [isOpen, setIsOpen] = useState(false);
-  const own = ownStages(plan, painter !== null).map((step) => t.stages[step]);
-  const stops = STAGES.filter((stage) => plan.stages[stage].pause).map((stage) => t.stages[stage]);
-  const summary = [
-    own.length > 0 ? format(t.ownStages, { names: own.join(t.pageJoiner) }) : "",
-    stops.length > 0 ? format(t.stopsAfter, { names: stops.join(t.pageJoiner) }) : "",
-  ];
-  return (
-    <div data-tour="plan">
-      <More label={t.plan} summary={summary.filter(Boolean).join(" · ")} isOpen={isOpen} onToggle={setIsOpen}>
-        <StageRows {...props} />
-      </More>
     </div>
   );
 }
