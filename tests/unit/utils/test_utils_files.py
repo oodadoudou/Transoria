@@ -1,5 +1,6 @@
 import errno
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,10 @@ def test_publish_no_clobber(tmp_path, monkeypatch, fallback, existing):
     assert source.read_bytes() == b"new content"
 
 
-@pytest.mark.parametrize("competing", [False, True])
+@pytest.mark.parametrize(
+    "competing",
+    [False, pytest.param(True, marks=pytest.mark.skipif(sys.platform == "win32", reason="an open file cannot be replaced"))],
+)
 def test_failed_copy_only_removes_owned_output(tmp_path, monkeypatch, competing):
     source, output = tmp_path / "candidate", tmp_path / "output"
     source.write_bytes(b"new content")

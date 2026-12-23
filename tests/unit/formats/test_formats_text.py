@@ -16,7 +16,7 @@ class TextDocumentTests(TestCase):
     def test_parse_txt_file_preserves_lines_and_blank_lines(self) -> None:
         with TemporaryDirectory() as temp_dir:
             source = Path(temp_dir) / "novel.txt"
-            source.write_text("첫 줄\n\n  둘째 줄  \n", encoding="utf-8")
+            source.write_text("첫 줄\n\n  둘째 줄  \n", encoding="utf-8", newline="")
 
             document = parse_txt_file(source)
 
@@ -186,3 +186,18 @@ class DecodeTextBytesChardetFailureTests(TestCase):
             text, _encoding = decode_text_bytes("안녕".encode("cp949"))
 
         self.assertEqual(text, "안녕")
+
+
+def test_written_files_keep_the_line_ends_of_the_source(tmp_path):
+    source = tmp_path / "novel.txt"
+    source.write_bytes("하나\r\n\r\n둘\n셋".encode())
+    document = parse_txt_file(source)
+    languages = {"target_language": Language.CHINESE_SIMPLIFIED}
+
+    translated = write_translated_txt(document, {0: "一", 2: "二", 3: "三"}, tmp_path / "out", **languages)
+    bilingual = write_bilingual_txt(
+        document, {0: "一", 2: "二", 3: "三"}, tmp_path / "out", source_language=Language.KOREAN, **languages
+    )
+
+    assert translated.read_bytes() == "一\r\n\r\n二\n三".encode()
+    assert bilingual.read_bytes() == "하나\r\n一\r\n\r\n둘\n二\n셋三".encode()

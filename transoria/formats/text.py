@@ -207,7 +207,7 @@ def write_translated_txt(
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / translated_filename(document.path, target_language)
     normalized = _normalize_translations(translations, target_language)
-    output_path.write_text(_render_translated(document, normalized), encoding="utf-8")
+    output_path.write_text(_render_translated(document, normalized), encoding="utf-8", newline="")
     return output_path
 
 
@@ -233,6 +233,7 @@ def write_bilingual_txt(
     output_path.write_text(
         _render_bilingual(document, normalized, dedup_when_same=dedup_when_same),
         encoding="utf-8",
+        newline="",
     )
     return output_path
 

@@ -365,7 +365,7 @@ def _merge_text_files(sources: list[Path], output: Path) -> dict[str, object]:
                 "warnings": [],
             }
         )
-    output.write_text("\n\n".join(piece for piece in pieces if piece) + "\n", encoding="utf-8")
+    output.write_text("\n\n".join(piece for piece in pieces if piece) + "\n", encoding="utf-8", newline="")
     return {
         "merged_files": len(sources),
         "skipped_files": 0,

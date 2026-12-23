@@ -9,7 +9,8 @@ from pathlib import Path
 from transoria.utils.paths import long_path, normalize_path_key
 
 
-def test_long_path_is_noop_on_non_windows() -> None:
+def test_long_path_is_noop_on_non_windows(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     short = Path("/tmp/short")
     long_dir = Path("/tmp/" + "a" * 300)
     assert long_path(short) == short

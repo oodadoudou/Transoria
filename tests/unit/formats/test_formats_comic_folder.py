@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import struct
+import subprocess
+import sys
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 
@@ -439,14 +444,27 @@ def _insert_png_chunk(path: Path, kind: bytes, body: bytes) -> None:
     path.write_bytes(data[:33] + chunk + data[33:])
 
 
+@contextmanager
+def _denied(folder: Path, right: str) -> Iterator[None]:
+    """`right` is what Windows takes away; elsewhere the folder cannot be read or written at all."""
+    if sys.platform != "win32":
+        folder.chmod(0o500 if right == "AD" else 0)
+        try:
+            yield
+        finally:
+            folder.chmod(0o755)
+        return
+    subprocess.run(["icacls", str(folder), "/deny", f"*S-1-1-0:({right})"], check=True, capture_output=True)
+    try:
+        yield
+    finally:
+        subprocess.run(["icacls", str(folder), "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
+
+
 def test_unreadable_sub_folder_fails_instead_of_exporting_it_empty(comic: Path) -> None:
     locked = comic / "008.5 - Ch.8.5"
-    locked.chmod(0)
-    try:
-        with pytest.raises(ComicFolderError, match="Cannot read folder"):
-            open_comic_folder(comic)
-    finally:
-        locked.chmod(0o755)
+    with _denied(locked, "RD"), pytest.raises(ComicFolderError, match="Cannot read folder"):
+        open_comic_folder(comic)
 
 
 def test_chapter_folders_with_dots_sort_naturally(tmp_path: Path) -> None:
@@ -539,7 +557,12 @@ def test_lossy_webp_edit_stays_close_to_the_source(tmp_path: Path) -> None:
 
 
 def test_symlink_inside_the_folder_is_refused(comic: Path, tmp_path: Path) -> None:
-    (comic / "linked.png").symlink_to(comic / "008.5 - Ch.8.5" / "0001.png")
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(comic / "008.5 - Ch.8.5"), str(comic / "linked"))
+    else:
+        (comic / "linked.png").symlink_to(comic / "008.5 - Ch.8.5" / "0001.png")
 
     with pytest.raises(ComicFolderError, match="Links are not supported"):
         open_comic_folder(comic)
@@ -758,9 +781,10 @@ def test_failed_move_leaves_nothing_behind(comic: Path, tmp_path: Path, monkeypa
 
 def test_unwritable_destination_names_the_destination(comic: Path, tmp_path: Path) -> None:
     locked = tmp_path / "locked"
-    locked.mkdir(mode=0o500)
-    with pytest.raises(ComicFolderError, match="locked/out"):
-        export_comic_folder(open_comic_folder(comic), {}, locked / "out")
+    locked.mkdir()
+    destination = locked / "out"
+    with _denied(locked, "AD"), pytest.raises(ComicFolderError, match=re.escape(str(destination))):
+        export_comic_folder(open_comic_folder(comic), {}, destination)
 
 
 def test_lossy_webp_edit_keeps_partial_transparency(tmp_path: Path) -> None:
@@ -780,7 +804,8 @@ def test_lossy_webp_edit_keeps_partial_transparency(tmp_path: Path) -> None:
 
 
 def test_overlong_destination_name_is_a_plain_error(comic: Path, tmp_path: Path) -> None:
-    with pytest.raises(ComicFolderError, match="File name too long"):
+    said = "Cannot write the export to" if sys.platform == "win32" else "File name too long"
+    with pytest.raises(ComicFolderError, match=said):
         export_comic_folder(open_comic_folder(comic), {}, tmp_path / ("n" * 300))
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from transoria.formats.epub_parser import parse_epub_file
+import transoria.tools.epub_merger as module
 from transoria.tools.epub_merger import (
     EpubMergeAction,
     EpubMergeOptions,
@@ -950,3 +951,13 @@ def _image_bytes(*, color: tuple[int, int, int]) -> bytes:
     output = io.BytesIO()
     image.save(output, format="JPEG", quality=95)
     return output.getvalue()
+
+
+def test_merged_texts_keep_their_line_ends(tmp_path):
+    for name in ("1", "2"):
+        (tmp_path / f"{name}.txt").write_bytes(b"one\r\ntwo\r\n")
+    output = tmp_path / "merged.txt"
+
+    module._merge_text_files([tmp_path / "1.txt", tmp_path / "2.txt"], output)
+
+    assert output.read_bytes() == b"one\r\ntwo\n\none\r\ntwo\n"

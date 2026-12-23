@@ -1824,6 +1824,8 @@ def test_glossary_start_runs_to_completion(tmp_path: Path):
         ]["header"]["status"]
         in {"completed", "failed"},
     )
+    # The task counts as completed a moment before its result is written.
+    _wait_until(lambda: not service.read_artifacts(kind="glossary", task_id=task_id).get("partial"))
     artifacts = service.read_artifacts(kind="glossary", task_id=task_id)
     assert artifacts["kind"] == "glossary"
     assert artifacts["output_folder"] == str(output_dir)

@@ -261,3 +261,22 @@ def test_invalid_subtask_id_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Invalid subtask id"):
         cache.subtask_path("task-1", "with/slash")
+
+
+def test_reading_a_task_waits_for_the_file_to_be_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = TaskCache(root=tmp_path)
+    cache.write_seed(_record(), [_subtask("task-1", "a")])
+    read_text = Path.read_text
+    calls = 0
+
+    def busy_once(self: Path, *args: object, **kwargs: object) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PermissionError("being replaced")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", busy_once)
+    monkeypatch.setattr(cache_module.time, "sleep", lambda _delay: None)
+
+    assert cache.load_record("task-1").id == "task-1"

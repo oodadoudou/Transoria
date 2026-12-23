@@ -33,7 +33,7 @@ from transoria.runtime.task_record import TaskRecord, TaskSnapshot
 _TASK_FILENAME = "task.json"
 _SUBTASKS_DIRNAME = "subtasks"
 _REQUEST_EVENTS_FILENAME = "request-events.jsonl"
-_ATOMIC_REPLACE_RETRY_DELAYS = (0.02, 0.05, 0.1)
+FILE_RETRY_DELAYS = (0.02, 0.05, 0.1)
 _REQUEST_EVENT_LOCK = threading.Lock()
 _REQUEST_EVENTS_MAX_BYTES = 8 * 1024 * 1024
 _REQUEST_EVENTS_TRIM_BYTES = 4 * 1024 * 1024
@@ -245,7 +245,7 @@ def retry_file_access(operation: Callable[[], _T], delays: tuple[float, ...]) ->
     return operation()
 
 
-def atomic_write_text(path: Path, content: str, *, delays: tuple[float, ...] = _ATOMIC_REPLACE_RETRY_DELAYS) -> None:
+def atomic_write_text(path: Path, content: str, *, delays: tuple[float, ...] = FILE_RETRY_DELAYS) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
         tmp.write_text(content, encoding="utf-8")
@@ -330,7 +330,7 @@ def _parse_request_event_lines(
 
 
 def _read_json_mapping(path: Path) -> dict[str, object]:
-    raw = path.read_text(encoding="utf-8")
+    raw = retry_file_access(lambda: path.read_text(encoding="utf-8"), FILE_RETRY_DELAYS)
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:

@@ -4,7 +4,9 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import struct
+import sys
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -226,11 +228,18 @@ def _scan(root: Path, is_flat: bool) -> tuple[list[str], frozenset[str]]:
             dirnames.clear()
             visible = [name for name in visible if Path(name).suffix.lower() in IMAGE_SUFFIXES]
         for name in (*dirnames, *visible):
-            if (base / name).is_symlink():
+            if _is_link(base / name):
                 raise ComicFolderError(f"Links are not supported inside a comic folder: {base / name}")
         directories.update((base / name).relative_to(root).as_posix() for name in dirnames)
         files.extend((base / name).relative_to(root).as_posix() for name in visible)
     return sorted(files, key=_file_key), frozenset(directories)
+
+
+def _is_link(path: Path) -> bool:
+    # A Windows junction is no symlink, but os.walk follows it just the same.
+    return path.is_symlink() or (
+        sys.platform == "win32" and path.lstat().st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    )
 
 
 def _read_bytes(path: Path, relative: str) -> bytes:

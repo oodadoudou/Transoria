@@ -106,7 +106,7 @@ def test_normalize_output_filename() -> None:
 def test_load_review_input_reads_markdown_references(tmp_path: Path) -> None:
     _write_xlsx(tmp_path / "Novel-Glossary.xlsx", [["src", "dst"], ["a", "甲"]])
     references = tmp_path / "Novel-Glossary-references.md"
-    references.write_text("原文: a\na appears here", encoding="utf-8")
+    references.write_text("原文: a\na appears here", encoding="utf-8", newline="")
 
     discovered = load_review_input(tmp_path, output_filename="final.xlsx")
     selected = load_review_input(

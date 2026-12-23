@@ -371,7 +371,7 @@ def replace_txt_file(
     else:
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / _replaced_filename(source_path)
-        output_path.write_text(result.text, encoding="utf-8")
+        output_path.write_text(result.text, encoding="utf-8", newline="")
     return FileReplacementResult(
         output_path=output_path,
         replacement_count=result.replacement_count,

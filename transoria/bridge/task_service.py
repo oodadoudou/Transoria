@@ -54,7 +54,7 @@ from transoria.prompts import (
     PromptPreset,
     PromptPresetStore,
 )
-from transoria.runtime.cache import TaskCache, TaskNotFoundError
+from transoria.runtime.cache import FILE_RETRY_DELAYS, TaskCache, TaskNotFoundError, atomic_write_text, retry_file_access
 from transoria.runtime.executor import TaskExecutor
 from transoria.runtime.request_log import request_log_scope
 from transoria.runtime.subtask import Subtask
@@ -2706,19 +2706,14 @@ class TaskService:
         with self._retranslate_disk_lock:
             path = self._retranslate_job_path(job.task_id, job.request_id)
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(
-                json.dumps(job.to_dict(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            os.replace(tmp, path)
+            atomic_write_text(path, json.dumps(job.to_dict(), ensure_ascii=False, indent=2))
 
     def _load_retranslate_job(self, request_id: str) -> RetranslateJob | None:
         path = self._find_retranslate_job_path(request_id)
         if path is None:
             return None
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(retry_file_access(lambda: path.read_text(encoding="utf-8"), FILE_RETRY_DELAYS))
         except (OSError, json.JSONDecodeError, ValueError):
             return None
         if not isinstance(data, Mapping):

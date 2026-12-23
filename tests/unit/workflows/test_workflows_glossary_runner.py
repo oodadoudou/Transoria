@@ -189,7 +189,7 @@ def test_runner_injects_first_name_only_in_prompt() -> None:
         prompt_preset=default_preset(PromptKind.GLOSSARY),
         source_language=Language.KOREAN,
         target_language=Language.CHINESE_SIMPLIFIED,
-        name_injections={"/in/Novel.txt": "신해범"},
+        name_injections={str(Path("/in/Novel.txt")): "신해범"},
     )
 
     result = asyncio.run(runner.run(_make_subtask()))

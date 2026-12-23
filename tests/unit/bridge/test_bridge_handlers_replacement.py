@@ -281,7 +281,7 @@ def test_find_rule_files_lists_only_top_level_rule_files(tmp_path):
 
     paths = find_rule_files({"folder": str(tmp_path)})["paths"]
 
-    assert [path.rsplit("/", 1)[-1] for path in paths] == ["book-Transoria替换.txt", "rules.red"]
+    assert [Path(path).name for path in paths] == ["book-Transoria替换.txt", "rules.red"]
 
 
 def test_find_rule_files_accepts_large_rule_files(tmp_path):
