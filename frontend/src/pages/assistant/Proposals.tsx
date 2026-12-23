@@ -11,6 +11,7 @@ import { format, useMessages } from "@/locales";
 import { useCopy } from "./CopyMessageButton";
 import { doubtContent, doubtText } from "./doubtText";
 import { nameReplacement } from "./nameReplacement";
+import { proposalText } from "./proposalText";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { splitDiff } from "../translation/AiReviewPanel";
 import { Action, BatchCard, ProposalCard, type Resolve } from "./ProposalCard";
@@ -390,9 +391,12 @@ export function Proposals({
   const copy = useCopy();
   const copyDoubts = (items: AssistantUncertainty[]) => void copy(items.map((item) => doubtText(item, m)).join("\n\n"));
   const chosenIds = new Set([...selected].flatMap(k => idsByUnit.get(k) ?? [k]));
+  const shown = [...[...choices.values()].flat(), ...conflicts,
+    ...sections.flatMap((section) => section.entries.flatMap((entry) => entry.kind === "single" ? [entry.item] : entry.items))];
+  const picked = shown.filter((item) => chosenIds.has(item.id));
+  const copyProposals = (items: AssistantProposal[]) => void copy(items.map((item) => proposalText(item, m)).join("\n\n"));
   const keysToAsk = tab === "uncertainties" ? checked.map(questionKey)
-    : (filter === "rejected" ? rejected : proposals).filter(p =>
-      p.kind === "text" && p.status === filter && chosenIds.has(p.id)).map(p => "proposal:" + p.id);
+    : picked.filter((item) => item.kind === "text").map((item) => "proposal:" + item.id);
   const askSelected = openDiscussion && keysToAsk.length > 0 ? (
     <Button variant="ghost" icon={<MessageCircleQuestion size={16} />} disabled={busy} onClick={() => openDiscussion(discussionKey(keysToAsk))}>
       {m.askAgain}
@@ -457,17 +461,18 @@ export function Proposals({
             <option value="rejected">{m.reviewRejected} {rejected.length}</option>
           </Select>
         ) : null}
+        {tab === "proposals" && shown.length > 0 ? (
+          <Action label={`${m.copyAllDoubts} ${shown.length}`} onClick={() => copyProposals(shown)}><Copy size={16} /></Action>
+        ) : null}
         {tab === "proposals" && filter === "pending" && visible.length > 0 ? (
           <Button variant="ghost" disabled={busy || !pendingCount}
             onClick={() => onResolve("accept", visible.map((item) => item.id))}>
             {m.acceptAll} {visible.length}
           </Button>
         ) : null}
-        {tab === "uncertainties" && openUncertainties > 0 && !checked.length ? (
-          <Button variant="ghost" icon={<Copy size={16} />}
-            onClick={() => copyDoubts(uncertainties.filter((item) => item.status === "open"))}>
-            {m.copyAllDoubts} {openUncertainties}
-          </Button>
+        {tab === "uncertainties" && openUncertainties > 0 ? (
+          <Action label={`${m.copyAllDoubts} ${openUncertainties}`}
+            onClick={() => copyDoubts(uncertainties.filter((item) => item.status === "open"))}><Copy size={16} /></Action>
         ) : null}
         {tab === "uncertainties" && openQuestions.length > 0 && !checked.length ? (
           <Button variant="ghost" disabled={busy || !eligible} onClick={() => onAcceptQuestions(targets)}>
@@ -551,16 +556,17 @@ export function Proposals({
       {tab === "uncertainties" && checked.length > 0 ? (
         <div className={styles.selectionBar}>
           <span role="status">{format(m.selected, { n: checked.length })}</span>
-          <Button variant="ghost" icon={<Copy size={16} />} onClick={() => copyDoubts(checked)}>{m.copySelectedDoubts}</Button>
+          <Action label={m.copySelectedDoubts} onClick={() => copyDoubts(checked)}><Copy size={16} /></Action>
           {askSelected}
           <Button disabled={busy || !eligible} onClick={() => onAcceptQuestions(targets)}>
             {m.askSelected}{eligible !== checked.length ? ` ${eligible}` : ""}
           </Button>
         </div>
       ) : null}
-      {tab === "proposals" && !complete && (pendingSelected > 0 || askSelected) ? (
+      {tab === "proposals" && picked.length > 0 ? (
         <div className={styles.selectionBar}>
-          <span role="status">{format(m.selected, { n: pendingSelected || keysToAsk.length })}</span>
+          <span role="status">{format(m.selected, { n: picked.length })}</span>
+          <Action label={m.copySelectedDoubts} onClick={() => copyProposals(picked)}><Copy size={16} /></Action>
           {askSelected}
           {pendingSelected > 0 ? (
             <>
@@ -568,7 +574,7 @@ export function Proposals({
                 {m.reject}
               </Button>
               <Button disabled={busy} title={`${m.accept} (1)`} onClick={() => resolveSelected("accept")}>
-                {m.accept}
+                {m.accept}{pendingSelected !== picked.length ? ` ${pendingSelected}` : ""}
               </Button>
             </>
           ) : null}

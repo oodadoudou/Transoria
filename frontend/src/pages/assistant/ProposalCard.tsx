@@ -1,10 +1,12 @@
 import { AskButton } from "./DiscussionContext";
-import { BookOpen, Check, ChevronDown, ChevronRight, Pencil, Undo2, X } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronRight, Copy, Pencil, Undo2, X } from "lucide-react";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import type { AssistantProposal, OpProposal, RowProposal } from "@/bridge";
 import { IconButton } from "@/components/IconButton";
 import { format, useMessages } from "@/locales";
 import { comparisonParts } from "./comparisonParts";
+import { useCopy } from "./CopyMessageButton";
+import { currentText, headline, isConflict, proposalText, rowCells } from "./proposalText";
 import styles from "./Panels.module.css";
 
 export type ResolveAction = "accept" | "reject" | "undo";
@@ -61,15 +63,9 @@ export function InlineDiff({ before, after, hunks }: { before: string; after: st
 
 export function RowDiff({ item }: { item: Pick<RowProposal, "before" | "after" | "headers"> }) {
   const m = useMessages().assistant;
-  const width = Math.max(item.headers.length, item.before?.length ?? 0, item.after?.length ?? 0);
-  const cells = Array.from({ length: width }, (_, index) => ({
-    header: item.headers[index] || format(m.column, { n: index + 1 }),
-    before: item.before?.[index] ?? "",
-    after: item.after?.[index] ?? "",
-  })).filter((cell) => cell.before || cell.after);
   return (
     <dl className={styles.rowDiff}>
-      {cells.map((cell) => (
+      {rowCells(item, m).map((cell) => (
         <div key={cell.header} className={styles.rowCell}>
           <dt>{cell.header}</dt>
           <dd>
@@ -109,11 +105,6 @@ export function Action({
       {children}
     </IconButton>
   );
-}
-
-function headline(item: RowProposal | OpProposal, m: ReturnType<typeof useMessages>["assistant"]): string {
-  if (item.kind === "row") return item.before && item.after ? m.rowUpdate : item.after ? m.rowAdd : m.rowDelete;
-  return m.operations[item.operation as keyof typeof m.operations] ?? item.operation;
 }
 
 function Body({ item, draft, onDraft }: { item: AssistantProposal; draft: string | null; onDraft: (text: string) => void }) {
@@ -163,10 +154,11 @@ export function ProposalCard({
   onLocate?: () => void;
 }) {
   const m = useMessages().assistant;
+  const copy = useCopy();
   const [draft, setDraft] = useState<string | null>(null);
   const accepted = item.status === "accepted";
-  const conflict = item.kind === "text" && item.status === "pending" && !item.alternative && (item.conflict_dst !== undefined || item.core_conflict || item.stale);
-  const current = item.kind === "text" ? (item.conflict_dst === undefined && item.core_conflict ? item.original_dst : item.conflict_dst) : null;
+  const conflict = isConflict(item);
+  const current = item.kind === "text" ? currentText(item) : null;
   const ids = [item.id];
 
   return (
@@ -204,6 +196,7 @@ export function ProposalCard({
         </div>
         {accepted ? <Check size={13} className={styles.doneMark} aria-label={m.accepted} /> : null}
         <span className={styles.cardActions}>
+          <Action label={m.copyDoubt} onClick={() => void copy(proposalText(item, m))}><Copy size={16} /></Action>
           {item.kind === "text" && <AskButton threadKey={"proposal:" + item.id} />}
           {onLocate && <Action label={m.locate} onClick={onLocate}><BookOpen size={16} /></Action>}
           {item.kind === "text" && item.already_current ? <span className={styles.targetMeta}>{m.alreadyCurrent}</span> :
@@ -271,6 +264,7 @@ export function BatchCard({
   onToggle: () => void;
 }) {
   const m = useMessages().assistant;
+  const copy = useCopy();
   const pending = items.filter((item) => item.status === "pending").map((item) => item.id);
   const done = items.length - pending.length;
   const first = items[0];
@@ -293,6 +287,9 @@ export function BatchCard({
           )}
         </button>
         <span className={styles.cardActions}>
+          <Action label={m.copyAllDoubts} onClick={() => void copy(items.map((item) => proposalText(item, m)).join("\n\n"))}>
+            <Copy size={16} />
+          </Action>
           {pending.length > 0 ? (
             <>
               <Action label={`${m.rejectAll} (2)`} disabled={busy} onClick={() => onResolve("reject", pending)}>

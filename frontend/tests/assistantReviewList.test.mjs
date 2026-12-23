@@ -85,10 +85,22 @@ test("doubts can be copied one by one and all open ones at once, even while the 
   const list = [question(1), question(2), { ...question(3), status: "kept" }];
   const html = draw({ tab: "uncertainties", uncertainties: list, busy: true });
   assert.equal(html.match(/<button[^>]*aria-label="复制"[^>]*>/g).length, 3);
-  const all = html.match(/<button[^>]*>(?:(?!<\/button>).)*复制全部 2/s)[0];
+  const all = html.match(/<button[^>]*aria-label="复制全部 2"[^>]*>/)[0];
   assert.doesNotMatch(all, /disabled/);
   assert.doesNotMatch(draw({ tab: "uncertainties", uncertainties: [list[2]] }), /复制全部/);
-  assert.doesNotMatch(draw({ proposals: [proposal(1)] }), /复制全部/);
+});
+
+test("suggestions can be copied one by one, by selection and all at once, even while the assistant is busy", () => {
+  stored.set("transoria.assistant.review.s", JSON.stringify({ selected: ["p1", "p2"] }));
+  const list = [proposal(1), proposal(2, { conflict_dst: "别的" }), proposal(3, { status: "accepted" })];
+  const html = draw({ proposals: list, busy: true });
+  stored.clear();
+  assert.equal(html.match(/<button[^>]*aria-label="复制"[^>]*>/g).length, 2);
+  const all = html.match(/<button[^>]*aria-label="复制全部 2"[^>]*>/)[0];
+  const chosen = html.match(/<button[^>]*aria-label="复制所选"[^>]*>/)[0];
+  assert.doesNotMatch(all + chosen, /disabled/);
+  assert.match(html, /已选 2/);
+  assert.doesNotMatch(draw({ proposals: [] }), /复制全部/);
 });
 
 test("dragging over a card's text does not pick the card, while clicks and shift ranges still do", () => {
