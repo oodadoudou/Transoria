@@ -8,7 +8,7 @@ from itertools import pairwise
 from pathlib import Path
 from statistics import median
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 from transoria.domain import Language
 from transoria.workflows.comic.stages import reached_from_edge
@@ -151,6 +151,9 @@ def ink_colours(original: Image.Image, strokes: Image.Image) -> Image.Image:
     rgb = original.convert("RGB")
     usual = tuple(round(value) for value in ImageStat.Stat(rgb, ink).mean)
     grid = Image.new("RGB", (_COLOUR_GRID, _COLOUR_GRID), usual)
+    # Soft rims are mixed with the background and do not tell the colour.
+    even = ImageChops.subtract(strokes.filter(ImageFilter.MinFilter(3)), strokes.point(lambda value: value * 4 // 5))
+    cores = ImageChops.multiply(strokes, _above(even, 0))
     width, height = box[2] - box[0], box[3] - box[1]
     for index in range(_COLOUR_GRID * _COLOUR_GRID):
         row, column = divmod(index, _COLOUR_GRID)
@@ -163,12 +166,13 @@ def ink_colours(original: Image.Image, strokes: Image.Image) -> Image.Image:
         if cell[0] >= cell[2] or cell[1] >= cell[3]:
             continue
         # One end of a gradient may be faint, so each part has its own idea of a full stroke.
-        part = strokes.crop(cell)
+        part = cores.crop(cell)
         fullest = part.getextrema()[1]
         if fullest > _FAINTEST_INK:
             colour = ImageStat.Stat(rgb.crop(cell), _above(part, fullest * 4 // 5)).mean
             grid.putpixel((column, row), tuple(round(value) for value in colour))
-    return grid
+    # Real shading runs over several parts; a single odd one was measured wrong.
+    return grid.filter(ImageFilter.MedianFilter(3))
 
 
 def installed_styles(target: Language) -> tuple[str, ...]:

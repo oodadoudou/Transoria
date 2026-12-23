@@ -1339,6 +1339,7 @@ export interface Messages {
       protected: string;
       pdf_missing: string;
       no_pages: string;
+      unsupported: string;
       no_image_model: string;
       painter_unfit: string;
       other_table: string;

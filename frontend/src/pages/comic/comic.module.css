@@ -581,6 +581,7 @@
   min-height: 40px;
   padding-left: 8px;
   font-size: var(--text-sm);
+  white-space: nowrap;
 }
 
 .gridHead {
@@ -1605,8 +1606,16 @@
   }
 
   .setup {
-    grid-template-columns: 180px minmax(0, 1fr);
+    grid-template-columns: minmax(230px, 2fr) minmax(0, 3fr);
     gap: 0 24px;
+  }
+
+  .thumbs {
+    grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+  }
+
+  .books .grid {
+    margin-left: 8px;
   }
 
   .terms:has(> .panel) {
@@ -1659,10 +1668,6 @@
 
   .thumbs {
     grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-  }
-
-  .books .grid {
-    margin-left: 8px;
   }
 
   .form {

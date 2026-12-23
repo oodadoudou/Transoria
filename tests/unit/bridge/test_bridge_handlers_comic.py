@@ -313,6 +313,17 @@ def test_bad_requests_are_refused(router: BridgeRouter, comic: Path, method: str
         router.dispatch(method, {"task_id": task_id, **extra})
 
 
+@pytest.mark.parametrize(("size", "layout"), [((300, 460), "paged"), ((300, 540), "strip"), ((300, 900), "strip")])
+def test_a_strip_cut_into_screens_is_told_from_book_pages(
+    router: BridgeRouter, tmp_path: Path, size: tuple[int, int], layout: str
+) -> None:
+    folder = tmp_path / "comic"
+    folder.mkdir()
+    for name in ("1.png", "2.png", "3.png"):
+        Image.new("RGB", size, "white").save(folder / name)
+    assert router.dispatch("comic.open", {"path": str(folder)})["layout"] == layout
+
+
 def test_nothing_is_left_behind_by_a_file_that_cannot_be_used(router: BridgeRouter, tmp_path: Path) -> None:
     empty, broken = tmp_path / "empty", tmp_path / "x.epub"
     empty.mkdir()
@@ -322,6 +333,15 @@ def test_nothing_is_left_behind_by_a_file_that_cannot_be_used(router: BridgeRout
             router.dispatch("comic.open", {"path": path})
     assert router.dispatch("comic.list") == {"jobs": []}
     assert not list((tmp_path / "cache" / "tasks").glob("*"))
+
+
+def test_a_file_of_another_kind_is_refused_with_its_own_code(router: BridgeRouter, comic: Path, tmp_path: Path) -> None:
+    other = tmp_path / "notes.docx"
+    other.write_bytes(b"text")
+    for paths in ([str(other)], [str(comic), str(other)]):
+        with pytest.raises(BridgeError) as refused:
+            router.dispatch("comic.open", {"paths": paths})
+        assert refused.value.code == "comic.unsupported"
 
 
 def test_deleting_removes_only_the_job(router: BridgeRouter, comic: Path) -> None:

@@ -1818,6 +1818,7 @@ export const en: Messages = {
       unreadable: "The file is damaged or cannot be read.",
       inside_source: "Choose a folder outside the comic's own.",
       no_pages: "No comic pictures were found in it.",
+      unsupported: "Only pictures, folders, PDFs and EPUBs can be opened.",
       no_image_model: "No image model yet",
       other_table: "This table belongs to another comic.",
       table_columns: "The table needs the columns id and src.",

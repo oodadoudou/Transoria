@@ -123,6 +123,16 @@ def test_a_gradient_in_the_letters_is_kept(plain: Face) -> None:
     assert colours.getpixel((1, 3))[1] < 40
 
 
+@pytest.mark.parametrize("text", ["一二", "抱紧", "哈啊——"])
+def test_the_soft_rim_of_a_letter_is_not_taken_for_its_colour(plain: Face, text: str) -> None:
+    large = Image.new("RGB", (900, 390), "white")
+    font = ImageFont.truetype(str(plain.path), 78, index=plain.index)
+    ImageDraw.Draw(large).text((50, 50), text, font=font, fill="black")
+    picture = large.resize((300, 130), Image.Resampling.LANCZOS)
+    strokes = removed_strokes(picture, Image.new("RGB", picture.size, "white"))[0]
+    assert ink_colours(picture, strokes).convert("L").getextrema()[1] < 40
+
+
 def test_hollow_letters_show_the_colour_they_enclose() -> None:
     strokes = Image.new("L", (100, 100))
     ImageDraw.Draw(strokes).rectangle((20, 20, 80, 80), outline=255, width=2)
