@@ -117,9 +117,7 @@ def register(router: BridgeRouter, *, service: ComicService) -> None:
     router.register("comic.environment", lambda payload: service.environment())
     router.register(
         "comic.set_image_model",
-        lambda payload: service.set_image_model(
-            expect_string(payload, "profile_id", allow_empty=True), expect_string(payload, "model_id", allow_empty=True)
-        ),
+        lambda payload: service.set_image_model(expect_string(payload, "profile_id", allow_empty=True)),
     )
     router.register("comic.component_install", install_component)
     router.register("comic.component_cancel", lambda payload: service.cancel_component())

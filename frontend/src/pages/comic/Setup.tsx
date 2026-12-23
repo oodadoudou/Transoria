@@ -2,15 +2,15 @@ import { useState } from "react";
 import { FlaskConical, Play } from "lucide-react";
 import { comicBridge, type ComicPlan, type ComicSettings, type ComicSnapshot } from "@/bridge";
 import { Button } from "@/components/Button";
-import { format, useI18n, useMessages } from "@/locales";
+import { format, useMessages } from "@/locales";
 import { ComponentRow } from "./ComponentRow";
 import { BookList } from "./BookList";
 import { chosenBooks } from "./books";
 import { Languages, TranslationChoice, usePlanInUse } from "./Choices";
 import { KeptPages } from "./KeptPages";
 import { Problem } from "./Problem";
-import { Stages, usualPrompt } from "./Stages";
-import { isRunning, screenAfter, settingsOf, STAGES } from "./steps";
+import { Stages } from "./Stages";
+import { isRunning, screenAfter, settingsOf } from "./steps";
 import { Thumbnail } from "./Thumbnail";
 import { useComicStore } from "./useComicStore";
 import { useEnvironment } from "./useEnvironment";
@@ -18,7 +18,6 @@ import styles from "./comic.module.css";
 
 export function Setup({ comic }: { comic: ComicSnapshot }) {
   const t = useMessages().comic;
-  const locale = useI18n((state) => state.locale);
   const { apply, save, busy, go, reconfigure } = useComicStore();
   const isFixed = comic.settings !== null;
   const [wanted, setWanted] = useState<ComicSettings>(() => settingsOf(comic));
@@ -36,16 +35,9 @@ export function Setup({ comic }: { comic: ComicSnapshot }) {
   };
 
   const start = async (trial = false) => {
-    // Written down in full, so that the job does not change with the language of the app.
-    const stages = Object.fromEntries(
-      STAGES.map((stage) => {
-        const own = plan.stages[stage];
-        return [stage, { ...own, prompt_id: own.prompt_id || usualPrompt(stage, locale) }];
-      }),
-    ) as ComicPlan["stages"];
     const started = await apply(async ({ task_id, settings }) => {
       if (!settings) await comicBridge.configure(task_id, draft);
-      await comicBridge.plan(task_id, { ...plan, stages, paint: plan.paint && Boolean(environment?.painter) });
+      await comicBridge.plan(task_id, { ...plan, paint: plan.paint && Boolean(environment?.painter) });
       return comicBridge.start(task_id, trial);
     });
     if (!started) await useComicStore.getState().refresh();
@@ -90,8 +82,8 @@ export function Setup({ comic }: { comic: ComicSnapshot }) {
       <div className={styles.form}>
         <Languages value={draft} disabled={busy} onChange={change} />
         {environment ? <ComponentRow environment={environment} onChange={setEnvironment} /> : null}
-        <TranslationChoice plan={plan} onChange={changePlan} />
-        <Stages plan={plan} painter={environment?.painter ?? null} onChange={(next) => void changePlan(next)} />
+        <TranslationChoice plan={plan} target={draft.target_language} onChange={changePlan} />
+        <Stages plan={plan} target={draft.target_language} painter={environment?.painter ?? null} onChange={(next) => void changePlan(next)} />
       </div>
       <footer className={styles.footer}>
         <Problem />

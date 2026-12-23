@@ -113,11 +113,12 @@ export function usePlanInUse(chosen: ComicPlan): ComicPlan {
 
 interface TranslationProps {
   plan: ComicPlan;
+  target: Language;
   onChange: (plan: ComicPlan) => Promise<boolean>;
 }
 
 /** The translation model and what it is told. */
-export function TranslationChoice({ plan, onChange }: TranslationProps) {
+export function TranslationChoice({ plan, target, onChange }: TranslationProps) {
   const t = useMessages().comic;
   const { profiles } = useModelProfilesStore();
   const navigate = useTaskStore((state) => state.navigate);
@@ -159,5 +160,5 @@ export function TranslationChoice({ plan, onChange }: TranslationProps) {
         </Button>
       </Field>
     );
-  return <PromptField plan={plan} model={model} onChange={onChange} onDrop={drop} />;
+  return <PromptField plan={plan} target={target} model={model} onChange={onChange} onDrop={drop} />;
 }

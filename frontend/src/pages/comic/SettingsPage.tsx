@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { comicBridge, type ComicDefaults, type ComicImageModel, type ComicPlan, type ComicSettings, type ComicSnapshot } from "@/bridge";
+import { Plus } from "lucide-react";
+import { comicBridge, type ComicDefaults, type ComicPlan, type ComicSettings, type ComicSnapshot } from "@/bridge";
 import { Button } from "@/components/Button";
 import { Panel } from "@/components/Panel";
 import { Select } from "@/components/Select";
 import { useMessages } from "@/locales";
 import { useModelProfilesStore } from "@/store/useModelProfilesStore";
+import { useTaskStore } from "@/store/useTaskStore";
 import { Field, Languages, TranslationChoice, usePlanInUse } from "./Choices";
 import { Problem } from "./Problem";
 import { StageRows } from "./Stages";
@@ -19,8 +21,6 @@ interface Wanted {
   settings: ComicSettings;
   plan: ComicPlan;
 }
-
-const NO_IMAGE_MODEL: ComicImageModel = { profile_id: "", model_id: "" };
 
 const isSame = (one: unknown, other: unknown): boolean => JSON.stringify(one) === JSON.stringify(other);
 
@@ -72,7 +72,7 @@ const languagesOf = ({ source_language, target_language }: Pick<ComicSettings, "
   target_language,
 });
 
-type Draft = Partial<Wanted & { image: ComicImageModel }>;
+type Draft = Partial<Wanted & { image: string }>;
 
 interface FormProps {
   comic: ComicSnapshot | null;
@@ -89,10 +89,9 @@ function Form({ comic, known, onSave }: FormProps) {
   const [isSaved, setIsSaved] = useState(false);
   const settings = draft.settings ?? known.settings;
   const plan = usePlanInUse(draft.plan ?? known.plan);
-  const knownImage = environment?.image_model ?? NO_IMAGE_MODEL;
+  const knownImage = environment?.image_model ?? "";
   const image = draft.image ?? knownImage;
-  const isImageComplete = !image.profile_id || image.model_id.trim() !== "";
-  const isImageChanged = draft.image !== undefined && isImageComplete && !isSame(draft.image, knownImage);
+  const isImageChanged = image !== knownImage;
   const isChanged =
     isImageChanged ||
     (draft.settings !== undefined && !isSame(draft.settings, known.settings)) ||
@@ -111,7 +110,7 @@ function Form({ comic, known, onSave }: FormProps) {
     if (isKnown && !isImageChanged) return;
     if (isImageChanged) {
       try {
-        setEnvironment(await comicBridge.setImageModel(image.profile_id ? image : null));
+        setEnvironment(await comicBridge.setImageModel(image));
       } catch (error) {
         report(error);
         return;
@@ -141,7 +140,7 @@ function Form({ comic, known, onSave }: FormProps) {
             <span className={styles.quiet} role="status">
               {busy ? messages.settingsToolbar.saving : isSaved && !isChanged ? messages.settingsToolbar.saved : ""}
             </span>
-            <Button disabled={busy || !isChanged || !isImageComplete} onClick={() => void latest.current.save()}>
+            <Button disabled={busy || !isChanged} onClick={() => void latest.current.save()}>
               {messages.settingsToolbar.save}
             </Button>
           </>
@@ -153,6 +152,7 @@ function Form({ comic, known, onSave }: FormProps) {
       <Panel>
         <TranslationChoice
           plan={plan}
+          target={settings.target_language}
           onChange={(next) => {
             change({ plan: next });
             return Promise.resolve(true);
@@ -163,49 +163,49 @@ function Form({ comic, known, onSave }: FormProps) {
         <ImageModelChoice value={image} onChange={(next) => change({ image: next })} />
       </Panel>
       <Panel label={t.plan}>
-        <StageRows plan={plan} painter={environment?.painter ?? null} onChange={(next) => change({ plan: next })} />
+        <StageRows
+          plan={plan}
+          target={settings.target_language}
+          painter={environment?.painter ?? null}
+          onChange={(next) => change({ plan: next })}
+        />
       </Panel>
     </div>
   );
 }
 
 interface ImageModelProps {
-  value: ComicImageModel;
-  onChange: (value: ComicImageModel) => void;
+  value: string;
+  onChange: (value: string) => void;
 }
 
-/** Painting needs another kind of model, but the address and key of a profile that is there. */
 function ImageModelChoice({ value, onChange }: ImageModelProps) {
   const t = useMessages().comic;
-  const { profiles } = useModelProfilesStore();
+  const { imageModels } = useModelProfilesStore();
+  const navigate = useTaskStore((state) => state.navigate);
   return (
     <div className={styles.options}>
       <Field label={t.painter} help={t.painterTip}>
-        <Select
-          variant="field"
-          aria-label={t.painter}
-          value={value.profile_id}
-          onChange={({ target }) => onChange({ ...value, profile_id: target.value })}
-        >
-          <option value="">{t.noPainter}</option>
-          {profiles.map((profile) => (
-            <option key={profile.id} value={profile.id}>
-              {profile.display_name}
-            </option>
-          ))}
-        </Select>
+        {imageModels.length > 0 ? (
+          <Select variant="field" aria-label={t.painter} value={value} onChange={({ target }) => onChange(target.value)}>
+            <option value="">{t.noPainter}</option>
+            {imageModels.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.display_name}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <Button
+            variant="ghost"
+            className={styles.soft}
+            icon={<Plus size={16} />}
+            onClick={() => navigate({ module: "model", page: "general" })}
+          >
+            {t.addPainter}
+          </Button>
+        )}
       </Field>
-      {value.profile_id ? (
-        <Field label={t.modelName}>
-          <input
-            type="text"
-            aria-label={t.modelName}
-            spellCheck={false}
-            value={value.model_id}
-            onChange={({ target }) => onChange({ ...value, model_id: target.value })}
-          />
-        </Field>
-      ) : null}
     </div>
   );
 }

@@ -26,7 +26,12 @@ interface FetchModelListState {
 }
 
 interface ModelProfilesState {
+  /** Every model, as the model page lists them. */
+  all: ModelProfile[];
+  /** The models that read and write. */
   profiles: ModelProfile[];
+  /** The models that paint. */
+  imageModels: ModelProfile[];
   hydrated: boolean;
   loading: boolean;
   loadError: BridgeError | null;
@@ -66,13 +71,19 @@ function asBridgeError(error: unknown): BridgeError {
   });
 }
 
+const sorted = (all: ModelProfile[]) => ({
+  all,
+  profiles: all.filter((profile) => profile.purpose !== "image"),
+  imageModels: all.filter((profile) => profile.purpose === "image"),
+});
+
 export const useModelProfilesStore = create<ModelProfilesState>((set, get) => {
   const fetchAll = async (): Promise<void> => {
     set({ loading: true, loadError: null });
     try {
       const { profiles } = await modelProfilesBridge.list();
       set({
-        profiles,
+        ...sorted(profiles),
         loading: false,
         hydrated: true,
       });
@@ -96,7 +107,7 @@ export const useModelProfilesStore = create<ModelProfilesState>((set, get) => {
   };
 
   return {
-    profiles: [],
+    ...sorted([]),
     hydrated: false,
     loading: false,
     loadError: null,
@@ -115,7 +126,7 @@ export const useModelProfilesStore = create<ModelProfilesState>((set, get) => {
       set({ mutationError: null });
       try {
         const { profile } = await modelProfilesBridge.create(draft);
-        set((state) => ({ profiles: [...state.profiles, profile] }));
+        set((state) => sorted([...state.all, profile]));
         return profile;
       } catch (error) {
         set({ mutationError: asBridgeError(error) });
@@ -127,9 +138,7 @@ export const useModelProfilesStore = create<ModelProfilesState>((set, get) => {
       set({ mutationError: null });
       try {
         const { profile } = await modelProfilesBridge.update(id, patch);
-        set((state) => ({
-          profiles: state.profiles.map((p) => (p.id === id ? profile : p)),
-        }));
+        set((state) => sorted(state.all.map((p) => (p.id === id ? profile : p))));
         return profile;
       } catch (error) {
         set({ mutationError: asBridgeError(error) });
@@ -141,9 +150,7 @@ export const useModelProfilesStore = create<ModelProfilesState>((set, get) => {
       set({ mutationError: null });
       try {
         await modelProfilesBridge.delete(id);
-        set((state) => ({
-          profiles: state.profiles.filter((p) => p.id !== id),
-        }));
+        set((state) => sorted(state.all.filter((p) => p.id !== id)));
         // Backend clears app.active_*_model_id when the deleted profile was
         // active. Refresh the settings draft so subsequent reads agree.
         try {
@@ -169,7 +176,7 @@ export const useModelProfilesStore = create<ModelProfilesState>((set, get) => {
       set({ mutationError: null });
       try {
         const { profile } = await modelProfilesBridge.duplicate(id);
-        set((state) => ({ profiles: [...state.profiles, profile] }));
+        set((state) => sorted([...state.all, profile]));
         return profile;
       } catch (error) {
         set({ mutationError: asBridgeError(error) });
@@ -181,9 +188,7 @@ export const useModelProfilesStore = create<ModelProfilesState>((set, get) => {
       set({ mutationError: null });
       try {
         const { profile } = await modelProfilesBridge.setApiKey(id, apiKeys);
-        set((state) => ({
-          profiles: state.profiles.map((p) => (p.id === id ? profile : p)),
-        }));
+        set((state) => sorted(state.all.map((p) => (p.id === id ? profile : p))));
         return profile;
       } catch (error) {
         set({ mutationError: asBridgeError(error) });

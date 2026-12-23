@@ -84,6 +84,7 @@ export function buildOnboardingProfileDraft(
     frequency_penalty: null,
     custom_headers: [],
     force_thinking_enable: false,
+    purpose: "text",
   };
 }
 

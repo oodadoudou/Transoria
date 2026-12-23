@@ -244,6 +244,7 @@ def build_default_router(
             cache_root.absolute() / "comic_component",
             proxy=lambda: settings_store.load_all().app.proxy_url,
         ),
+        interface_language=lambda: settings_store.load_all().app.interface_language,
     )
     register_comic(router, service=comic_service)
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { firstScreen, followed, isFinished, ownStages, promptEdit, reachable, screenAfter, screenToOpen, secondsFor, settingsOf, withPrompt, withSource } from "../src/pages/comic/steps.ts";
+import { firstScreen, followed, isFinished, ownStages, promptEdit, reachable, screenAfter, screenToOpen, secondsFor, settingsOf, usualPrompt, withPrompt, withSource } from "../src/pages/comic/steps.ts";
 
 const job = (part = {}) => ({
   status: "stopped",
@@ -122,4 +122,11 @@ test("a comic opens on the screen where it was left, while nothing runs", () => 
   assert.equal(at("texts", { place: null }), "translation");
   assert.equal(at("texts", { status: "running", progress: { step: "translate", done: 0, total: 1 } }), "translation");
   assert.equal(at("export", { status: "stopped", counts: {} }), "texts");
+});
+
+test("the usual prompt is English as soon as the app or the translation is", () => {
+  assert.equal(usualPrompt("comic_translation", "zh", "zh"), "default-comic-translation-zh");
+  assert.equal(usualPrompt("comic_translation", "zh", "zh-Hant"), "default-comic-translation-zh");
+  assert.equal(usualPrompt("comic_translation", "en", "zh"), "default-comic-translation-en");
+  assert.equal(usualPrompt("comic_story", "zh", "en"), "default-comic-story-en");
 });

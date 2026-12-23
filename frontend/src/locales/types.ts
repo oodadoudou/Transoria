@@ -210,7 +210,6 @@ export interface Messages {
   modelModal: {
     titleAdd: string;
     titleEdit: string;
-    step1Title: string;
     step2Title: string;
     customTemplateName: string;
     pickerBack: string;
@@ -1194,8 +1193,8 @@ export interface Messages {
     times: string;
     painting: string;
     setUp: string;
-    modelName: string;
     painterTip: string;
+    addPainter: string;
     newComics: string;
     addTerms: string;
     addTermsFormat: string;
@@ -2121,6 +2120,8 @@ export interface Messages {
   model: {
     crumb: string;
     pageTitle: string;
+    textModels: string;
+    imageModels: string;
     pageSub: string;
     sections: {
       preset: { title: string; sub: string };

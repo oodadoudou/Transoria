@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Pencil } from "lucide-react";
-import type { ComicPlan, ComicStage, ComicStagePlan, PromptKind, PromptPresetBody } from "@/bridge";
+import type { ComicPlan, ComicStage, ComicStagePlan, Language, PromptKind, PromptPresetBody } from "@/bridge";
 import { IconButton } from "@/components/IconButton";
 import { PromptPresetModal } from "@/components/PromptPresetModal";
 import { Select } from "@/components/Select";
@@ -8,7 +8,7 @@ import { format, useI18n, useMessages } from "@/locales";
 import { useModelProfilesStore } from "@/store/useModelProfilesStore";
 import { usePromptPresets } from "@/store/usePromptPresetsStore";
 import { More } from "./More";
-import { HELPERS, ownStages, STAGES } from "./steps";
+import { HELPERS, ownStages, STAGES, usualPrompt } from "./steps";
 import styles from "./comic.module.css";
 
 const OFF = "-";
@@ -19,16 +19,12 @@ const GUIDES: Partial<Record<ComicStage, PromptKind>> = {
   translate: "comic_translation",
 };
 
-/** The usual prompt in the language of the app. */
-export const usualPrompt = (stage: ComicStage, locale: string): string =>
-  GUIDES[stage] ? `default-${GUIDES[stage].replace("_", "-")}-${locale}` : "";
-
 /** The preset a stage uses; one that is gone or was never chosen means the usual one. */
-export function usePreset(stage: ComicStage, kind: PromptKind, value: string) {
+export function usePreset(kind: PromptKind, value: string, target: Language) {
   const locale = useI18n((state) => state.locale);
   const store = usePromptPresets(kind);
   const presets = store[kind].presets.filter((preset) => preset.enabled);
-  const usual = presets.find((preset) => preset.is_system && preset.id === value)?.id ?? usualPrompt(stage, locale);
+  const usual = usualPrompt(kind, locale, target);
   const own = presets.filter((preset) => !preset.is_system);
   return { store, usual, own, shown: own.some((preset) => preset.id === value) ? value : usual };
 }
@@ -69,20 +65,21 @@ interface PromptPickProps {
   stage: ComicStage;
   kind: PromptKind;
   value: string;
+  target: Language;
   /** The text was rewritten for this comic. */
   isEdited?: boolean;
   onChange: (id: string) => void;
 }
 
-export function PromptPick({ stage, kind, value, isEdited = false, onChange }: PromptPickProps) {
+export function PromptPick({ stage, kind, value, target: language, isEdited = false, onChange }: PromptPickProps) {
   const t = useMessages().comic;
-  const { usual, own, shown } = usePreset(stage, kind, value);
+  const { usual, own, shown } = usePreset(kind, value, language);
   return (
     <Select
       variant="field"
       aria-label={`${t.stages[stage]} ${t.planPrompt}`}
       value={isEdited ? "" : shown}
-      onChange={({ target }) => onChange(target.value)}
+      onChange={({ target }) => onChange(target.value === usual ? "" : target.value)}
     >
       {isEdited ? <option value="">{t.editedPrompt}</option> : null}
       <option value={usual}>{t.usualPrompt}</option>
@@ -95,13 +92,13 @@ export function PromptPick({ stage, kind, value, isEdited = false, onChange }: P
   );
 }
 
-function StagePrompt({ stage, kind, value, onChange }: Omit<PromptPickProps, "isEdited">) {
+function StagePrompt({ stage, kind, value, target, onChange }: Omit<PromptPickProps, "isEdited">) {
   const t = useMessages().comic;
-  const { shown } = usePreset(stage, kind, value);
+  const { shown } = usePreset(kind, value, target);
   const { open, modal } = usePromptEditor(kind, onChange);
   return (
     <div className={styles.prompt}>
-      <PromptPick stage={stage} kind={kind} value={value} onChange={onChange} />
+      <PromptPick stage={stage} kind={kind} value={value} target={target} onChange={onChange} />
       <IconButton label={t.editPrompt} onClick={() => open(shown)}>
         <Pencil size={16} />
       </IconButton>
@@ -112,12 +109,13 @@ function StagePrompt({ stage, kind, value, onChange }: Omit<PromptPickProps, "is
 
 interface StagesProps {
   plan: ComicPlan;
+  target: Language;
   painter: string | null;
   onChange: (plan: ComicPlan) => void;
 }
 
 /** The steps beside the translation itself, and where to stop for a look. */
-export function StageRows({ plan, painter, onChange }: StagesProps) {
+export function StageRows({ plan, target: language, painter, onChange }: StagesProps) {
   const t = useMessages().comic;
   const { profiles } = useModelProfilesStore();
   const change = (stage: ComicStage, part: Partial<ComicStagePlan>) =>
@@ -145,7 +143,7 @@ export function StageRows({ plan, painter, onChange }: StagesProps) {
               {models}
             </Select>
             {kind ? (
-              <StagePrompt stage={stage} kind={kind} value={prompt_id} onChange={(id) => change(stage, { prompt_id: id })} />
+              <StagePrompt stage={stage} kind={kind} value={prompt_id} target={language} onChange={(id) => change(stage, { prompt_id: id })} />
             ) : null}
           </div>
         );

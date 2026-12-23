@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from transoria.bridge import BridgeRouter
 from transoria.bridge.handlers.model_templates import register
-from transoria.llm.config import ProviderFormat
+from transoria.llm.config import ModelPurpose, ProviderFormat
 from transoria.model_profiles.templates import (
     FieldHint,
     ProviderTemplate,
@@ -150,3 +150,9 @@ def test_bridge_handler_returns_full_catalog():
     assert openai["supports_fetch_model_list"] is True
     assert "rpm_limit" in openai["recommended_defaults"]
     assert "rpm_limit" in openai["field_hints"]
+
+
+def test_image_models_are_told_apart_from_the_others():
+    image = [t for t in list_templates() if t.purpose is ModelPurpose.IMAGE]
+    assert [t.id for t in image] == ["volcengine-ark-image"]
+    assert image[0].to_dict()["purpose"] == "image"

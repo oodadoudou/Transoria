@@ -218,7 +218,6 @@ export const zh: Messages = {
   modelModal: {
     titleAdd: "添加 API 配置",
     titleEdit: "编辑 API 配置",
-    step1Title: "选择 provider",
     step2Title: "配置 profile",
     customTemplateName: "Custom",
     pickerBack: "← 返回",
@@ -1629,8 +1628,8 @@ export const zh: Messages = {
     times: "次数",
     painting: "正在重画",
     setUp: "去设置",
-    modelName: "模型名",
-    painterTip: "用来重画擦不干净的地方。目前支持火山方舟的 Seedream：选填了火山密钥的那个接口，模型名填控制台里的模型 ID。",
+    painterTip: "用来重画擦不干净的地方，按张收费。",
+    addPainter: "添加画图模型",
     newComics: "新漫画",
     addTerms: "批量添加",
     addTermsFormat: "一行一条，依次写原文、译名、类别、说明，用 Tab、逗号或等号隔开。后两项可以不写。",
@@ -2328,6 +2327,8 @@ export const zh: Messages = {
   model: {
     crumb: "模型",
     pageTitle: "模型库",
+    textModels: "文字模型",
+    imageModels: "画图模型",
     pageSub:
       "管理全局 API 配置目录。每个模块(翻译、术语提取、…)在自己的运行页里从这份目录中挑选要使用的配置。",
     sections: {

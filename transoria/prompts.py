@@ -423,6 +423,11 @@ def _seeded_comic(kind: PromptKind) -> tuple[PromptPreset, ...]:
     )
 
 
+def usual_comic_prompt(kind: PromptKind, language: str) -> PromptPreset:
+    chinese, english = _seeded_comic(kind)
+    return english if language == "en" else chinese
+
+
 def seeded_presets(kind: PromptKind) -> tuple[PromptPreset, ...]:
     """Return all presets seeded into a fresh prompts.<kind>.json."""
     if kind in _COMIC_GUIDES:
@@ -558,6 +563,7 @@ __all__ = [
     "build_prompt",
     "default_preset",
     "seeded_presets",
+    "usual_comic_prompt",
     "DEFAULT_TRANSLATION_PRESET_ID",
     "DEFAULT_GLOSSARY_PRESET_ID",
     "DEFAULT_GLOSSARY_REVIEW_PRESET_ID",

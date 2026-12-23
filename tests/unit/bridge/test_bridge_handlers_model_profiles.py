@@ -315,6 +315,26 @@ def test_select_active_rejects_unknown_profile(env):
     assert caught.value.code == "bridge.not_found"
 
 
+def test_an_image_model_stays_one_and_never_works_with_text(env):
+    router, *_ = env
+    body = {
+        "display_name": "Seedream",
+        "provider_format": "openai",
+        "base_url": "https://image.test/v3",
+        "model_id": "seedream",
+        "purpose": "image",
+    }
+    made = router.dispatch("model_profiles.create", {"profile": body})["profile"]
+    router.dispatch("model_profiles.update", {"id": made["id"], "patch": {"display_name": "Mine", "purpose": "image"}})
+    copy = router.dispatch("model_profiles.duplicate", {"id": made["id"]})["profile"]
+    listed = {item["id"]: item["purpose"] for item in router.dispatch("model_profiles.list")["profiles"]}
+    assert listed.pop(made["id"]) == listed.pop(copy["id"]) == "image"
+    assert set(listed.values()) == {"text"}
+    with pytest.raises(BridgeError) as error:
+        router.dispatch("model_profiles.select_active", {"module": "translation", "profile_id": made["id"]})
+    assert error.value.code == "bridge.invalid_argument"
+
+
 def test_select_active_clears_when_null(env):
     router, _, settings_store = env
     router.call(

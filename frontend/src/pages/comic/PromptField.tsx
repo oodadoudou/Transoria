@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { RotateCcw, Save } from "lucide-react";
-import type { ComicPlan, PromptPresetBody } from "@/bridge";
+import type { ComicPlan, Language, PromptPresetBody } from "@/bridge";
 import { IconButton } from "@/components/IconButton";
 import { PromptPresetModal } from "@/components/PromptPresetModal";
 import { format, useMessages } from "@/locales";
@@ -13,6 +13,7 @@ const KIND = "comic_translation";
 
 interface PromptFieldProps {
   plan: ComicPlan;
+  target: Language;
   /** The model the prompt is for, shown beside it. */
   model: ReactNode;
   onChange: (plan: ComicPlan) => Promise<boolean>;
@@ -21,9 +22,9 @@ interface PromptFieldProps {
 }
 
 /** The translation prompt itself. Changing it changes this comic only, until it is saved as a preset. */
-export function PromptField({ plan, model, onChange, onDrop }: PromptFieldProps) {
+export function PromptField({ plan, target, model, onChange, onDrop }: PromptFieldProps) {
   const t = useMessages().comic;
-  const { store, shown } = usePreset("translate", KIND, plan.stages.translate.prompt_id);
+  const { store, shown } = usePreset(KIND, plan.stages.translate.prompt_id, target);
   const { read } = store;
   const { presets } = store[KIND];
   const [preset, setPreset] = useState<PromptPresetBody | null>(null);
@@ -62,6 +63,7 @@ export function PromptField({ plan, model, onChange, onDrop }: PromptFieldProps)
               stage="translate"
               kind={KIND}
               value={plan.stages.translate.prompt_id}
+              target={target}
               isEdited={plan.prompt !== ""}
               onChange={(id) => onDrop(withPrompt(plan, id))}
             />

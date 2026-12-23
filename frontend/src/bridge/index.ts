@@ -48,7 +48,6 @@ export type {
   ComicLanguages,
   ComicSettings,
   ComicEnvironment,
-  ComicImageModel,
   ComicSnapshot,
   ComicStatus,
   ComicStep,

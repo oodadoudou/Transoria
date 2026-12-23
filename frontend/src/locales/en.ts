@@ -224,7 +224,6 @@ export const en: Messages = {
   modelModal: {
     titleAdd: "Add API profile",
     titleEdit: "Edit API profile",
-    step1Title: "Pick a provider",
     step2Title: "Configure profile",
     customTemplateName: "Custom",
     pickerBack: "← Back",
@@ -1667,8 +1666,8 @@ export const en: Messages = {
     times: "Count",
     painting: "Repainting",
     setUp: "Set up",
-    modelName: "Model name",
-    painterTip: "Repaints places that cannot be erased cleanly. Seedream on Volcengine Ark is supported: choose the profile that holds your Ark key and enter the model ID from its console.",
+    painterTip: "Repaints places that cannot be erased cleanly. Charged per picture.",
+    addPainter: "Add an image model",
     newComics: "New comics",
     addTerms: "Add several",
     addTermsFormat: "One per line: original, translation, category, note, with a tab, comma or equals sign between them. The last two can be left out.",
@@ -2369,6 +2368,8 @@ export const en: Messages = {
   model: {
     crumb: "Models",
     pageTitle: "Model Library",
+    textModels: "Text models",
+    imageModels: "Image models",
     pageSub:
       "Manage the global catalog of API profiles. Each module (Translation, Glossary Extraction, …) selects which profiles to use from this catalog on its own Run page.",
     sections: {

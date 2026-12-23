@@ -157,6 +157,11 @@ class DocumentFile:
         }
 
 
+def filename_tag(language: Language) -> str:
+    """What an output file is marked with, kept short."""
+    return "zh-H" if language is Language.CHINESE_TRADITIONAL else language.value
+
+
 def translated_filename(
     source_path: Path,
     target_language: Language,
@@ -166,11 +171,11 @@ def translated_filename(
 ) -> str:
     stem = source_path.stem
     suffix = source_path.suffix
-    language_tag = target_language.value
+    tag = filename_tag(target_language)
 
     if bilingual:
         if source_language is None:
             raise ValueError("source_language is required for bilingual filenames")
-        language_tag = f"{language_tag}-{source_language.value}"
+        tag = f"{tag}-{filename_tag(source_language)}"
 
-    return f"{stem}-{language_tag}{suffix}"
+    return f"{stem}-{tag}{suffix}"

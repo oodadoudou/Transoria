@@ -25,6 +25,8 @@ from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.comic import register
 from transoria.bridge.router import BridgeRouter
 from transoria.bridge.task_registry import TaskRegistry
+from transoria.domain import Language, filename_tag, translated_filename
+from transoria.formats.comic_books import EPUB, FOLDER, free_name
 from transoria.model_profiles import ModelProfileStore
 from transoria.runtime.cache import TaskCache
 from transoria.workflows.comic.component import ComponentInstaller
@@ -202,7 +204,7 @@ def test_a_book_is_finished_before_the_next_and_can_be_taken_out_at_once(
     deadline = time.monotonic() + 10
     while (now := router.dispatch("comic.snapshot", {"task_id": task_id}))["exporting"] and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert _names(tmp_path / "海街 中文") == ["番外 中文/1.png"]
+    assert _names(tmp_path / "海街-zh") == ["番外-zh/1.png"]
     assert now["status"] == "running"
     go_on.set()
     assert _settled(router, task_id)["status"] == "completed"
@@ -215,17 +217,17 @@ def test_books_come_back_one_by_one_in_the_format_they_had(router: BridgeRouter,
     task_id = _opened(router, shelf)["task_id"]
     _go(router, task_id)
     done = _export(router, task_id, "第2话.pdf", "小说.epub")
-    target = tmp_path / "海街 中文"
+    target = tmp_path / "海街-zh"
     assert (done["exported"], done["export_error"]) == (str(target), "")
-    assert _names(target) == ["小说 中文.epub", "第2话 中文.pdf"]
-    assert len(PdfReader(target / "第2话 中文.pdf").pages) == 1
-    assert zipfile.is_zipfile(target / "小说 中文.epub")
+    assert _names(target) == ["小说-zh.epub", "第2话-zh.pdf"]
+    assert len(PdfReader(target / "第2话-zh.pdf").pages) == 1
+    assert zipfile.is_zipfile(target / "小说-zh.epub")
 
-    first = (target / "第2话 中文.pdf").read_bytes()
+    first = (target / "第2话-zh.pdf").read_bytes()
     assert first != before[shelf / "第2话.pdf"]
     _export(router, task_id, "番外", "第2话.pdf")
-    assert _names(target) == ["小说 中文.epub", "番外 中文/1.png", "第2话 中文 2.pdf", "第2话 中文.pdf"]
-    assert (target / "第2话 中文.pdf").read_bytes() == first
+    assert _names(target) == ["小说-zh.epub", "番外-zh/1.png", "第2话-zh 2.pdf", "第2话-zh.pdf"]
+    assert (target / "第2话-zh.pdf").read_bytes() == first
     assert {path: path.read_bytes() for path in shelf.rglob("*") if path.is_file()} == before
 
 
@@ -295,8 +297,8 @@ def test_several_dropped_files_are_one_job_and_go_back_beside_them(router: Bridg
     assert [book["id"] for book in opened["books"]] == ["番外", "第2话.pdf"]
     _go(router, opened["task_id"])
     done = _export(router, opened["task_id"], "番外", "第2话.pdf")
-    assert Path(done["exported"]) == shelf.resolve() / "第2话 中文"
-    assert _names(Path(done["exported"])) == ["番外 中文/1.png", "第2话 中文.pdf"]
+    assert Path(done["exported"]) == shelf.resolve() / "第2话-zh"
+    assert _names(Path(done["exported"])) == ["番外-zh/1.png", "第2话-zh.pdf"]
 
 
 @pytest.mark.parametrize("names", [["a.png"], ["a.png", "b.png"]])
@@ -309,7 +311,7 @@ def test_loose_pictures_come_back_as_pictures(router: BridgeRouter, tmp_path: Pa
     router.dispatch("comic.export", {"task_id": opened["task_id"]})
     done = _settled(router, opened["task_id"])
     exported = Path(done["exported"])
-    assert exported.name == ("a 中文.png" if len(names) == 1 else "a 中文"), done["export_error"]
+    assert exported.name == ("a-zh.png" if len(names) == 1 else "a-zh"), done["export_error"]
     if len(names) == 1:
         assert Image.open(exported).size == (300, 400)
     else:
@@ -323,7 +325,7 @@ def test_pictures_dropped_with_a_book_are_a_book_too(router: BridgeRouter, shelf
     done = _go(router, opened["task_id"])
     assert all(book["ready"] for book in done["books"])
     exported = _export(router, opened["task_id"], *(book["id"] for book in done["books"]))
-    assert _names(Path(exported["exported"])) == ["封面 中文/封面.png", "第2话 中文.pdf"]
+    assert _names(Path(exported["exported"])) == ["封面-zh/封面.png", "第2话-zh.pdf"]
 
 
 def test_an_export_never_lands_where_it_would_be_opened_as_a_source(router: BridgeRouter, shelf: Path) -> None:
@@ -361,7 +363,7 @@ def test_deleting_leaves_nothing_behind(router: BridgeRouter, shelf: Path, tmp_p
     _export(router, task_id, "番外")
     router.dispatch("comic.delete", {"task_id": task_id})
     assert list((tmp_path / "cache" / "tasks").iterdir()) == []
-    assert _names(shelf) == before and (tmp_path / "海街 中文").is_dir()
+    assert _names(shelf) == before and (tmp_path / "海街-zh").is_dir()
 
 
 def test_what_an_interrupted_opening_left_is_cleared(router: BridgeRouter, tmp_path: Path) -> None:
@@ -474,3 +476,11 @@ def test_exports_lying_beside_the_originals_are_not_picked_again(router: BridgeR
         assert router.dispatch("comic.made_from", {"paths": [str(path)]})["job"]["task_id"] == task_id
     # Whoever opens the export itself wants all of it.
     assert all(book["chosen"] for book in _opened(router, exported)["books"])
+
+
+@pytest.mark.parametrize(("target", "ending"), [("zh", "-zh"), ("zh-Hant", "-zh-H"), ("en", "-en")])
+def test_an_export_is_named_like_a_translated_novel(tmp_path: Path, target: str, ending: str) -> None:
+    suffix = filename_tag(Language(target))
+    assert free_name(tmp_path, "Vol.1 海街.epub", suffix, EPUB).name == f"Vol.1 海街{ending}.epub"
+    assert translated_filename(Path("Vol.1 海街.epub"), Language(target)) == f"Vol.1 海街{ending}.epub"
+    assert free_name(tmp_path, "Vol.1 海街", suffix, FOLDER).name == f"Vol.1 海街{ending}"

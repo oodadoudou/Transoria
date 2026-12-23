@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
+import type { ModelProfile } from "@/bridge";
 import { useMessages } from "@/locales";
 import { useModelProfiles } from "@/store/useModelProfilesStore";
 import { Panel } from "@/components/Panel";
@@ -22,12 +23,31 @@ export function ModelConfigPage() {
   const [modalState, setModalState] = useState<ModalState>(null);
   const editingProfile =
     modalState?.mode === "edit"
-      ? (store.profiles.find((p) => p.id === modalState.profileId) ?? null)
+      ? (store.all.find((p) => p.id === modalState.profileId) ?? null)
       : null;
 
   const edit = (profileId: string) => setModalState({ mode: "edit", profileId });
   const seeded = store.profiles.filter((p) => p.id.startsWith("preset-"));
   const configured = store.profiles.filter((p) => !p.id.startsWith("preset-"));
+
+  const rows = (profiles: ModelProfile[], format: (profile: ModelProfile) => string) => (
+    <ItemList>
+      {profiles.map((profile) => (
+        <ItemRow
+          key={profile.id}
+          name={profile.display_name}
+          meta={format(profile)}
+          onEdit={() => edit(profile.id)}
+          onDuplicate={() => {
+            void store.duplicateProfile(profile.id).then((copy) => {
+              if (copy) edit(copy.id);
+            });
+          }}
+          onDelete={() => void store.deleteProfile(profile.id)}
+        />
+      ))}
+    </ItemList>
+  );
 
   return (
     <>
@@ -81,23 +101,12 @@ export function ModelConfigPage() {
       {configured.length === 0 ? (
         <div className={styles.empty}>{m.sections.configured.empty}</div>
       ) : (
-        <ItemList>
-          {configured.map((profile) => (
-            <ItemRow
-              key={profile.id}
-              name={profile.display_name}
-              meta={`${profile.provider_format} · ${profile.model_id}`}
-              onEdit={() => edit(profile.id)}
-              onDuplicate={() => {
-                void store.duplicateProfile(profile.id).then((copy) => {
-                  if (copy) edit(copy.id);
-                });
-              }}
-              onDelete={() => void store.deleteProfile(profile.id)}
-            />
-          ))}
-        </ItemList>
+        rows(configured, (profile) => `${profile.provider_format} · ${profile.model_id}`)
       )}
+
+      {store.imageModels.length > 0 ? (
+        <Panel label={m.imageModels}>{rows(store.imageModels, (profile) => profile.model_id)}</Panel>
+      ) : null}
 
       {modalState ? (
         <ModelProfileModal

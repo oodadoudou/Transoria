@@ -25,6 +25,11 @@ class ThinkingLevel(str, Enum):
     HIGH = "high"
 
 
+class ModelPurpose(str, Enum):
+    TEXT = "text"
+    IMAGE = "image"
+
+
 @dataclass(frozen=True)
 class ModelConfig:
     """A single entry in the global Model Library.
@@ -82,6 +87,7 @@ class ModelConfig:
     # injects built-in thinking guidance without sending a provider-
     # specific thinking API field.
     force_thinking_enable: bool = False
+    purpose: ModelPurpose = ModelPurpose.TEXT
 
     @property
     def thinking_enabled(self) -> bool:
@@ -150,6 +156,7 @@ class ModelConfig:
             "frequency_penalty": self.frequency_penalty,
             "custom_headers": [list(pair) for pair in self.custom_headers],
             "force_thinking_enable": self.force_thinking_enable,
+            "purpose": self.purpose.value,
         }
 
     @classmethod
@@ -198,6 +205,7 @@ class ModelConfig:
             frequency_penalty=_optional_float(data.get("frequency_penalty")),
             custom_headers=custom_headers,
             force_thinking_enable=bool(data.get("force_thinking_enable", False)),
+            purpose=ModelPurpose(str(data.get("purpose", ModelPurpose.TEXT.value))),
         )
 
 

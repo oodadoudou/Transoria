@@ -36,7 +36,7 @@ from transoria.llm.client import (
     LlmClient,
     LlmRequestError,
 )
-from transoria.llm.config import ModelConfig, ProviderFormat, ThinkingLevel
+from transoria.llm.config import ModelConfig, ModelPurpose, ProviderFormat, ThinkingLevel
 from transoria.llm.context_window import entry_context_window
 from transoria.model_profiles import ModelProfileStore, mask_api_keys
 from transoria.settings import SettingsStore
@@ -237,9 +237,14 @@ def _build_handlers(
                 field="profile_id",
             )
         if isinstance(profile_id, str) and profile_id:
-            if profile_store.get(profile_id) is None:
+            chosen = profile_store.get(profile_id)
+            if chosen is None:
                 raise BridgeError.not_found(
                     f"profile {profile_id!r} does not exist."
+                )
+            if chosen.purpose is ModelPurpose.IMAGE:
+                raise BridgeError.invalid_argument(
+                    "An image model cannot work with text.", field="profile_id"
                 )
         field = ACTIVE_FIELD_BY_MODULE[module]
         patch: dict[str, object] = {field: profile_id}
@@ -687,6 +692,8 @@ def _coerce_patch(patch: Mapping[str, object]) -> dict[str, object]:
             coerced[key] = ProviderFormat(value)
         elif key == "thinking_level" and isinstance(value, str):
             coerced[key] = ThinkingLevel(value)
+        elif key == "purpose" and isinstance(value, str):
+            coerced[key] = ModelPurpose(value)
         elif key == "custom_headers" and isinstance(value, list):
             coerced[key] = tuple(
                 (str(pair[0]), str(pair[1]))

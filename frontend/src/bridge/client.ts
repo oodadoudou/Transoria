@@ -2242,12 +2242,6 @@ export interface ComicJob {
   ready: number;
 }
 
-export interface ComicImageModel {
-  /** Whose address and key are used. */
-  profile_id: string;
-  model_id: string;
-}
-
 export interface ComicEnvironment {
   component: {
     state: "unavailable" | "missing" | "downloading" | "installing" | "stopping" | "ready";
@@ -2259,8 +2253,8 @@ export interface ComicEnvironment {
   };
   /** The image model that can be used now. */
   painter: string | null;
-  /** What was chosen, also when its key is gone. */
-  image_model: ComicImageModel | null;
+  /** The profile that was chosen, also when its key is gone; empty for none. */
+  image_model: string;
   faces: string[];
 }
 
@@ -2270,8 +2264,8 @@ export const comicBridge = {
   environment(): Promise<ComicEnvironment> {
     return call("comic.environment");
   },
-  setImageModel(model: ComicImageModel | null): Promise<ComicEnvironment> {
-    return call("comic.set_image_model", model ?? { profile_id: "", model_id: "" });
+  setImageModel(profile_id: string): Promise<ComicEnvironment> {
+    return call("comic.set_image_model", { profile_id });
   },
   /** With a path it installs that downloaded file instead of downloading one. */
   installComponent(path = ""): Promise<ComicEnvironment> {

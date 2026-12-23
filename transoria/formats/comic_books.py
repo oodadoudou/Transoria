@@ -160,7 +160,7 @@ def free_name(parent: Path, name: str, suffix: str, kind: str) -> Path:
     stem, ending = (path.name, "") if kind == FOLDER else (path.stem, path.suffix)
     number = 1
     while True:
-        target = parent / f"{stem} {suffix}{f' {number}' if number > 1 else ''}{ending}"
+        target = parent / f"{stem}-{suffix}{f' {number}' if number > 1 else ''}{ending}"
         if not target.exists():
             return target
         number += 1

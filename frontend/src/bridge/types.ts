@@ -281,6 +281,9 @@ export interface GlossaryFileResult extends DialogPathResult {
 
 export type ApiKeyStatus = "missing" | "present" | "from_env";
 
+/** What a model is for: reading and writing, or painting pictures. */
+export type ModelPurpose = "text" | "image";
+
 export interface ModelProfile {
   id: string;
   display_name: string;
@@ -308,6 +311,7 @@ export interface ModelProfile {
    * injects built-in thinking guidance without sending a wire-level
    * thinking field. */
   force_thinking_enable: boolean;
+  purpose: ModelPurpose;
 }
 
 export type ModelProfileDraft = Omit<
@@ -472,6 +476,7 @@ export interface ProviderTemplate {
   provider_format: ProviderFormat;
   default_base_url: string;
   hint_models: string[];
+  purpose: ModelPurpose;
   supports_fetch_model_list: boolean;
   recommended_defaults: ProviderTemplateRecommendedDefaults;
   field_hints: Record<string, ProviderTemplateFieldHint>;

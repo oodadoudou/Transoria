@@ -46,7 +46,7 @@ from transoria.bridge.comic_place import read_place, save_place
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.task_registry import RunningTask, TaskRegistry
 from transoria.bridge.task_service import _format_request_events
-from transoria.domain import Language, TaskKind, TaskStatus
+from transoria.domain import Language, TaskKind, TaskStatus, filename_tag
 from transoria.formats.comic_books import EPUB, FOLDER, error_code, export_book, free_name, join_books, kept_pages, open_book
 from transoria.formats.comic_epub import novel_passages
 from transoria.formats.comic_folder import (
@@ -59,7 +59,7 @@ from transoria.formats.comic_folder import (
 )
 from transoria.llm.config import effective_concurrency_limit
 from transoria.runtime.cache import TaskCache, TaskNotFoundError
-from transoria.prompts import PromptKind, PromptPreset, PromptPresetStore
+from transoria.prompts import PromptKind, PromptPreset, PromptPresetStore, usual_comic_prompt
 from transoria.runtime.request_log import request_log_scope
 from transoria.runtime.task_record import TaskRecord
 from transoria.workflows.comic.ark_painter import ArkPainter
@@ -130,11 +130,6 @@ FONTS = (
 )
 MAX_PICTURE_PX = 4096
 ABANDONED_SECONDS = 3600
-EXPORT_SUFFIXES = {
-    Language.CHINESE_SIMPLIFIED: "中文",
-    Language.CHINESE_TRADITIONAL: "繁體中文",
-    Language.ENGLISH: "English",
-}
 
 RegionKey = tuple[str, str]
 # The last hears which book is being translated.
@@ -270,6 +265,7 @@ class ComicService:
     cache_root: Path
     installer: ComponentInstaller
     runner: Runner | None = None
+    interface_language: Callable[[], str] = lambda: "zh"
     _folders: dict[str, ComicFolder] = field(default_factory=dict, init=False, repr=False)
     _projects: dict[str, ComicProject] = field(default_factory=dict, init=False, repr=False)
     _overviews: dict[str, tuple[object, _Overview]] = field(default_factory=dict, init=False, repr=False)
@@ -281,6 +277,9 @@ class ComicService:
     _runs: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
+    def __post_init__(self) -> None:
+        self._image_model.adopt_borrowed()
+
     # Jobs
 
     @property
@@ -288,11 +287,11 @@ class ComicService:
         return ComicDefaults(self.cache_root / DEFAULTS_FILE)
 
     def environment(self) -> dict[str, object]:
-        painter = self._image_model.connection()
+        painter, chosen = self._image_model.connection(), self._image_model.chosen()
         return {
             "component": self.installer.state(),
-            "painter": painter["model_id"] if painter else None,
-            "image_model": self._image_model.chosen(),
+            "painter": painter["name"] if painter else None,
+            "image_model": chosen.id if chosen else "",
             "faces": list(installed_styles(Language.CHINESE_SIMPLIFIED)),
         }
 
@@ -300,8 +299,8 @@ class ComicService:
     def _image_model(self) -> ImageModel:
         return ImageModel(self.cache_root / IMAGE_MODEL_FILE, self.profile_store)
 
-    def set_image_model(self, profile_id: str, model_id: str) -> dict[str, object]:
-        self._image_model.choose(profile_id, model_id)
+    def set_image_model(self, profile_id: str) -> dict[str, object]:
+        self._image_model.choose(profile_id)
         return self.environment()
 
     def install_component(self, path: str = "") -> dict[str, object]:
@@ -532,7 +531,9 @@ class ComicService:
 
     def _way_of(self, plan: Plan) -> str:
         """What the lines of a trial were translated with."""
-        way = [plan.profile_of("translate"), self._guides(plan)["translate"].preset.system_prompt]
+        chosen = self._chosen_prompt(PromptKind.COMIC_TRANSLATION, plan.stage("translate").prompt_id)
+        # The usual prompt changes with the language, which is no reason to throw away what was tried.
+        way = [plan.profile_of("translate"), plan.prompt or (chosen.system_prompt if chosen else "")]
         return hashlib.sha256(json.dumps(way).encode()).hexdigest()[:16]
 
     def _can_try(self, record: TaskRecord, overview: _Overview) -> bool:
@@ -682,7 +683,7 @@ class ComicService:
             raise BridgeError.invalid_argument("Choose at least one book.", field="books")
         if _is_library(record) and not record.metadata.get("picked") and parent.resolve().is_relative_to(source):
             raise BridgeError("comic.inside_source", "Choose a folder outside the comic folder.")
-        font, suffix = _font(), EXPORT_SUFFIXES[project.settings.target_language]
+        font, suffix = _font(), filename_tag(project.settings.target_language)
         directory = self.cache.task_dir(task_id)
 
         def exports(new: Sequence[object]) -> list[str]:
@@ -1208,7 +1209,7 @@ class ComicService:
         models = {
             name: (self.profile_store.get(profile_id) if profile_id else None) or usual for name, profile_id in wanted.items()
         }
-        guides = self._guides(plan)
+        guides = self._guides(plan, project.settings.target_language)
         client = self.llm_client_factory()
         try:
             picture_reader = LlmPictureReader(client, models["read"])
@@ -1266,14 +1267,20 @@ class ComicService:
 
         return lambda current, run, should_stop, report, enter: asyncio.run(work(current, run, should_stop, report, enter))
 
-    def _guides(self, plan: Plan) -> dict[str, Guide]:
-        guides = {name: Guide(self._prompt(kind, plan.stage(name).prompt_id)) for name, kind in GUIDED.items()}
+    def _guides(self, plan: Plan, target: Language) -> dict[str, Guide]:
+        language = "en" if target is Language.ENGLISH else self.interface_language()
+        guides = {
+            name: Guide(self._chosen_prompt(kind, plan.stage(name).prompt_id) or usual_comic_prompt(kind, language))
+            for name, kind in GUIDED.items()
+        }
         if plan.prompt.strip():
             guides["translate"] = Guide(replace(guides["translate"].preset, system_prompt=plan.prompt))
         return guides
 
-    def _prompt(self, kind: PromptKind, prompt_id: str) -> PromptPreset:
-        return PromptPresetStore(self.cache_root / f"prompts.{kind.value}.json", kind).get_active(prompt_id or None)
+    def _chosen_prompt(self, kind: PromptKind, prompt_id: str) -> PromptPreset | None:
+        """A person's own preset; None means the usual one."""
+        preset = PromptPresetStore(self.cache_root / f"prompts.{kind.value}.json", kind).get_active(prompt_id or None)
+        return None if preset.is_system else preset
 
     def _result(self, task_id: str, path: str) -> Image.Image | None:
         project = self._project(task_id)

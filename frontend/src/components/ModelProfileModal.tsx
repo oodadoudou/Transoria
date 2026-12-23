@@ -13,6 +13,7 @@ import {
   type ModelListEntry,
   type ModelProfile,
   type ModelProfileDraft,
+  type ModelPurpose,
   type ModelTestResult,
   type ProviderFormat,
   type ProviderTemplate,
@@ -58,6 +59,8 @@ const PROVIDER_OPTIONS: Array<{ id: ProviderFormat; label: string }> = [
   { id: "custom", label: "Custom" },
 ];
 
+const PURPOSES: ModelPurpose[] = ["text", "image"];
+
 const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high"];
 
 const INLINE_PROBE_TIMEOUT_MS = 30_000;
@@ -84,6 +87,7 @@ interface Draft {
   frequency_penalty: number | null;
   custom_headers: Array<[string, string]>;
   force_thinking_enable: boolean;
+  purpose: ModelPurpose;
 }
 
 const EMPTY_DRAFT: Draft = {
@@ -108,6 +112,7 @@ const EMPTY_DRAFT: Draft = {
   frequency_penalty: null,
   custom_headers: [],
   force_thinking_enable: false,
+  purpose: "text",
 };
 
 function templateToDraft(t: ProviderTemplate): Draft {
@@ -116,6 +121,7 @@ function templateToDraft(t: ProviderTemplate): Draft {
     ...EMPTY_DRAFT,
     display_name: t.id === "custom" ? "" : t.display_name,
     provider_format: t.provider_format,
+    purpose: t.purpose,
     base_url: t.default_base_url,
     model_id: t.hint_models[0] ?? "",
     rotate_keys: true,
@@ -154,6 +160,7 @@ function profileToDraft(p: ModelProfile): Draft {
     frequency_penalty: p.frequency_penalty,
     custom_headers: p.custom_headers,
     force_thinking_enable: p.force_thinking_enable,
+    purpose: p.purpose,
   };
 }
 
@@ -189,6 +196,7 @@ function draftToCreatePayload(d: Draft): ModelProfileDraft {
     frequency_penalty: normalized.frequency_penalty,
     custom_headers: normalized.custom_headers,
     force_thinking_enable: normalized.force_thinking_enable,
+    purpose: normalized.purpose,
     api_keys: parseApiKeys(normalized.api_keys),
   };
 }
@@ -318,11 +326,11 @@ export function ModelProfileModal({
   const hintTemplate = useMemo<ProviderTemplate | null>(() => {
     if (mode === "create") return selectedTemplate;
     return (
-      templates.find((t) => t.provider_format === draft.provider_format) ??
+      templates.find((t) => t.purpose === draft.purpose && t.provider_format === draft.provider_format) ??
       templates.find((t) => t.id === "custom") ??
       null
     );
-  }, [mode, selectedTemplate, templates, draft.provider_format]);
+  }, [mode, selectedTemplate, templates, draft.provider_format, draft.purpose]);
 
   const hintMode: "provider" | "custom" =
     hintTemplate && hintTemplate.id !== "custom" ? "provider" : "custom";
@@ -575,25 +583,30 @@ interface TemplatePickerStepProps {
 
 function TemplatePickerStep({ templates, onPick }: TemplatePickerStepProps) {
   const messages = useMessages();
-  const m = messages.modelModal;
   return (
     <div className={styles.step}>
-      <p className={styles.stepTitle}>{m.step1Title}</p>
-      <div className={styles.templateGrid}>
-        {templates.map((template) => (
-          <button
-            type="button"
-            key={template.id}
-            className={styles.templateCard}
-            onClick={() => onPick(template)}
-          >
-            <span className={styles.templateName}>{template.display_name}</span>
-            <span className={styles.templateMeta}>
-              {template.id === "custom" ? "" : template.provider_format}
-            </span>
-          </button>
-        ))}
-      </div>
+      {PURPOSES.map((purpose) => (
+        <section key={purpose} className={styles.section}>
+          <p className={styles.stepTitle}>{purpose === "image" ? messages.model.imageModels : messages.model.textModels}</p>
+          <div className={styles.templateGrid}>
+            {templates
+              .filter((template) => template.purpose === purpose)
+              .map((template) => (
+                <button
+                  type="button"
+                  key={template.id}
+                  className={styles.templateCard}
+                  onClick={() => onPick(template)}
+                >
+                  <span className={styles.templateName}>{template.display_name}</span>
+                  <span className={styles.templateMeta}>
+                    {template.id === "custom" || purpose === "image" ? "" : template.provider_format}
+                  </span>
+                </button>
+              ))}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }
@@ -627,6 +640,7 @@ function FormStep({
   const m = messages.modelModal;
   const me = messages.modelExtra;
   const model = messages.model;
+  const isText = draft.purpose === "text";
 
   const hint = (key: string): ProviderTemplateFieldHint | null => {
     if (!hintTemplate) return null;
@@ -655,21 +669,23 @@ function FormStep({
           value={draft.display_name}
           onChange={(v) => update("display_name", v)}
         />
-        <div className={styles.formatRow}>
-          <span className={styles.formatLabel}>{model.apiFormatLabel}</span>
-          <div className={styles.formatControl}>
-            {providerLocked ? (
-              <span>{PROVIDER_OPTIONS.find((option) => option.id === draft.provider_format)?.label}</span>
-            ) : (
-              <Segmented<ProviderFormat>
-                ariaLabel={model.apiFormatLabel}
-                options={PROVIDER_OPTIONS}
-                value={draft.provider_format}
-                onChange={(v) => update("provider_format", v)}
-              />
-            )}
+        {isText ? (
+          <div className={styles.formatRow}>
+            <span className={styles.formatLabel}>{model.apiFormatLabel}</span>
+            <div className={styles.formatControl}>
+              {providerLocked ? (
+                <span>{PROVIDER_OPTIONS.find((option) => option.id === draft.provider_format)?.label}</span>
+              ) : (
+                <Segmented<ProviderFormat>
+                  ariaLabel={model.apiFormatLabel}
+                  options={PROVIDER_OPTIONS}
+                  value={draft.provider_format}
+                  onChange={(v) => update("provider_format", v)}
+                />
+              )}
+            </div>
           </div>
-        </div>
+        ) : null}
         <TextField
           label={model.baseUrl}
           value={draft.base_url}
@@ -735,38 +751,42 @@ function FormStep({
           rows={3}
           mono
         />
-        <ToggleSwitch
-          label={m.rotateKeysLabel}
-          checked={draft.rotate_keys}
-          onChange={(v) => update("rotate_keys", v)}
-          help={m.rotateKeysHelp}
-        />
+        {isText ? (
+          <ToggleSwitch
+            label={m.rotateKeysLabel}
+            checked={draft.rotate_keys}
+            onChange={(v) => update("rotate_keys", v)}
+            help={m.rotateKeysHelp}
+          />
+        ) : null}
       </section>
 
-      <section className={styles.section}>
-        <div className={styles.actionRow}>
-          <Button variant="ghost" onClick={onTest} disabled={probeBusy !== null}>
-            {probeBusy === "test" ? me.testRunning : me.testConnection}
-          </Button>
-        </div>
-        {testResult ? (
-          <div className={testResult.ok ? styles.statusOk : styles.statusFail}>
-            <strong>{testResult.ok ? me.testOk : me.testFailed}</strong> ·{" "}
-            {me.testLatency}: {testResult.latency_ms}ms ·{" "}
-            {testResult.provider_response.error_code === "llm.thinking_off_unsupported"
-              ? me.testThinkingOffUnsupported
-              : testResult.provider_response.error_code === "llm.thinking_off_ignored"
-                ? me.testThinkingOffIgnored
-                : testResult.provider_response.detail}
+      {isText ? (
+        <section className={styles.section}>
+          <div className={styles.actionRow}>
+            <Button variant="ghost" onClick={onTest} disabled={probeBusy !== null}>
+              {probeBusy === "test" ? me.testRunning : me.testConnection}
+            </Button>
           </div>
-        ) : null}
-        {testResult?.provider_response.unsupported_parameters?.length ? (
-          <div className={styles.statusWarning} role="status">
-            {me.testCompatibilityWarning}{" "}
-            {testResult.provider_response.unsupported_parameters.join(", ")}
-          </div>
-        ) : null}
-      </section>
+          {testResult ? (
+            <div className={testResult.ok ? styles.statusOk : styles.statusFail}>
+              <strong>{testResult.ok ? me.testOk : me.testFailed}</strong> ·{" "}
+              {me.testLatency}: {testResult.latency_ms}ms ·{" "}
+              {testResult.provider_response.error_code === "llm.thinking_off_unsupported"
+                ? me.testThinkingOffUnsupported
+                : testResult.provider_response.error_code === "llm.thinking_off_ignored"
+                  ? me.testThinkingOffIgnored
+                  : testResult.provider_response.detail}
+            </div>
+          ) : null}
+          {testResult?.provider_response.unsupported_parameters?.length ? (
+            <div className={styles.statusWarning} role="status">
+              {me.testCompatibilityWarning}{" "}
+              {testResult.provider_response.unsupported_parameters.join(", ")}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       <details className={styles.details}>
         <summary>{m.runtimeTuningLabel}</summary>
@@ -777,104 +797,112 @@ function FormStep({
             onChange={(v) => update("concurrency_limit", v)}
             labelExtra={renderHint("concurrency_limit")}
           />
-          <NumberField
-            label={model.rpm}
-            value={draft.rpm_limit}
-            onChange={(v) => update("rpm_limit", v)}
-            labelExtra={renderHint("rpm_limit")}
-          />
-          <NumberField
-            label={model.tpm}
-            value={draft.tpm_limit}
-            onChange={(v) => update("tpm_limit", v)}
-            labelExtra={renderHint("tpm_limit")}
-          />
-        </div>
-      </details>
-
-      <details className={styles.details}>
-        <summary>{m.samplingLabel}</summary>
-        <div className={styles.gridTwo}>
-          <NumberField
-            label={model.inputTokenLimit}
-            value={draft.input_token_limit}
-            onChange={(v) => update("input_token_limit", v)}
-            labelExtra={renderHint("input_token_limit")}
-          />
-          <NumberField
-            label={model.contextWindow}
-            value={draft.context_window}
-            onChange={(v) => update("context_window", v)}
-            labelExtra={renderHint("context_window")}
-          />
-          <NumberField
-            label={model.outputTokenLimit}
-            value={draft.max_output_tokens}
-            onChange={(v) => update("max_output_tokens", v)}
-            labelExtra={renderHint("max_output_tokens")}
-          />
-        </div>
-        <div className={styles.reasoning}>
-          <div className={styles.formatRow}>
-            <span className={styles.formatLabel}>{model.thinkingLevel}</span>
-            <Segmented<ThinkingLevel>
-              ariaLabel={model.thinkingLevel}
-              options={THINKING_LEVELS.map((id) => ({ id, label: model.thinking[id] }))}
-              value={draft.thinking_level}
-              onChange={(v) => update("thinking_level", v)}
-            />
-          </div>
-          {draft.thinking_level === "off" ? (
-            <ToggleSwitch
-              label={m.forceThinkingLabel}
-              checked={draft.force_thinking_enable}
-              onChange={(v) => update("force_thinking_enable", v)}
-              help={m.forceThinkingHelp}
-            />
+          {isText ? (
+            <>
+              <NumberField
+                label={model.rpm}
+                value={draft.rpm_limit}
+                onChange={(v) => update("rpm_limit", v)}
+                labelExtra={renderHint("rpm_limit")}
+              />
+              <NumberField
+                label={model.tpm}
+                value={draft.tpm_limit}
+                onChange={(v) => update("tpm_limit", v)}
+                labelExtra={renderHint("tpm_limit")}
+              />
+            </>
           ) : null}
         </div>
-
-        <OptionalNumberRow
-          label={model.temperature}
-          help={model.temperatureHelp}
-          value={draft.temperature}
-          onChange={(v) => update("temperature", v)}
-          step={0.1}
-          defaultValue={1}
-        />
-        <OptionalNumberRow
-          label={model.topP}
-          help={model.topPHelp}
-          value={draft.top_p}
-          onChange={(v) => update("top_p", v)}
-          step={0.05}
-          defaultValue={0.95}
-        />
-        <OptionalNumberRow
-          label={model.presencePenalty}
-          help={model.presencePenaltyHelp}
-          value={draft.presence_penalty}
-          onChange={(v) => update("presence_penalty", v)}
-          step={0.1}
-          defaultValue={0}
-        />
-        <OptionalNumberRow
-          label={model.frequencyPenalty}
-          help={model.frequencyPenaltyHelp}
-          value={draft.frequency_penalty}
-          onChange={(v) => update("frequency_penalty", v)}
-          step={0.1}
-          defaultValue={0}
-        />
       </details>
 
-      <details className={styles.details}>
-        <summary>{model.customHeaders} <HelpTip>{model.customHeadersHelp}</HelpTip></summary>
-        <CustomHeadersEditor
-          value={draft.custom_headers}
-          onChange={(v) => update("custom_headers", v)}
-        />
-      </details>
+      {isText ? (
+        <>
+          <details className={styles.details}>
+            <summary>{m.samplingLabel}</summary>
+            <div className={styles.gridTwo}>
+              <NumberField
+                label={model.inputTokenLimit}
+                value={draft.input_token_limit}
+                onChange={(v) => update("input_token_limit", v)}
+                labelExtra={renderHint("input_token_limit")}
+              />
+              <NumberField
+                label={model.contextWindow}
+                value={draft.context_window}
+                onChange={(v) => update("context_window", v)}
+                labelExtra={renderHint("context_window")}
+              />
+              <NumberField
+                label={model.outputTokenLimit}
+                value={draft.max_output_tokens}
+                onChange={(v) => update("max_output_tokens", v)}
+                labelExtra={renderHint("max_output_tokens")}
+              />
+            </div>
+            <div className={styles.reasoning}>
+              <div className={styles.formatRow}>
+                <span className={styles.formatLabel}>{model.thinkingLevel}</span>
+                <Segmented<ThinkingLevel>
+                  ariaLabel={model.thinkingLevel}
+                  options={THINKING_LEVELS.map((id) => ({ id, label: model.thinking[id] }))}
+                  value={draft.thinking_level}
+                  onChange={(v) => update("thinking_level", v)}
+                />
+              </div>
+              {draft.thinking_level === "off" ? (
+                <ToggleSwitch
+                  label={m.forceThinkingLabel}
+                  checked={draft.force_thinking_enable}
+                  onChange={(v) => update("force_thinking_enable", v)}
+                  help={m.forceThinkingHelp}
+                />
+              ) : null}
+            </div>
+
+            <OptionalNumberRow
+              label={model.temperature}
+              help={model.temperatureHelp}
+              value={draft.temperature}
+              onChange={(v) => update("temperature", v)}
+              step={0.1}
+              defaultValue={1}
+            />
+            <OptionalNumberRow
+              label={model.topP}
+              help={model.topPHelp}
+              value={draft.top_p}
+              onChange={(v) => update("top_p", v)}
+              step={0.05}
+              defaultValue={0.95}
+            />
+            <OptionalNumberRow
+              label={model.presencePenalty}
+              help={model.presencePenaltyHelp}
+              value={draft.presence_penalty}
+              onChange={(v) => update("presence_penalty", v)}
+              step={0.1}
+              defaultValue={0}
+            />
+            <OptionalNumberRow
+              label={model.frequencyPenalty}
+              help={model.frequencyPenaltyHelp}
+              value={draft.frequency_penalty}
+              onChange={(v) => update("frequency_penalty", v)}
+              step={0.1}
+              defaultValue={0}
+            />
+          </details>
+
+          <details className={styles.details}>
+            <summary>{model.customHeaders} <HelpTip>{model.customHeadersHelp}</HelpTip></summary>
+            <CustomHeadersEditor
+              value={draft.custom_headers}
+              onChange={(v) => update("custom_headers", v)}
+            />
+          </details>
+        </>
+      ) : null}
     </div>
   );
 }

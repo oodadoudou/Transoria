@@ -1,4 +1,4 @@
-import type { ComicLanguages, ComicPlan, ComicSettings, ComicSnapshot, ComicStage, ComicStep, Language } from "@/bridge";
+import type { ComicLanguages, ComicPlan, ComicSettings, ComicSnapshot, ComicStage, ComicStep, Language, PromptKind } from "@/bridge";
 
 export type ComicScreen = "confirm" | "texts" | "terms" | "translation" | "export";
 export type ComicResult = Exclude<ComicScreen, "confirm" | "export">;
@@ -36,6 +36,10 @@ export const ownStages = (plan: ComicPlan, canPaint: boolean): ComicStep[] => [
   ...(plan.check && plan.check_model === "" ? [] : (["check"] as const)),
   ...(canPaint && plan.paint ? (["paint"] as const) : []),
 ];
+
+/** The usual prompt; it is English when the app or the translation is. */
+export const usualPrompt = (kind: PromptKind, locale: string, target: Language): string =>
+  `default-${kind.replace("_", "-")}-${locale === "en" || target === "en" ? "en" : "zh"}`;
 
 /** What to keep of a typed prompt: nothing when it is empty or says the same as the preset. */
 export const promptEdit = (typed: string, preset: string): string =>

@@ -21,6 +21,12 @@ def _isolated_request_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _own_cache_root(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """A router built without a root would otherwise work on the real data of whoever runs the tests."""
+    monkeypatch.setattr("transoria.app_paths.default_cache_root", lambda: tmp_path_factory.mktemp("cache"))
+
+
+@pytest.fixture(autouse=True)
 def _zero_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     """Transport-retry backoff is fixed internal policy (1s→30s); zero it
     in tests so retry-exercising cases finish in milliseconds. Tests that

@@ -30,7 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Mapping
 
-from transoria.llm.config import ProviderFormat, ThinkingLevel
+from transoria.llm.config import ModelPurpose, ProviderFormat, ThinkingLevel
 
 
 @dataclass(frozen=True)
@@ -92,6 +92,7 @@ class ProviderTemplate:
     supports_fetch_model_list: bool
     recommended_defaults: RecommendedDefaults
     field_hints: Mapping[str, FieldHint] = field(default_factory=dict)
+    purpose: ModelPurpose = ModelPurpose.TEXT
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -101,6 +102,7 @@ class ProviderTemplate:
             "default_base_url": self.default_base_url,
             "hint_models": list(self.hint_models),
             "supports_fetch_model_list": self.supports_fetch_model_list,
+            "purpose": self.purpose.value,
             "recommended_defaults": self.recommended_defaults.to_dict(),
             "field_hints": {
                 name: {
@@ -479,6 +481,17 @@ _TEMPLATES: tuple[ProviderTemplate, ...] = (
             temperature=0.1,
         ),
         field_hints=_SAKURA_HINTS,
+    ),
+    ProviderTemplate(
+        id="volcengine-ark-image",
+        display_name="Volcengine Seedream",
+        provider_format=ProviderFormat.OPENAI,
+        default_base_url="https://ark.cn-beijing.volces.com/api/v3",
+        hint_models=("doubao-seedream-5-5-261028",),
+        supports_fetch_model_list=True,
+        recommended_defaults=RecommendedDefaults(concurrency_limit=8),
+        field_hints={"concurrency_limit": FieldHint(description_key="modelHints.concurrency", recommended_value="8")},
+        purpose=ModelPurpose.IMAGE,
     ),
     ProviderTemplate(
         id="custom",

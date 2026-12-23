@@ -566,7 +566,7 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
     "comic.configure": {"task_id": "nope", "settings": {}},
     "comic.defaults": {},
     "comic.set_defaults": {"defaults": {}},
-    "comic.set_image_model": {"profile_id": "", "model_id": ""},
+    "comic.set_image_model": {"profile_id": ""},
     "comic.remember": {"task_id": "nope", "place": {}},
     "comic.plan": {"task_id": "nope", "plan": {"stages": {}}},
     "comic.start": {"task_id": "nope"},
