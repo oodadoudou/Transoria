@@ -70,6 +70,7 @@ PATTERN_PX = 6
 _PATTERN_CONTRAST = 20
 _LARGEST_DOT_PX = 14
 _CLEAN = 0.85
+_NEARLY_ALL = 0.95
 _WIDEST_BORDER_PX = 10
 _MOSTLY = 0.7
 _HALF = 0.5
@@ -157,8 +158,10 @@ def _bordered_strokes(before: Image.Image, after: Image.Image) -> tuple[Image.Im
     best, cleanest = None, _CLEAN
     for strength, ink, others, other in zip(sides, inner, reversed(inner), reversed(found), strict=True):
         beside = ImageChops.multiply(ImageChops.subtract(grown(ink, 3), grown(ink, 1)), covered)
+        if ImageStat.Stat(beside).sum[0] <= _HALF * ImageStat.Stat(ink).sum[0]:
+            continue
         # Paper shut in between strokes lies near few of them, letters near all of their border.
-        if _share_near(ink, others if others.getbbox() else other) <= _CLEAN or ImageStat.Stat(beside).sum[0] <= _HALF * ImageStat.Stat(ink).sum[0]:
+        if _share_near(ink, others if others.getbbox() else other) <= _NEARLY_ALL:
             continue
         clean = ImageStat.Stat(other, beside).mean[0] / 255
         if clean > cleanest:
