@@ -25,8 +25,6 @@ from transoria.domain import (
     TaskKind,
     TaskStatus,
 )
-from tests.unit.formats.test_formats_epub_parser import _write_minimal_epub
-from transoria.formats.epub_parser import EPUB_LINES_KEY, parse_epub_file
 from transoria.llm.client import LlmClient
 from transoria.model_profiles import ModelProfileStore
 from transoria.runtime.cache import TaskCache
@@ -1188,32 +1186,6 @@ def test_regenerate_outputs_writes_translated_txt_with_edited_dst(
     # Edited translation is in the regenerated file.
     assert "高山" in body
     assert "你好" in body
-
-
-@pytest.mark.parametrize("split_lines", [False, True])
-def test_regenerate_outputs_reads_the_epub_as_the_task_did(router_and_service, split_lines):
-    router, service, tmp_path = router_and_service
-    input_dir, output_dir = tmp_path / "in", tmp_path / "out"
-    input_dir.mkdir()
-    output_dir.mkdir()
-    book = _write_minimal_epub(input_dir / "book.epub", chapter_body="첫째 줄이다.<br/>둘째 줄이다.")
-    segments = parse_epub_file(book, split_lines=split_lines).segments
-    _seed_translation_task(
-        service,
-        task_id="translation-pf-lines",
-        input_dir=input_dir,
-        output_dir=output_dir,
-        file_segments=[(f"0:{s.index}", s.text, f"译文{s.index}") for s in segments],
-    )
-    if split_lines:
-        record = service.cache.load_record("translation-pf-lines")
-        service.cache.save_task(replace(record, metadata={**record.metadata, EPUB_LINES_KEY: True}))
-
-    response = router.call("proofreading.regenerate_outputs", {"task_id": "translation-pf-lines"})
-
-    assert response["failed_files"] == []
-    written = parse_epub_file(Path(response["translated_files"][0]))
-    assert [s.text for s in written.segments] == [f"译文{s.index}" for s in segments]
 
 
 def test_regenerate_outputs_uses_manual_edit_from_failed_subtask(

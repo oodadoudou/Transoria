@@ -45,7 +45,6 @@ from transoria.domain import (
     TaskStatus,
     language_prompt_label,
 )
-from transoria.formats.epub_parser import EPUB_LINES_KEY
 from transoria.formats.scanner import scan_input_directory
 from transoria.llm.client import ChatRequest, HttpxChatTransport, LlmClient
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
@@ -4576,7 +4575,6 @@ class TaskService:
             started_at=started_at,
             metadata={
                 "input_dir": str(input_dir),
-                EPUB_LINES_KEY: True,
                 "output_dir": str(output_dir),
                 "source_language": source_lang.value,
                 "target_language": target_lang.value,
@@ -4717,7 +4715,6 @@ class TaskService:
             started_at=started_at,
             metadata={
                 "input_dir": str(input_dir),
-                EPUB_LINES_KEY: True,
                 "output_dir": str(output_dir),
                 "source_language": source_lang.value,
                 "target_language": target_lang.value,

@@ -10,8 +10,6 @@ import pytest
 from openpyxl import load_workbook
 
 from transoria.domain import Language, SubtaskStatus, TaskStatus
-from tests.unit.formats.test_formats_epub_parser import _write_minimal_epub
-from transoria.formats.epub_parser import EPUB_LINES_KEY
 from transoria.llm import LlmClient, ModelConfig, ProviderFormat, ThinkingLevel
 from transoria.llm.client import TransportResult
 from transoria.prompts import PromptKind, default_preset
@@ -479,30 +477,3 @@ def test_orchestrator_writes_decode_issues_even_when_no_candidates(
     assert len(decode_files) == 1
     body = decode_files[0].read_text(encoding="utf-8")
     assert "reason:" in body
-
-
-def test_continued_extraction_reads_the_epub_as_it_was_started(tmp_path: Path, monkeypatch) -> None:
-    import transoria.workflows.glossary.orchestrator as module
-
-    source_dir = tmp_path / "input"
-    source_dir.mkdir()
-    _write_minimal_epub(source_dir / "book.epub", chapter_body="첫째 줄이다.<br/>둘째 줄이다.")
-    modes: list[bool] = []
-    parse = module.parse_epub_file
-
-    def spy(path, *, split_lines):
-        modes.append(split_lines)
-        return parse(path, split_lines=split_lines)
-
-    monkeypatch.setattr(module, "parse_epub_file", spy)
-    orchestrator = _new_orchestrator(CandidateEmittingTransport(), tmp_path / "cache")
-    orchestrator.id_factory = lambda: "glossary-lines"
-    config = _config(source_dir, tmp_path / "output")
-    asyncio.run(orchestrator.run(config))
-    asyncio.run(orchestrator.run(config))
-    record = orchestrator.cache.load_record("glossary-lines")
-    orchestrator.cache.save_task(
-        replace(record, metadata={k: v for k, v in record.metadata.items() if k != EPUB_LINES_KEY})
-    )
-    asyncio.run(orchestrator.run(config))
-    assert modes == [True, True, False]

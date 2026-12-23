@@ -1067,7 +1067,6 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
     ) -> dict[str, object]:
         # Lazy import to avoid pulling the workflow stack into the bridge
         # entry point at module load time.
-        from transoria.formats.epub_parser import splits_epub_lines  # noqa: PLC0415
         from transoria.workflows.translation.config import (  # noqa: PLC0415
             BILINGUAL_OUTPUT_FOLDER_EN,
             TranslationConfig,
@@ -1171,12 +1170,11 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
             debug_log_dir=service.cache.task_dir(task_id) / "debug",
         )
 
-        split_lines = splits_epub_lines(record_metadata)
         try:
             parsed_files = (
-                _parse_documents(located_sources, buffer_epub_archives=False, split_lines=split_lines)
+                _parse_documents(located_sources, buffer_epub_archives=False)
                 if located_sources is not None
-                else _scan_and_parse(config.input_dir, buffer_epub_archives=False, split_lines=split_lines)
+                else _scan_and_parse(config.input_dir, buffer_epub_archives=False)
             )
         except FileNotFoundError as exc:
             raise _source_missing(task_id, input_dir) from exc

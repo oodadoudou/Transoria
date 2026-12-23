@@ -78,13 +78,6 @@ def test_remove_bilingual_drops_marked_original_paragraphs(tmp_path: Path):
     assert "원문" not in text and "原文二" not in text and '<p id="p1">译文</p>' in text and "译文二" in text
 
 
-def test_remove_bilingual_leaves_no_blank_line_on_pages_of_bare_lines(tmp_path: Path):
-    body = '<span style="opacity:0.50;" lang="ja">原文一</span><br/>译文一<br/><span style="opacity:0.50;">原文二</span><br/>译文二'
-    session, chapter = _open(tmp_path, body)
-    assert _preview_and_apply(session, "remove_bilingual")["count"] == 2
-    assert "<body>译文一<br/>译文二</body>" in session._bytes(chapter).decode()
-
-
 def test_text_report_flags_chinese_typography(tmp_path: Path):
     session, _ = _open(tmp_path, "<p>他说,我们走吧...好吗?</p><p>他拿起了칼和剑与刀</p><p>彼は東京に行った</p>")
     kinds = [row["kind"] for row in run_tool(session, "text_report", {})["rows"]]

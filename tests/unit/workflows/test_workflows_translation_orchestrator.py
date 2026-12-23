@@ -10,7 +10,7 @@ from typing import Mapping
 import pytest
 
 from transoria.domain import Language, SubtaskStatus, TaskKind, TaskStatus
-from transoria.formats.epub_parser import EPUB_LINES_KEY, parse_epub_file
+from transoria.formats.epub_parser import parse_epub_file
 from transoria.llm import LlmClient, ModelConfig, ProviderFormat, ThinkingLevel
 from transoria.llm.client import TransportResult
 from transoria.prompts import PromptKind, default_preset
@@ -1419,43 +1419,3 @@ def test_orchestrator_raises_typed_error_for_empty_input_dir(tmp_path: Path) -> 
         asyncio.run(
             orchestrator.run(_build_config(input_dir=input_dir, output_dir=output_dir))
         )
-
-
-@pytest.mark.parametrize("started_before_line_split", [False, True])
-def test_continued_task_keeps_the_segment_numbers_it_was_started_with(
-    tmp_path: Path, monkeypatch, started_before_line_split: bool
-) -> None:
-    import transoria.workflows.translation.orchestrator as module
-
-    source_dir = tmp_path / "input"
-    source_dir.mkdir()
-    _write_minimal_epub(source_dir / "book.epub", chapter_body="첫째 줄이다.<br/>둘째 줄이다.<br/>셋째 줄이다.")
-    config = _build_config(input_dir=source_dir, output_dir=tmp_path / "output", chunk_size=1)
-    cache = TaskCache(root=tmp_path / "cache")
-
-    def orchestrator(transport):
-        return TranslationOrchestrator(
-            cache=cache, client=LlmClient(transport=transport),
-            clock=_frozen_clock, id_factory=lambda: "task-lines",
-        )
-
-    with monkeypatch.context() as patch:
-        if started_before_line_split:
-            parse = parse_epub_file
-            patch.setattr(module, "parse_epub_file", lambda path, *, buffer_archive, split_lines: parse(
-                path, buffer_archive=buffer_archive, split_lines=False))
-        asyncio.run(orchestrator(EchoTranslateTransport(forced_failure_chunks=(0,))).run(config))
-    record = cache.load_record("task-lines")
-    assert record.metadata[EPUB_LINES_KEY] is True
-    if started_before_line_split:
-        cache.save_task(replace(record, metadata={k: v for k, v in record.metadata.items() if k != EPUB_LINES_KEY}))
-    seeded = [s["segment_id"] for t in cache.load_subtasks("task-lines") for s in t.request_payload["segments"]]
-    assert len(seeded) == (3 if started_before_line_split else 5)
-
-    result = asyncio.run(orchestrator(EchoTranslateTransport()).run(config))
-
-    assert result.final_status is TaskStatus.COMPLETED
-    lines = [s.text for s in parse_epub_file(result.translated_outputs[0]).segments]
-    joined = "".join(lines)
-    assert [joined.count(word) for word in ("첫째", "둘째", "셋째", "1장")] == [1, 1, 1, 1]
-    assert lines[-1] == f"{_PREFIX}1장"
