@@ -14,6 +14,9 @@
 
 ![Transoria translation run](assets/readme/screenshots/en-translation-run-v2.webp)
 
+> [!IMPORTANT]
+> All rights reserved. The source code is published for viewing only. Modification, integration, redistribution, resale and derivative works in any form are prohibited without the author's written permission. Third-party components remain under their own licenses.
+
 ---
 
 ### Features
