@@ -1779,6 +1779,7 @@ export const zh: Messages = {
       unreadable: "文件损坏或读不了。",
       inside_source: "不能存进漫画自己的文件夹，换一个。",
       no_pages: "里面没有找到漫画图片。",
+      unsupported: "只能打开图片、文件夹、PDF 或 EPUB。",
       no_image_model: "还没有画图模型",
       painter_unfit: "画图模型连续 3 张不合格，已停下，换个模型再试。",
       other_table: "这张表是别的漫画的。",

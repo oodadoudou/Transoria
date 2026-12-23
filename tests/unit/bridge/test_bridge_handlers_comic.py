@@ -324,6 +324,15 @@ def test_nothing_is_left_behind_by_a_file_that_cannot_be_used(router: BridgeRout
     assert not list((tmp_path / "cache" / "tasks").glob("*"))
 
 
+def test_a_file_of_another_kind_is_refused_with_its_own_code(router: BridgeRouter, comic: Path, tmp_path: Path) -> None:
+    other = tmp_path / "notes.docx"
+    other.write_bytes(b"text")
+    for paths in ([str(other)], [str(comic), str(other)]):
+        with pytest.raises(BridgeError) as refused:
+            router.dispatch("comic.open", {"paths": paths})
+        assert refused.value.code == "comic.unsupported"
+
+
 def test_deleting_removes_only_the_job(router: BridgeRouter, comic: Path) -> None:
     task_id = _started(router, comic)
     _settled(router, task_id)

@@ -324,7 +324,7 @@ class ComicService:
         """One comic, or a folder or a handful of files with several books that are worked on together."""
         picked = [Path(path).expanduser() for path in paths]
         if not picked or not all(map(can_open, picked)):
-            raise BridgeError.invalid_argument("Choose a comic folder, pictures, EPUBs or PDFs.", field="path")
+            raise BridgeError("comic.unsupported", "Choose a comic folder, pictures, EPUBs or PDFs.")
         now = _now()
         task_id = f"comic-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:6]}"
         directory = self.cache.task_dir(task_id)
