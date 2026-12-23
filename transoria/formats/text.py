@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from transoria.domain import Language, normalize_target_script, translated_filename
+from transoria.domain import Language, normalize_target_script, translated_path
 
 
 BILINGUAL_OUTPUT_FOLDER_EN = "bilingual outputs"
@@ -205,7 +205,7 @@ def write_translated_txt(
     target_language: Language,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / translated_filename(document.path, target_language)
+    output_path = translated_path(output_dir, document.path, target_language)
     normalized = _normalize_translations(translations, target_language)
     output_path.write_text(_render_translated(document, normalized), encoding="utf-8", newline="")
     return output_path
@@ -223,7 +223,8 @@ def write_bilingual_txt(
 ) -> Path:
     bilingual_dir = output_dir / subfolder
     bilingual_dir.mkdir(parents=True, exist_ok=True)
-    output_path = bilingual_dir / translated_filename(
+    output_path = translated_path(
+        bilingual_dir,
         document.path,
         target_language,
         source_language=source_language,

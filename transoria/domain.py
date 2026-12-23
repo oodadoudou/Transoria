@@ -162,20 +162,24 @@ def filename_tag(language: Language) -> str:
     return "zh-H" if language is Language.CHINESE_TRADITIONAL else language.value
 
 
-def translated_filename(
+def translated_path(
+    folder: Path,
     source_path: Path,
     target_language: Language,
     *,
     source_language: Language | None = None,
     bilingual: bool = False,
-) -> str:
-    stem = source_path.stem
-    suffix = source_path.suffix
-    tag = filename_tag(target_language)
-
+) -> Path:
+    languages = [target_language]
     if bilingual:
         if source_language is None:
             raise ValueError("source_language is required for bilingual filenames")
-        tag = f"{tag}-{filename_tag(source_language)}"
+        languages.append(source_language)
 
-    return f"{stem}-{tag}{suffix}"
+    def named(tags: list[str]) -> Path:
+        return folder / f"{source_path.stem}-{'-'.join(tags)}{source_path.suffix}"
+
+    current = named([filename_tag(language) for language in languages])
+    # Up to 2.1.3 the tags were not shortened; a second file would leave later edits out of the first.
+    earlier = named([language.value for language in languages])
+    return earlier if earlier.is_file() and not current.is_file() else current

@@ -27,7 +27,7 @@ from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.comic import register
 from transoria.bridge.router import BridgeRouter
 from transoria.bridge.task_registry import TaskRegistry
-from transoria.domain import Language, filename_tag, translated_filename
+from transoria.domain import Language, filename_tag, translated_path
 from transoria.formats.comic_books import EPUB, FOLDER, free_name
 from transoria.model_profiles import ModelProfileStore
 from transoria.runtime.cache import TaskCache
@@ -603,5 +603,5 @@ def test_exports_lying_beside_the_originals_are_not_picked_again(router: BridgeR
 def test_an_export_is_named_like_a_translated_novel(tmp_path: Path, target: str, ending: str) -> None:
     suffix = filename_tag(Language(target))
     assert free_name(tmp_path, "Vol.1 海街.epub", suffix, EPUB).name == f"Vol.1 海街{ending}.epub"
-    assert translated_filename(Path("Vol.1 海街.epub"), Language(target)) == f"Vol.1 海街{ending}.epub"
+    assert translated_path(Path("/out"), Path("Vol.1 海街.epub"), Language(target)).name == f"Vol.1 海街{ending}.epub"
     assert free_name(tmp_path, "Vol.1 海街", suffix, FOLDER).name == f"Vol.1 海街{ending}"

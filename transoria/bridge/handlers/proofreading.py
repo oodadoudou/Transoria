@@ -32,7 +32,7 @@ from transoria.bridge.task_service import (
     _confidence_entry_for_segment,
     _replace_low_confidence_entry,
 )
-from transoria.domain import Language, SubtaskStatus, TaskKind, TaskStatus, translated_filename
+from transoria.domain import Language, SubtaskStatus, TaskKind, TaskStatus, translated_path
 from transoria.runtime.cache import TaskNotFoundError
 from transoria.workflows.assistant.books import backup_copy
 from transoria.workflows.translation import evaluate_segment_confidence
@@ -1368,13 +1368,15 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
 def _backup_outputs(parsed_files, config) -> None:
     for parsed in parsed_files:
         source = parsed.document.path
-        targets = [config.output_dir / translated_filename(source, config.target_language)]
+        targets = [translated_path(config.output_dir, source, config.target_language)]
         if config.bilingual_enabled:
             targets.append(
-                config.output_dir
-                / config.bilingual_subfolder
-                / translated_filename(
-                    source, config.target_language, source_language=config.source_language, bilingual=True
+                translated_path(
+                    config.output_dir / config.bilingual_subfolder,
+                    source,
+                    config.target_language,
+                    source_language=config.source_language,
+                    bilingual=True,
                 )
             )
         for target in targets:

@@ -9,25 +9,26 @@ from transoria.domain import (
     TaskStatus,
     language_prompt_label,
     normalize_target_script,
-    translated_filename,
+    translated_path,
 )
 
 
 class DomainTests(TestCase):
     def test_translated_filename_uses_original_stem_and_language_tag(self) -> None:
         self.assertEqual(
-            translated_filename(Path("Novel Name.epub"), Language.CHINESE_SIMPLIFIED),
+            translated_path(Path("/out"), Path("Novel Name.epub"), Language.CHINESE_SIMPLIFIED).name,
             "Novel Name-zh.epub",
         )
 
     def test_bilingual_filename_uses_target_and_source_language_tags(self) -> None:
         self.assertEqual(
-            translated_filename(
+            translated_path(
+                Path("/out"),
                 Path("Novel Name.epub"),
                 Language.CHINESE_SIMPLIFIED,
                 source_language=Language.KOREAN,
                 bilingual=True,
-            ),
+            ).name,
             "Novel Name-zh-kr.epub",
         )
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from lxml import etree
 import regex
 
-from transoria.domain import Language, language_tag, normalize_target_script, translated_filename
+from transoria.domain import Language, language_tag, normalize_target_script, translated_path
 from transoria.formats.epub_parser import (
     EpubDocument,
     EpubTextKind,
@@ -44,7 +44,7 @@ def write_translated_epub(
     report_dir: Path | None = None,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / translated_filename(document.path, target_language)
+    output_path = translated_path(output_dir, document.path, target_language)
     normalized = _normalize_translations(translations, target_language)
     format_warnings = _write_epub(
         document,
@@ -70,7 +70,8 @@ def write_bilingual_epub(
 ) -> Path:
     bilingual_dir = output_dir / subfolder
     bilingual_dir.mkdir(parents=True, exist_ok=True)
-    output_path = bilingual_dir / translated_filename(
+    output_path = translated_path(
+        bilingual_dir,
         document.path,
         target_language,
         source_language=source_language,
