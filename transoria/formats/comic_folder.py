@@ -234,14 +234,14 @@ def _scan(root: Path, is_flat: bool) -> tuple[list[str], frozenset[str]]:
             dirnames.clear()
             visible = [name for name in visible if Path(name).suffix.lower() in IMAGE_SUFFIXES]
         for name in (*dirnames, *visible):
-            if _is_link(base / name):
-                raise ComicFolderError(f"Links are not supported inside a comic folder: {base / name}")
+            if is_link(base / name):
+                raise ComicFolderError(f"Links are not supported inside a comic folder: {(base / name).relative_to(root)}")
         directories.update((base / name).relative_to(root).as_posix() for name in dirnames)
         files.extend((base / name).relative_to(root).as_posix() for name in visible)
     return sorted(files, key=_file_key), frozenset(directories)
 
 
-def _is_link(path: Path) -> bool:
+def is_link(path: Path) -> bool:
     # A Windows junction is no symlink, but os.walk follows it just the same.
     return path.is_symlink() or (
         sys.platform == "win32" and path.lstat().st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
@@ -526,7 +526,7 @@ def _check_destination(root: Path, destination: Path) -> None:
             raise ComicFolderError(f"Export destination already exists: {destination}")
         if not parent.is_dir():
             raise ComicFolderError(f"Export parent folder does not exist: {parent}")
-        if any(os.path.samefile(ancestor, root) for ancestor in (parent, *parent.resolve().parents)):
+        if any(os.path.samefile(ancestor, long_path(root)) for ancestor in (parent, *parent.resolve().parents)):
             raise ComicFolderError("Export destination must be outside the source folder")
     except OSError as exc:
         raise ComicFolderError(f"Cannot use export destination {destination}: {exc.strerror or exc}") from exc

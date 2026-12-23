@@ -15,6 +15,7 @@ from transoria.domain import Language
 from transoria.formats.comic_books import error_code, join_books
 from transoria.formats.comic_folder import ComicFolder, ComicFolderError, open_comic_folder
 from transoria.runtime.cache import atomic_write_text
+from transoria.utils.paths import long_path, real_path
 from transoria.workflows.comic.canvas import LAYOUTS, STRIP, Box, Canvas, build_canvases, overlap, page_of
 from transoria.workflows.comic.languages import READ, WRITTEN, Part, exchange
 
@@ -268,9 +269,10 @@ class ComicProject:
         """With `has_books` it starts empty and is filled by `add_book`."""
         if (directory / "project.json").exists():
             raise ComicProjectError(f"Comic project already exists: {directory}")
-        folder = join_books(source.resolve(), {}) if has_books else open_comic_folder(source.resolve())
+        folder = join_books(real_path(source), {}) if has_books else open_comic_folder(real_path(source))
         target = directory.resolve()
-        is_inside = any(path.exists() and os.path.samefile(path, folder.root) for path in (target, *target.parents))
+        root = long_path(folder.root)
+        is_inside = any(path.exists() and os.path.samefile(path, root) for path in (target, *target.parents))
         if is_inside and not has_books:
             raise ComicProjectError("The task folder must be outside the comic folder")
         manifest = {

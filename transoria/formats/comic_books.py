@@ -22,6 +22,7 @@ from transoria.formats.comic_folder import (
     ComicFolder,
     ComicFolderError,
     export_comic_folder,
+    is_link,
     natural_path_key,
     open_comic_folder,
 )
@@ -48,14 +49,14 @@ class Book:
 
 
 def book_kind(path: Path) -> str:
-    return FOLDER if path.is_dir() else BOOK_SUFFIXES.get(path.suffix.lower(), "")
+    return FOLDER if long_path(path).is_dir() else BOOK_SUFFIXES.get(path.suffix.lower(), "")
 
 
 def find_books(root: Path, picked: Sequence[Path], skipped: Path) -> tuple[Book, ...]:
     """Everything under `picked`, named relative to `root`. Only counts pages, so a large folder opens quickly."""
     found: dict[str, Book] = {}
     for path in picked:
-        for book in _under(path, root, skipped) if path.is_dir() else [_look_at(path, root)]:
+        for book in _under(path, root, skipped) if long_path(path).is_dir() else [_look_at(path, root)]:
             found.setdefault(book.id, book)
     return tuple(sorted(found.values(), key=lambda book: natural_path_key(book.id)))
 
@@ -70,7 +71,7 @@ def _under(folder: Path, root: Path, skipped: Path) -> Iterator[Book]:
     for current, dirnames, filenames in os.walk(disk, onerror=fail):
         base = Path(current)
         dirnames[:] = [
-            name for name in dirnames if not name.startswith(".") and not (base / name).is_symlink() and base / name != skipped
+            name for name in dirnames if not name.startswith(".") and not is_link(base / name) and base / name != skipped
         ]
         files = [base / name for name in filenames if not name.startswith(".") and not (base / name).is_symlink()]
         pictures = [path for path in files if path.suffix.lower() in IMAGE_SUFFIXES]

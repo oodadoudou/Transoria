@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import sys
 import threading
 import time
 import zipfile
@@ -29,6 +31,7 @@ from transoria.domain import Language, filename_tag, translated_filename
 from transoria.formats.comic_books import EPUB, FOLDER, free_name
 from transoria.model_profiles import ModelProfileStore
 from transoria.runtime.cache import TaskCache
+from transoria.utils.paths import long_path
 from transoria.workflows.comic.component import ComponentInstaller
 from transoria.workflows.comic.pipeline import run_comic
 
@@ -318,6 +321,98 @@ def test_loose_pictures_come_back_as_pictures(router: BridgeRouter, tmp_path: Pa
         assert _names(exported) == names
 
 
+FAR = [("d" * 120, "n" * 100), ("d" * 120 + "/" + "e" * 120, "n")]
+
+
+def _far_file(tmp_path: Path, folder: str, name: str) -> Path:
+    path = tmp_path / folder / name
+    assert len(str(path)) > 260
+    long_path(path.parent, always=True).mkdir(parents=True, exist_ok=True)
+    on_disk = long_path(path, always=True)
+    if path.suffix == ".pdf":
+        _pdf(on_disk, 100)
+    elif path.suffix == ".epub":
+        _book(on_disk)
+    else:
+        _page(100).save(on_disk)
+    return path
+
+
+@pytest.mark.parametrize("ending", [".pdf", ".epub", ".png"])
+@pytest.mark.parametrize(("folder", "name"), FAR)
+def test_a_file_far_down_is_opened_and_goes_back_beside_it(
+    router: BridgeRouter, tmp_path: Path, folder: str, name: str, ending: str
+) -> None:
+    source = _far_file(tmp_path, folder, name + ending)
+    before = long_path(source).read_bytes()
+    task_id = _opened(router, source)["task_id"]
+    assert _go(router, task_id)["status"] == "completed"
+    done = _export(router, task_id)
+    target = source.with_name(f"{name}-zh{ending}")
+    assert (done["export_error"], done["exported"]) == ("", str(target))
+    assert long_path(source).read_bytes() == before
+    assert sorted(os.listdir(long_path(source.parent, always=True))) == sorted([source.name, target.name])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows thing")
+@pytest.mark.parametrize("ending", [".pdf", ".epub", ".png", ""])
+def test_a_short_way_to_a_place_far_down_works_too(router: BridgeRouter, tmp_path: Path, ending: str) -> None:
+    import _winapi
+
+    deep = tmp_path / ("d" * (225 - len(str(tmp_path))))
+    source = _far_file(tmp_path, f"{deep.name}/{'k' * 60}", f"1{ending or '.png'}")
+    _winapi.CreateJunction(str(deep), str(tmp_path / "j"))
+    near = tmp_path / "j" / source.parent.name
+    opened = _opened(router, near / source.name if ending else near)
+    assert _go(router, opened["task_id"])["status"] == "completed"
+    done = _export(router, opened["task_id"])
+    target = source.with_name(f"1-zh{ending}") if ending else source.parent.with_name(f"{source.parent.name}-zh")
+    assert (done["export_error"], done["source"], done["exported"]) == ("", str(source if ending else source.parent), str(target))
+    assert long_path(target).exists()
+    assert router.dispatch("comic.made_from", {"paths": [str(target)]})["job"]["task_id"] == opened["task_id"]
+
+
+@pytest.mark.parametrize(("folder", "name"), FAR[1:])
+def test_an_export_that_cannot_be_written_names_the_usual_path(
+    router: BridgeRouter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str, name: str
+) -> None:
+    def fail(source: Path, target: Path, new: object) -> None:
+        raise PermissionError(13, "Permission denied", str(target))
+
+    monkeypatch.setattr("transoria.formats.comic_epub._write_copy", fail)
+    monkeypatch.setattr("transoria.formats.comic_pdf._write_copy", fail)
+    for ending in (".epub", ".pdf"):
+        task_id = _opened(router, _far_file(tmp_path, folder, name + ending))["task_id"]
+        _go(router, task_id)
+        error = _export(router, task_id)["export_error"]
+        assert "Permission denied" in error and "\\\\?\\" not in error
+
+
+@pytest.mark.parametrize(("folder", "name"), FAR)
+def test_books_far_down_are_one_job_and_go_back_beside_them(
+    router: BridgeRouter, tmp_path: Path, folder: str, name: str
+) -> None:
+    files = [_far_file(tmp_path, folder, name + ending) for ending in (".pdf", ".epub", ".png")]
+    opened = _opened(router, *files)
+    assert [book["error"] for book in opened["books"]] == ["", "", ""]
+    assert _go(router, opened["task_id"])["status"] == "completed"
+    for _ in range(2):
+        done = _export(router, opened["task_id"], *_by_id(opened))
+        assert (done["export_error"], [book["error"] for book in done["books"]]) == ("", ["", "", ""])
+        assert Path(done["exported"]).parent == files[0].parent
+    assert len(os.listdir(long_path(Path(done["exported"]), always=True))) == 6
+    assert len(os.listdir(long_path(files[0].parent, always=True))) == 4
+
+
+def test_a_folder_far_down_is_opened_and_goes_back_beside_it(router: BridgeRouter, tmp_path: Path) -> None:
+    source = _far_file(tmp_path, "d" * 120 + "/" + "e" * 120, "1.png").parent
+    task_id = _opened(router, source)["task_id"]
+    assert _go(router, task_id)["status"] == "completed"
+    done = _export(router, task_id)
+    assert (done["export_error"], done["exported"]) == ("", str(source.with_name(f"{source.name}-zh")))
+    assert os.listdir(long_path(Path(done["exported"]), always=True)) == ["1.png"]
+
+
 def test_pictures_dropped_with_a_book_are_a_book_too(router: BridgeRouter, shelf: Path) -> None:
     _page(100).save(shelf / "封面.png")
     opened = _opened(router, shelf / "封面.png", shelf / "第2话.pdf")
@@ -335,6 +430,21 @@ def test_an_export_never_lands_where_it_would_be_opened_as_a_source(router: Brid
         with pytest.raises(BridgeError) as refused:
             router.dispatch("comic.export", {"task_id": task_id, "folder": str(folder)})
         assert refused.value.code == "comic.inside_source"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has the prefix")
+def test_a_job_that_was_saved_with_a_long_path_prefix_keeps_its_source_apart(
+    router: BridgeRouter, shelf: Path, tmp_path: Path
+) -> None:
+    opened = _opened(router, shelf)
+    _go(router, opened["task_id"])
+    record = tmp_path / "cache" / "tasks" / opened["task_id"] / "task.json"
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    saved["metadata"]["source"] = str(long_path(shelf, always=True))
+    record.write_text(json.dumps(saved), encoding="utf-8")
+    with pytest.raises(BridgeError) as refused:
+        _export(router, opened["task_id"], *_by_id(opened), folder=shelf / "番外")
+    assert refused.value.code == "comic.inside_source"
 
 
 def test_nothing_can_be_started_without_a_book(router: BridgeRouter, shelf: Path) -> None:
@@ -437,6 +547,17 @@ def test_what_an_interrupted_export_left_is_cleared_by_the_next(router: BridgeRo
     _export(router, task_id, "第2话.pdf")
     for folder in (tmp_path, target):
         assert sorted(path.name for path in folder.glob(".cmx-*")) == [".cmx-4567abcd", ".cmx-notes-of-mine"]
+
+
+def test_a_deep_export_that_was_interrupted_is_cleared_too(tmp_path: Path) -> None:
+    parent = tmp_path / ("p" * (199 - len(str(tmp_path))))
+    left = parent / ".cmx-01234567"
+    inside = long_path(left / ("x" * 60), always=True)
+    inside.mkdir(parents=True)
+    (inside / "1.png").write_bytes(b"x")
+    os.utime(left, (0, 0))
+    comic_library.drop_abandoned_exports(parent)
+    assert not left.exists()
 
 
 def test_a_job_that_is_being_exported_cannot_be_deleted(

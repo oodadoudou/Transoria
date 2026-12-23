@@ -28,6 +28,7 @@ from transoria.formats.epub_parser import (
 )
 from transoria.formats.epub_paths import find_archive_entry_by_normalized_path, resolve_epub_href
 from transoria.runtime.cache import atomic_write_text
+from transoria.utils.paths import long_path
 
 
 MANIFEST = "book.json"
@@ -59,7 +60,7 @@ def unpack_comic_epub(epub: Path, directory: Path) -> ComicEpub:
     entries: dict[str, str] = {}
     digest = _digest(epub)
     try:
-        with open_epub(epub) as archive:
+        with open_epub(long_path(epub)) as archive:
             for chapter, names in enumerate(_pictures_by_document(archive), 1):
                 for name in names:
                     data = archive.read(name)
@@ -81,7 +82,7 @@ def unpack_comic_epub(epub: Path, directory: Path) -> ComicEpub:
 
 def count_epub_pictures(epub: Path) -> int:
     try:
-        with open_epub(epub) as archive:
+        with open_epub(long_path(epub)) as archive:
             count = 0
             for name in (name for names in _pictures_by_document(archive) for name in names):
                 with archive.open(name) as data:
@@ -107,23 +108,24 @@ def export_comic_epub(
     book: ComicEpub, folder: ComicFolder, replacements: Mapping[str, Image.Image], destination: Path
 ) -> Path:
     """The same book with only the edited pictures changed; every other entry keeps its bytes."""
-    if destination.exists():
+    target = long_path(destination)
+    if target.exists():
         raise ComicFolderError(f"Export destination already exists: {destination}")
-    if not destination.parent.is_dir():
+    if not target.parent.is_dir():
         raise ComicFolderError(f"Export parent folder does not exist: {destination.parent}")
     if _digest(book.epub) != book.sha256:
         raise ComicFolderError(f"The book changed since it was opened: {book.epub}")
-    staging = destination.with_name(f".cmx-{uuid.uuid4().hex[:8]}.epub")
+    staging = target.with_name(f".cmx-{uuid.uuid4().hex[:8]}.epub")
     try:
         with tempfile.TemporaryDirectory() as space:
             edited = export_comic_folder(folder, replacements, Path(space).resolve() / "pages")
             new = {book.entries[relative]: (edited / relative).read_bytes() for relative in replacements}
-            _write_copy(book.epub, staging, new)
-        _verify_copy(book.epub, staging, new)
-        destination.open("xb").close()  # Claims the name; a rename alone would replace a file made meanwhile.
-        staging.replace(destination)
+            _write_copy(long_path(book.epub), staging, new)
+        _verify_copy(long_path(book.epub), staging, new)
+        target.open("xb").close()  # Claims the name; a rename alone would replace a file made meanwhile.
+        staging.replace(target)
     except (OSError, zipfile.BadZipFile) as exc:
-        raise ComicFolderError(f"Cannot write the export to {destination}: {exc}") from exc
+        raise ComicFolderError(f"Cannot write the export to {destination}: {getattr(exc, 'strerror', None) or exc}") from exc
     finally:
         staging.unlink(missing_ok=True)
     return destination
@@ -132,7 +134,7 @@ def export_comic_epub(
 def novel_passages(epub: Path, language: Language) -> str:
     """The opening and samples of the rest, when the book's own text is already in `language`."""
     try:
-        text = "\n".join(segment.text for segment in parse_epub_file(epub).segments)
+        text = "\n".join(segment.text for segment in parse_epub_file(long_path(epub)).segments)
     except (ValueError, OSError, KeyError) as exc:
         raise ComicFolderError(f"Cannot read {epub.name}: {exc}") from exc
     if len(text) < NOVEL_SAMPLE_CHARS or not _is_written_in(text, language):
@@ -210,7 +212,7 @@ def _verify_copy(source: Path, target: Path, new: Mapping[str, bytes]) -> None:
 
 def _digest(path: Path) -> str:
     try:
-        with path.open("rb") as file:
+        with long_path(path).open("rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
     except OSError as exc:
         raise ComicFolderError(f"Cannot read {path}: {exc.strerror or exc}") from exc

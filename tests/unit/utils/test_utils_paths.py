@@ -6,7 +6,9 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from transoria.utils.paths import long_path, normalize_path_key
+import pytest
+
+from transoria.utils.paths import long_path, normalize_path_key, real_path
 
 
 def test_long_path_is_noop_on_non_windows(monkeypatch) -> None:
@@ -34,6 +36,20 @@ def test_long_path_does_not_double_prefix(monkeypatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     already = Path("\\\\?\\C:\\" + "x" * 280)
     assert long_path(already) == already
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has the prefix")
+@pytest.mark.parametrize(
+    ("resolved", "expected"),
+    [
+        ("\\\\?\\C:\\a", "C:\\a"),
+        ("\\\\?\\UNC\\server\\share\\a", "\\\\server\\share\\a"),
+        ("\\\\?\\Volume{1}\\a", "\\\\?\\Volume{1}\\a"),
+    ],
+)
+def test_real_path_drops_only_a_prefix_it_can_do_without(monkeypatch, resolved: str, expected: str) -> None:
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: Path(resolved))
+    assert real_path(Path("x")) == Path(expected)
 
 
 def test_normalize_path_key_returns_nfc() -> None:

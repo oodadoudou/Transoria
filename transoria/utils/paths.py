@@ -50,6 +50,9 @@ def long_path(path: Path, *, always: bool = False) -> Path:
     except OSError:
         absolute = path
     absolute_text = str(absolute)
+    # A short way to a place far down already comes back with the prefix.
+    if absolute_text.startswith(_WINDOWS_LONG_PATH_PREFIX):
+        return absolute
     if not always and len(absolute_text) < _WINDOWS_LONG_PATH_THRESHOLD:
         return path
     # UNC paths use ``\\?\UNC\server\share\...`` instead of just
@@ -58,6 +61,19 @@ def long_path(path: Path, *, always: bool = False) -> Path:
     if absolute_text.startswith("\\\\"):
         return Path(_WINDOWS_LONG_PATH_PREFIX + "UNC\\" + absolute_text[2:])
     return Path(_WINDOWS_LONG_PATH_PREFIX + absolute_text)
+
+
+def real_path(path: Path) -> Path:
+    """``path.resolve()`` without the prefix Windows may add to it, for what is shown, saved and compared."""
+
+    resolved = path.resolve()
+    text = str(resolved)
+    if sys.platform != "win32" or not text.startswith(_WINDOWS_LONG_PATH_PREFIX):
+        return resolved
+    text = text.removeprefix(_WINDOWS_LONG_PATH_PREFIX)
+    if text.startswith("UNC\\"):
+        return Path("\\\\" + text[4:])
+    return Path(text) if text[1:2] == ":" else resolved
 
 
 def describe_os_error(exc: OSError, *, action: str = "I/O") -> str:
@@ -104,4 +120,4 @@ def normalize_path_key(path: Path) -> str:
     return unicodedata.normalize("NFC", path.as_posix())
 
 
-__all__ = ["describe_os_error", "long_path", "normalize_path_key"]
+__all__ = ["describe_os_error", "long_path", "normalize_path_key", "real_path"]

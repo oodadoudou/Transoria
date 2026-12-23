@@ -54,10 +54,10 @@ class Opened:
 
 
 def look_through(paths: Sequence[Path], directory: Path, skipped: Path) -> Opened:
-    pictures = [path for path in paths if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES]
+    pictures = [path for path in paths if long_path(path).is_file() and path.suffix.lower() in IMAGE_SUFFIXES]
     others = [path for path in paths if path not in pictures]
     root = Path(os.path.commonpath([path.parent for path in paths])) if len(paths) > 1 else paths[0]
-    if len(paths) == 1 and paths[0].is_file():
+    if len(paths) == 1 and long_path(paths[0]).is_file():
         root = paths[0].parent
     if pictures:
         _copy(pictures, directory / PICTURES)
@@ -77,18 +77,18 @@ def look_through(paths: Sequence[Path], directory: Path, skipped: Path) -> Opene
 
 
 def can_open(path: Path) -> bool:
-    return path.is_absolute() and bool(book_kind(path) if path.is_dir() else _has_known_ending(path))
+    return path.is_absolute() and bool(book_kind(path) if long_path(path).is_dir() else _has_known_ending(path))
 
 
 def _has_known_ending(path: Path) -> bool:
-    return path.is_file() and path.suffix.lower() in {*BOOK_SUFFIXES, *IMAGE_SUFFIXES}
+    return long_path(path).is_file() and path.suffix.lower() in {*BOOK_SUFFIXES, *IMAGE_SUFFIXES}
 
 
 def _copy(pictures: Sequence[Path], target: Path) -> None:
     target.mkdir(parents=True)
     for number, path in enumerate(pictures, 1):
-        name = path.name if not (target / path.name).exists() else f"{path.stem} {number}{path.suffix}"
-        shutil.copyfile(path, target / name)
+        name = path.name if not long_path(target / path.name).exists() else f"{path.stem} {number}{path.suffix}"
+        shutil.copyfile(long_path(path), long_path(target / name))
 
 
 def title_of(book: Book, record: TaskRecord) -> str:
@@ -192,7 +192,7 @@ def export_one(
     pages = _InBook(RenderedPages(project, font, canvases), book.id)
     parent = target_dir / Path(title).parent
     long_path(parent).mkdir(parents=True, exist_ok=True)
-    drop_abandoned_exports(long_path(parent))
+    drop_abandoned_exports(parent)
     kind = FOLDER if book.kind == PICTURES else book.kind
     target = free_name(parent, Path(title).name, suffix, kind)
     return export_book(kind, unpack_dir(task_dir, book.id), project.books[book.id], pages, target)
@@ -207,15 +207,15 @@ def export_pictures(folder: ComicFolder, pages: Mapping[str, Image.Image], paren
     single = free_name(parent, first.name, suffix, PICTURES)
     export_book(FOLDER, parent, folder, pages, target)
     try:
-        os.rename(target / names[0], single)
+        os.rename(long_path(target / names[0]), long_path(single))
     finally:
-        shutil.rmtree(target)
+        shutil.rmtree(long_path(target, always=True))
     return single
 
 
 def drop_abandoned_exports(parent: Path) -> None:
     """Half-written exports of an app that was closed meanwhile."""
-    for path in parent.iterdir():
+    for path in long_path(parent, always=True).iterdir():
         try:
             if not _STAGING.fullmatch(path.name) or time.time() - path.stat().st_mtime < _ABANDONED_SECONDS:
                 continue

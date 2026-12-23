@@ -558,15 +558,29 @@ def test_lossy_webp_edit_stays_close_to_the_source(tmp_path: Path) -> None:
         assert max(ImageStat.Stat(ImageChops.difference(page.convert("RGB"), edit)).mean) < 1.5
 
 
+def _junction(link: Path, target: Path) -> None:
+    import _winapi
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def test_books_are_found_once_beside_a_link_to_the_folder_above(tmp_path: Path) -> None:
+    root = tmp_path / "shelf"
+    (root / "one").mkdir(parents=True)
+    Image.new("RGB", (32, 32)).save(root / "one" / "1.png")
+    link = _junction if sys.platform == "win32" else Path.symlink_to
+    link(root / "one" / "back", root)
+
+    assert [(book.id, book.pages) for book in find_books(root, [root], tmp_path / "cache")] == [("one", 1)]
+
+
 def test_symlink_inside_the_folder_is_refused(comic: Path, tmp_path: Path) -> None:
     if sys.platform == "win32":
-        import _winapi
-
-        _winapi.CreateJunction(str(comic / "008.5 - Ch.8.5"), str(comic / "linked"))
+        _junction(comic / "linked", comic / "008.5 - Ch.8.5")
     else:
         (comic / "linked.png").symlink_to(comic / "008.5 - Ch.8.5" / "0001.png")
 
-    with pytest.raises(ComicFolderError, match="Links are not supported"):
+    with pytest.raises(ComicFolderError, match=r"Links are not supported inside a comic folder: linked(\.png)?$"):
         open_comic_folder(comic)
 
 

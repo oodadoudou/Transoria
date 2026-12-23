@@ -42,6 +42,7 @@ from transoria.formats.pdf_pictures import (
     write_picture,
 )
 from transoria.runtime.cache import atomic_write_text
+from transoria.utils.paths import long_path
 
 
 logger = logging.getLogger(__name__)
@@ -159,22 +160,23 @@ def export_comic_pdf(
     book: ComicPdf, folder: ComicFolder, replacements: Mapping[str, Image.Image], destination: Path
 ) -> Path:
     """The same PDF with only the edited pictures changed."""
-    if destination.exists():
+    target = long_path(destination)
+    if target.exists():
         raise ComicFolderError(f"Export destination already exists: {destination}")
-    if not destination.parent.is_dir():
+    if not target.parent.is_dir():
         raise ComicFolderError(f"Export parent folder does not exist: {destination.parent}")
     if _digest(book.pdf) != book.sha256:
         raise ComicFolderError(f"The book changed since it was opened: {book.pdf}")
-    staging = destination.with_name(f".cmx-{uuid.uuid4().hex[:8]}.pdf")
+    staging = target.with_name(f".cmx-{uuid.uuid4().hex[:8]}.pdf")
     try:
         with tempfile.TemporaryDirectory() as space, _readable(book.pdf), _roomy():
             edited = _edited_files(book, folder, replacements, Path(space).resolve())
             written = _write_copy(book.pdf, staging, edited)
             _verify_copy(book.pdf, staging, written)
-        destination.open("xb").close()  # Claims the name; a rename alone would replace a file made meanwhile.
-        staging.replace(destination)
+        target.open("xb").close()  # Claims the name; a rename alone would replace a file made meanwhile.
+        staging.replace(target)
     except OSError as exc:
-        raise ComicFolderError(f"Cannot write the export to {destination}: {exc}") from exc
+        raise ComicFolderError(f"Cannot write the export to {destination}: {exc.strerror or exc}") from exc
     finally:
         staging.unlink(missing_ok=True)
     return destination
@@ -183,7 +185,7 @@ def export_comic_pdf(
 @contextmanager
 def _opened(pdf: Path) -> Iterator[PdfReader]:
     # Given a path, pypdf first loads the whole file into memory.
-    with pdf.open("rb") as file:
+    with long_path(pdf).open("rb") as file:
         try:
             reader = PdfReader(file)
             is_protected = reader.is_encrypted
@@ -201,7 +203,7 @@ def _readable(pdf: Path) -> Iterator[None]:
     except ComicFolderError:
         raise
     except _BROKEN as exc:
-        raise ComicFolderError(f"Cannot read {pdf.name}: {exc}") from exc
+        raise ComicFolderError(f"Cannot read {pdf.name}: {getattr(exc, 'strerror', None) or exc}") from exc
 
 
 @contextmanager
@@ -453,7 +455,7 @@ def _is_same(before: PdfReader, after: PdfReader, edited: set[int]) -> bool:
 
 def _digest(path: Path) -> str:
     try:
-        with path.open("rb") as file:
+        with long_path(path).open("rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
     except OSError as exc:
         raise ComicFolderError(f"Cannot read {path}: {exc.strerror or exc}") from exc

@@ -65,6 +65,7 @@ from transoria.runtime.cache import TaskCache, TaskNotFoundError
 from transoria.prompts import PromptKind, PromptPreset, PromptPresetStore, usual_comic_prompt
 from transoria.runtime.request_log import request_log_scope
 from transoria.runtime.task_record import TaskRecord
+from transoria.utils.paths import long_path, real_path
 from transoria.workflows.comic.ark_painter import ArkPainter
 from transoria.workflows.comic.canvas import (
     PAGED,
@@ -331,7 +332,7 @@ class ComicService:
         self._opening.add(task_id)
         try:
             with released(), _readable():
-                opened = look_through([path.resolve() for path in picked], directory, self.cache_root.resolve())
+                opened = look_through([real_path(path) for path in picked], directory, self.cache_root.resolve())
                 preset = self._presets.read().usual()
                 metadata: dict[str, object] = {
                     "plan": dict(preset.plan) if preset else asdict(Plan()),
@@ -369,7 +370,7 @@ class ComicService:
 
     def made_from(self, paths: Sequence[str]) -> dict[str, object]:
         """The job whose own export was picked, if it is still there."""
-        picked = [Path(path).expanduser().resolve() for path in paths]
+        picked = [real_path(Path(path).expanduser()) for path in paths]
         known = self._exports_of_jobs()
         found = next((record for path, record in known.items() if any(one.is_relative_to(path) for one in picked)), None)
         return {"job": {"task_id": found.id, "title": str(found.metadata.get("title", ""))} if found else None}
@@ -383,7 +384,7 @@ class ComicService:
             latest = [record.metadata.get("exported"), *dict(record.metadata.get("exported_books", {})).values()]
             for path in (*record.metadata.get("exports", []), *latest):
                 if path:
-                    found.setdefault(Path(str(path)).resolve(), record)
+                    found.setdefault(real_path(Path(str(path))), record)
         return found
 
     def choose_books(self, task_id: str, books: Sequence[str]) -> dict[str, object]:
@@ -744,12 +745,12 @@ class ComicService:
         project = self._project(task_id)
         source = Path(str(record.metadata["source"]))
         parent = Path(folder) if folder else _usual_export_folder(record)
-        if not parent.is_absolute() or not parent.is_dir():
+        if not parent.is_absolute() or not long_path(parent).is_dir():
             raise BridgeError.invalid_argument("Choose a folder for the export.", field="folder")
         wanted = [book for book in books_of(record) if book.id in project.books and (books is None or book.id in books)]
         if _is_library(record) and not wanted:
             raise BridgeError.invalid_argument("Choose at least one book.", field="books")
-        if _is_library(record) and not record.metadata.get("picked") and parent.resolve().is_relative_to(source):
+        if _is_library(record) and not record.metadata.get("picked") and real_path(parent).is_relative_to(real_path(source)):
             raise BridgeError("comic.inside_source", "Choose a folder outside the comic folder.")
         font, suffix = _font(), filename_tag(project.settings.target_language)
         directory = self.cache.task_dir(task_id)
@@ -769,9 +770,10 @@ class ComicService:
         def several() -> dict[str, object]:
             before = Path(str(record.metadata.get("exported", "")))
             title = str(record.metadata.get("title", ""))
-            goes_on = before.is_absolute() and before.parent == parent and before.is_dir()
+            goes_on = before.is_absolute() and before.parent == parent and long_path(before).is_dir()
             target = before if goes_on else free_name(parent, title, suffix, FOLDER)
-            target.mkdir(exist_ok=True)
+            on_disk = long_path(target)
+            on_disk.mkdir(exist_ok=True)
             paths, errors = {}, {}
             for book in wanted:
                 try:
@@ -781,8 +783,8 @@ class ComicService:
                     errors[book.id] = error_code(error) if isinstance(error, ComicFolderError) else str(error)
                 running.done += 1
             exported = {**record.metadata.get("exported_books", {}), **paths}
-            if not any(target.iterdir()):
-                target.rmdir()
+            if not any(on_disk.iterdir()):
+                on_disk.rmdir()
                 return {"export_errors": errors}
             made = exports([target, *paths.values()])
             return {"exported": str(target), "exported_books": exported, "exports": made, "export_errors": errors}
@@ -1636,7 +1638,7 @@ def _is_unread(project: ComicProject, region: Region) -> bool:
 
 
 def _is_among(path: Path, exports: Mapping[Path, TaskRecord]) -> bool:
-    return any(path.resolve().is_relative_to(export) for export in exports)
+    return any(real_path(path).is_relative_to(export) for export in exports)
 
 
 def _issues(project: ComicProject, canvas: Canvas, region: Region, font: Path, rules: Glossary) -> tuple[str, ...]:
@@ -1744,7 +1746,7 @@ def _novel(record: TaskRecord, project: ComicProject) -> str:
         books = [source] if record.metadata.get("source_kind") == EPUB else []
     else:
         books = [source / book.id for book in books_of(record) if book.kind == EPUB and book.id in project.books]
-    passages = (novel_passages(book, project.settings.target_language) for book in books if book.is_file())
+    passages = (novel_passages(book, project.settings.target_language) for book in books if long_path(book).is_file())
     return next((text for text in passages if text), "")
 
 
