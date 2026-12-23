@@ -313,6 +313,17 @@ def test_bad_requests_are_refused(router: BridgeRouter, comic: Path, method: str
         router.dispatch(method, {"task_id": task_id, **extra})
 
 
+@pytest.mark.parametrize(("size", "layout"), [((300, 460), "paged"), ((300, 540), "strip"), ((300, 900), "strip")])
+def test_a_strip_cut_into_screens_is_told_from_book_pages(
+    router: BridgeRouter, tmp_path: Path, size: tuple[int, int], layout: str
+) -> None:
+    folder = tmp_path / "comic"
+    folder.mkdir()
+    for name in ("1.png", "2.png", "3.png"):
+        Image.new("RGB", size, "white").save(folder / name)
+    assert router.dispatch("comic.open", {"path": str(folder)})["layout"] == layout
+
+
 def test_nothing_is_left_behind_by_a_file_that_cannot_be_used(router: BridgeRouter, tmp_path: Path) -> None:
     empty, broken = tmp_path / "empty", tmp_path / "x.epub"
     empty.mkdir()

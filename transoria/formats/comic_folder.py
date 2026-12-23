@@ -16,7 +16,7 @@ from PIL import Image, ImageChops, JpegImagePlugin
 
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tif", ".tiff", ".avif"})
 STRIP_WIDTH_TOLERANCE_PX = 8
-STRIP_MIN_RATIO = 2.2
+STRIP_MIN_RATIO = 1.7
 LOSSY_WEBP_QUALITY = 95
 CHECK_BLOCK_PX = 8
 MAX_BLOCK_LUMA_DIFFERENCE = 32
