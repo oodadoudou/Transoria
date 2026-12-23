@@ -19,7 +19,7 @@ from transoria.domain import Language
 from transoria.formats.comic_folder import ComicFolderError, StripSlot, open_comic_folder
 from transoria.workflows.comic import lettering, pipeline, reading
 from transoria.workflows.comic.canvas import PAGED, STRIP, Canvas, PageReader
-from transoria.workflows.comic.lettering import draw_lettering, fit_text, missing_glyphs
+from transoria.workflows.comic.lettering import draw_lettering, fit_beside, fit_text, missing_glyphs
 from transoria.workflows.comic.local_models import NoLocalReader
 from transoria.workflows.comic.pipeline import ComicStages, run_comic
 from transoria.workflows.comic.project import ComicProject, ComicProjectError, ComicSettings, Region
@@ -2204,3 +2204,27 @@ def test_a_name_stays_on_one_line(font: Path) -> None:
     whole = fit_text("我叫朱尹。", size, Face(font), 40, ("朱尹",))
     assert not any("朱尹" in line for line in split.lines)
     assert whole.fits and any("朱尹" in line for line in whole.lines)
+
+
+def test_text_stays_off_the_outline_of_a_narrow_balloon(font: Path) -> None:
+    size = (171, 249)
+    outline = Image.new("L", size)
+    ImageDraw.Draw(outline).ellipse((-8, -32, 182, 298), outline=255, width=4)
+    text = "唔……这股魔力到底是……！？"
+    usual = fit_text(text, size, Face(font), 40)
+
+    lettering = fit_beside(outline, usual, text, size, Face(font))
+
+    drawn = draw_lettering(lettering, size, Face(font), Image.new("RGB", (1, 1))).getchannel("A")
+    before = draw_lettering(usual, size, Face(font), Image.new("RGB", (1, 1))).getchannel("A")
+    assert ImageChops.multiply(before, outline).getbbox() is not None
+    assert ImageChops.multiply(drawn, outline).getbbox() is None
+    assert lettering.fits and lettering.font_px >= 0.6 * usual.font_px - 1
+
+
+def test_text_that_touches_no_line_is_set_as_usual(font: Path) -> None:
+    size = (200, 120)
+    usual = fit_text("你好", size, Face(font), 30)
+    corner = Image.new("L", size)
+    corner.paste(255, (0, 0, 5, 5))
+    assert fit_beside(corner, usual, "你好", size, Face(font)) == usual

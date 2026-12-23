@@ -7,8 +7,15 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 
 from transoria.formats.comic_folder import StripSlot, export_comic_folder
-from transoria.workflows.comic.canvas import Box, Canvas, PageReader, shift, slot_box, union
-from transoria.workflows.comic.lettering import MIN_FONT_PX, Lettering, draw_lettering, fit_text, missing_glyphs
+from transoria.workflows.comic.canvas import Box, Canvas, PageReader, overlap, shift, slot_box, union
+from transoria.workflows.comic.lettering import (
+    MIN_FONT_PX,
+    Lettering,
+    draw_lettering,
+    fit_beside,
+    fit_text,
+    missing_glyphs,
+)
 from transoria.workflows.comic.project import (
     SURE_CONFIDENCE,
     ComicProject,
@@ -21,8 +28,10 @@ from transoria.workflows.comic.typeface import (
     choose_face,
     ink_colours,
     inside_of,
+    is_patterned,
     read_look,
     removed_strokes,
+    without_dots,
 )
 from transoria.workflows.comic.writing import is_left_over, stays_as_it_is
 
@@ -83,6 +92,12 @@ def can_be_lettered(project: ComicProject, canvas: Canvas, region: Region, font_
 
 def is_drawable(project: ComicProject, canvas: Canvas, region: Region, font_path: Path) -> bool:
     return can_be_lettered(project, canvas, region, font_path) and project.patch_path(region) is not None
+
+
+def lines_reaching_in(picture: Image.Image) -> Image.Image | None:
+    """What comes in from outside, such as the outline of a balloon; dots of a printed shade are none."""
+    found = None if is_patterned(picture) else split_surroundings(picture)
+    return without_dots(found[1]) if found is not None else None
 
 
 class RenderedPages(Mapping[str, Image.Image]):
@@ -154,19 +169,36 @@ class RenderedPages(Mapping[str, Image.Image]):
         if not missing_glyphs(text, face):
             lettering = fit_text(text, room, face, limit, whole)
             lettering = lettering if lettering.fits else fit_text(text, room, face, limit)
+        lines = self._lines_around(canvas, region, patch)
+        if lettering.fits and lines is not None:
+            lettering = fit_beside(lines, lettering, text, room, face, whole, around is not None)
         if not lettering.fits:
             face, lettering = usual, fit_text(text, size, usual, limit)
         if region.size != 100 and lettering.fits:
             wanted = max(MIN_FONT_PX, round(lettering.font_px * region.size / 100))
             resized = fit_text(text, room, face, wanted, whole)
+            if resized.fits and lines is not None:
+                # What a person asked for counts more than the outline.
+                beside = fit_beside(lines, resized, text, room, face, whole, around is not None)
+                resized = beside if beside.font_px == resized.font_px else resized
             lettering = resized if resized.fits else lettering
         colours = ink_colours(original, strokes) if strokes.getbbox() else _readable_on(erased)
         border = None
         if around is not None:
             border = ink_colours(original, around).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
-        elif split_surroundings(erased) is None:
+        elif split_surroundings(erased) is None or is_patterned(erased):
             border = _readable_on(colours).getpixel((0, 0))
         return draw_lettering(lettering, size, face, colours, border, look.slant)
+
+    def _lines_around(self, canvas: Canvas, region: Region, patch: Image.Image) -> Image.Image | None:
+        room = region.area
+        lines = lines_reaching_in(put_on(self._reader.crop(canvas, room), room, patch, _patch_box(region)))
+        if lines is None:
+            return None
+        for other in self._project.state(canvas.id).regions:
+            if other.id != region.id and other.source_text and overlap(other.box, room):
+                lines.paste(0, shift(other.box, -room[0], -room[1]))
+        return lines if lines.getbbox() else None
 
     def _patch(self, region: Region) -> Image.Image:
         path = self._project.patch_path(region)

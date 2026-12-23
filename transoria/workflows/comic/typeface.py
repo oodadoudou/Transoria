@@ -11,6 +11,7 @@ from statistics import median
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 from transoria.domain import Language
+from transoria.workflows.comic.local_eraser import grown, pieces
 from transoria.workflows.comic.stages import reached_from_edge
 
 
@@ -65,7 +66,13 @@ _LIGHTER = 1.15
 _USUAL_STEM = 0.08
 _THINNEST_STEM = 0.045
 _STRONG_CONTRAST = 40
+PATTERN_PX = 6
+_PATTERN_CONTRAST = 20
+_LARGEST_DOT_PX = 14
+_CLEAN = 0.85
+_WIDEST_BORDER_PX = 10
 _MOSTLY = 0.7
+_HALF = 0.5
 _COLOUR_GRID = 4
 _HOLLOW_STEM = 0.04
 _FAINTEST_INK = 64
@@ -106,6 +113,8 @@ def read_look(strokes: Image.Image, text: str, language: Language) -> Look:
 def removed_strokes(original: Image.Image, erased: Image.Image) -> tuple[Image.Image, Image.Image | None]:
     """What the eraser took away is exactly the lettering: its letters, full strength 255, and any border around them."""
     before, after = original.convert("L"), erased.convert("L")
+    if is_patterned(erased) and (bordered := _bordered_strokes(before, after)):
+        return bordered
     found = (ImageChops.subtract(after, before), ImageChops.subtract(before, after))
     letters, other = sorted(found, key=lambda image: ImageStat.Stat(image).sum[0], reverse=True)
     if min(letters.getextrema()[1], other.getextrema()[1]) > _STRONG_CONTRAST:
@@ -131,6 +140,51 @@ def _surrounds(outer: Image.Image, inner: Image.Image) -> bool:
     enclosed = ImageChops.invert(reached_from_edge(ImageChops.invert(_solid(outer))))
     within = ImageStat.Stat(ImageChops.multiply(_solid(inner), enclosed)).sum[0]
     return within > _MOSTLY * ImageStat.Stat(_solid(inner)).sum[0]
+
+
+def _bordered_strokes(before: Image.Image, after: Image.Image) -> tuple[Image.Image, Image.Image] | None:
+    """Letters and border on dots, which can be as dark or light as either.
+
+    What lies right beside the letters tells: a border is clean, without one the dots go on up to them.
+    """
+    covered = _above(ImageChops.difference(before, after), 0)
+    covered = ImageChops.invert(grown(ImageChops.invert(grown(covered, PATTERN_PX)), PATTERN_PX))
+    sides = ImageChops.invert(before), before
+    found = [without_dots(ImageChops.multiply(_solid(side), covered)) for side in sides]
+    # Letters with a border lie within what was erased; the paper goes on beyond.
+    beyond = ImageChops.invert(covered)
+    inner = [ImageChops.subtract(ink, reached_from_edge(ImageChops.lighter(ink, beyond))) for ink in found]
+    best, cleanest = None, _CLEAN
+    for strength, ink, others, other in zip(sides, inner, reversed(inner), reversed(found), strict=True):
+        beside = ImageChops.multiply(ImageChops.subtract(grown(ink, 3), grown(ink, 1)), covered)
+        # Paper shut in between strokes lies near few of them, letters near all of their border.
+        if _share_near(ink, others if others.getbbox() else other) <= _CLEAN or ImageStat.Stat(beside).sum[0] <= _HALF * ImageStat.Stat(ink).sum[0]:
+            continue
+        clean = ImageStat.Stat(other, beside).mean[0] / 255
+        if clean > cleanest:
+            border = ImageChops.multiply(grown(ink, 4), other)
+            best, cleanest = (_full(ImageChops.multiply(strength, grown(ink, 1))), border), clean
+    return best
+
+
+def _share_near(ink: Image.Image, other: Image.Image) -> float:
+    amount = ImageStat.Stat(other).sum[0]
+    return ImageStat.Stat(ImageChops.multiply(grown(ink, _WIDEST_BORDER_PX), other)).sum[0] / amount if amount else 1.0
+
+
+def without_dots(ink: Image.Image) -> Image.Image:
+    left = ink.copy()
+    for piece in pieces(ink):
+        if max(piece.right - piece.left, piece.bottom - piece.top) <= _LARGEST_DOT_PX:
+            left.paste(0, (piece.left, piece.top, piece.right, piece.bottom))
+    return left
+
+
+def is_patterned(background: Image.Image) -> bool:
+    """Whether light and dark alternate closely nearly everywhere, as in the shades of a printed comic."""
+    grey = background.convert("L")
+    blur = ImageFilter.GaussianBlur(PATTERN_PX)
+    return ImageStat.Stat(ImageChops.difference(grey, grey.filter(blur)).filter(blur)).median[0] > _PATTERN_CONTRAST
 
 
 def inside_of(strokes: Image.Image, original: Image.Image, erased: Image.Image) -> Image.Image | None:

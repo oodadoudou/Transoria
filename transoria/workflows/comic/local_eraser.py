@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from math import dist, inf
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
-from transoria.workflows.comic.stages import ComicStageError, FlatFillEraser, reached_from_edge
+from transoria.workflows.comic.stages import FLAT_BACKGROUND_TOLERANCE, ComicStageError, FlatFillEraser, reached_from_edge
 
 
 MIN_INK_CONTRAST = 40
@@ -27,6 +28,14 @@ LETTER_THICKNESS = 0.07
 CUT_LETTER = 0.4
 FEWEST_PIECES = 5
 LONG_LINE = 0.6
+SMALL_DOT_PX = 8
+LARGEST_DOT_PX = 14
+ROUND = 0.6
+FEWEST_DOTS = 30
+PX_PER_DOT = 400
+WIDEST_GAP_PX = 20
+REGULAR = 0.7
+LEAST_SHADING = 4
 _KNOWN = 96
 _MIN_PROBE = 0.004
 _RUN = re.compile(rb"\xff+")
@@ -36,10 +45,59 @@ class LocalEraser(FlatFillEraser):
     """Also erases text on soft backgrounds, such as a balloon the drawing shines through."""
 
     def erase(self, image: Image.Image) -> Image.Image:
+        # Filled with one colour, a pattern would turn into a white block and a gradient into a visible one.
+        if is_dotted(image):
+            return _erase_softly(image.convert("RGB"))
+        if _is_shaded(image):
+            try:
+                return _erase_softly(image.convert("RGB"))
+            except ComicStageError:
+                return super().erase(image)
         try:
             return super().erase(image)
         except ComicStageError:
             return _erase_softly(image.convert("RGB"))
+
+
+def _is_dot(piece: Piece) -> bool:
+    width, height = piece.right - piece.left, piece.bottom - piece.top
+    # Small print has letters of the size of a coarse dot, but they are not round and full.
+    is_round = abs(width - height) <= 2 and piece.area >= ROUND * width * height
+    return max(width, height) <= (LARGEST_DOT_PX if is_round else SMALL_DOT_PX)
+
+
+def _is_shaded(image: Image.Image) -> bool:
+    """Whether the background is a little lighter or darker at one edge than at another."""
+    rgb, (width, height) = image.convert("RGB"), image.size
+    edges = ((0, 0, width, 2), (0, height - 2, width, height), (0, 0, 2, height), (width - 2, 0, width, height))
+    levels = [ImageStat.Stat(rgb.crop(edge)).median for edge in edges]
+    apart = max(max(band) - min(band) for band in zip(*levels, strict=True))
+    return LEAST_SHADING <= apart <= 2 * FLAT_BACKGROUND_TOLERANCE
+
+
+def is_dotted(image: Image.Image) -> bool:
+    """Whether there is a pattern of dots behind the text, as printed comics use for shades."""
+    least = max(FEWEST_DOTS, image.width * image.height / PX_PER_DOT)
+    for ink in _inks(image.convert("RGB"), MIN_INK_CONTRAST):
+        dots = [piece for piece in pieces(ink) if _is_dot(piece)]
+        if len(dots) >= least and _is_regular(dots):
+            return True
+    return False
+
+
+def _is_regular(dots: list[Piece]) -> bool:
+    """Whether most dots are equally far from the next one; small print and the noise of a JPEG are not."""
+    places: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    middles = [((dot.left + dot.right) / 2, (dot.top + dot.bottom) / 2) for dot in dots]
+    for x, y in middles:
+        places.setdefault((int(x // WIDEST_GAP_PX), int(y // WIDEST_GAP_PX)), []).append((x, y))
+    gaps = []
+    for x, y in middles:
+        column, row = int(x // WIDEST_GAP_PX), int(y // WIDEST_GAP_PX)
+        around = [places.get((column + right, row + down), []) for right in (-1, 0, 1) for down in (-1, 0, 1)]
+        gaps.append(min((dist((x, y), other) for near in around for other in near if other != (x, y)), default=inf))
+    usual = sorted(gaps)[len(gaps) // 2]
+    return sum(abs(gap - usual) <= max(0.75, 0.12 * usual) for gap in gaps if gap < inf) > REGULAR * len(gaps)
 
 
 def _erase_softly(image: Image.Image) -> Image.Image:

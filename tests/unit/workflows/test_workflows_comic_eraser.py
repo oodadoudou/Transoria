@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from collections.abc import Callable
 from random import Random
 
@@ -7,7 +8,7 @@ import pytest
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
 from transoria.workflows.comic import local_eraser
-from transoria.workflows.comic.local_eraser import LocalEraser
+from transoria.workflows.comic.local_eraser import LocalEraser, is_dotted
 from transoria.workflows.comic.stages import ComicStageError
 
 
@@ -155,3 +156,52 @@ def test_connected_parts_are_found() -> None:
     assert sorted((p.left, p.top, p.right, p.bottom, p.area) for p in local_eraser.pieces(mask)) == [
         (2, 2, 13, 13, 40), (5, 5, 8, 8, 9), (20, 5, 26, 11, 6),
     ]
+
+
+def test_a_pattern_of_dots_is_not_filled_with_the_paper_colour() -> None:
+    background = Image.new("RGB", SIZE, "white")
+    draw = ImageDraw.Draw(background)
+    for row, y in enumerate(range(0, SIZE[1], 7)):
+        for x in range(row % 2 * 3, SIZE[0], 7):
+            draw.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(90, 90, 90))
+    picture = _write(background, "black", "white")
+    try:
+        erased = LocalEraser().erase(picture)
+    except ComicStageError:
+        return  # Left to the model that redraws patterns.
+    corner = (0, 0, 30, 30)
+    assert _worst(erased.crop(corner), background.crop(corner)) == 0
+
+
+def test_a_slight_gradient_leaves_no_block_of_one_colour() -> None:
+    background = _gradient(150, 168)
+    erased = LocalEraser().erase(_write(background, "#c02020", "white"))
+    assert _worst(erased, background) <= 4
+
+
+def _dots(sizes: tuple[float, float], step: int) -> Image.Image:
+    picture = Image.new("RGB", (240, 110), "white")
+    draw = ImageDraw.Draw(picture)
+    for row, y in enumerate(range(0, 115, step)):
+        size = sizes[0] if y < 55 else sizes[1]
+        for x in range(row % 2 * step // 2, 245, step):
+            draw.ellipse((x - size, y - size, x + size, y + size), fill=(90, 90, 90))
+    draw.rectangle((90, 40, 150, 46), fill="black")
+    return picture
+
+
+@pytest.mark.parametrize(("sizes", "step"), [((1, 1), 6), ((1, 2.5), 6), ((3, 3), 9), ((5, 5), 14)])
+def test_dots_of_any_size_are_a_pattern(sizes: tuple[float, float], step: int) -> None:
+    assert is_dotted(_dots(sizes, step))
+
+
+@pytest.mark.parametrize("quality", [12, 20, 30, 60, 85, 95])
+def test_small_print_in_a_jpeg_is_no_pattern_of_dots(quality: int) -> None:
+    picture = Image.new("RGB", (300, 160), "white")
+    draw = ImageDraw.Draw(picture)
+    for row in range(12):
+        draw.text((8, 4 + 13 * row), "i did, really... but: if it is so, then why?", fill="black", font_size=10)
+    file = io.BytesIO()
+    picture.save(file, "JPEG", quality=quality)
+
+    assert not is_dotted(Image.open(file))

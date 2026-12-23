@@ -10,7 +10,7 @@ from transoria.workflows.comic import typeface
 from transoria.workflows.comic.canvas import PAGED, PageReader
 from transoria.workflows.comic.pipeline import _erase
 from transoria.workflows.comic.project import ComicProject, ComicSettings, Region
-from transoria.workflows.comic.render import RenderedPages
+from transoria.workflows.comic.render import RenderedPages, lines_reaching_in
 from transoria.workflows.comic.stages import FlatFillEraser
 from transoria.workflows.comic.typeface import (
     Face,
@@ -235,3 +235,59 @@ def test_the_translation_is_as_large_and_as_red_as_the_original(tmp_path: Path, 
         assert red > 120 and green < 40 and blue < 40
     assert heights[0] == pytest.approx(28, abs=5)
     assert heights[1] == pytest.approx(56, abs=8)
+
+
+@pytest.mark.parametrize(("radius", "step"), [(1.5, 6), (2, 7), (3, 7), (5, 14)])
+@pytest.mark.parametrize(
+    ("ink", "border"), [("black", None), ("white", None), ("black", "white"), ("white", "black")]
+)
+def test_letters_and_border_are_told_apart_on_dots(
+    plain: Face, radius: float, step: int, ink: str, border: str | None
+) -> None:
+    def dots(shift: int) -> Image.Image:
+        picture = Image.new("RGB", (220, 90), "white")
+        draw = ImageDraw.Draw(picture)
+        for row, y in enumerate(range(-shift, 100, step)):
+            for x in range(row % 2 * step // 2 - shift, 230, step):
+                draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=(70, 70, 70))
+        return picture
+
+    def write(picture: Image.Image, ink: object, border: object, width: int) -> None:
+        font = ImageFont.truetype(str(plain.path), 44, index=plain.index)
+        place = ImageDraw.Draw(picture)
+        place.text((20, 18), "好きでし", font=font, fill=ink, stroke_width=width, stroke_fill=border)
+
+    width = 4 if border else 0
+    written, covered = dots(0), Image.new("L", (220, 90))
+    write(written, ink, border, width)
+    write(covered, 255, 255, width + 3)
+    # A model draws the pattern on, but not in step.
+    erased = Image.composite(dots(step // 3), written, covered)
+
+    strokes, around = removed_strokes(written, erased)
+
+    colour = ink_colours(written, strokes).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+    assert (max(colour) < 80) if ink == "black" else (min(colour) > 180)
+    assert border is None or around is not None
+
+
+@pytest.mark.parametrize(("radius", "step"), [(1.5, 6), (3, 8), (5, 14)])
+def test_dots_are_no_outline_text_must_keep_off(radius: float, step: int) -> None:
+    picture = Image.new("RGB", (160, 80), "white")
+    draw = ImageDraw.Draw(picture)
+    for y in range(0, 90, step):
+        for x in range(0, 170, step):
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=(90, 90, 90))
+
+    lines = lines_reaching_in(picture)
+
+    assert lines is None or lines.getbbox() is None
+
+
+def test_the_outline_of_a_balloon_reaches_in() -> None:
+    picture = Image.new("RGB", (160, 80), "white")
+    ImageDraw.Draw(picture).ellipse((-10, -10, 169, 89), outline="black", width=3)
+
+    lines = lines_reaching_in(picture)
+
+    assert lines is not None and lines.getbbox() is not None

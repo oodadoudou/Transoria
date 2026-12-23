@@ -13,6 +13,8 @@ from transoria.workflows.comic.typeface import Face, sheared
 MIN_FONT_PX = 12
 LINE_SPACING = 1.25
 OUTLINE_SHARE = 0.08
+ROOM_SHARES = (1.0, 0.92, 0.84, 0.76, 0.68, 0.6)
+SMALLEST_SHARE = 0.6
 # Hearts and notes are common in comics and rare in text fonts.
 SYMBOL_FONTS = (
     Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
@@ -78,6 +80,38 @@ def fit_text(
     return replace(best, lines=_balanced(text, size[0], _Letters(face, best.font_px), whole))
 
 
+def fit_beside(
+    lines: Image.Image,
+    usual: Lettering,
+    text: str,
+    room: tuple[int, int],
+    face: Face,
+    whole: tuple[str, ...] = (),
+    has_border: bool = False,
+) -> Lettering:
+    """The largest text in the middle of the room that touches none of the lines; the usual one if there is none."""
+    if not _touches(lines, usual, face, has_border):
+        return usual
+    best = usual
+    size = SMALLEST_SHARE * usual.font_px - 1
+    for width in ROOM_SHARES:
+        for height in ROOM_SHARES:
+            smaller = (max(1, round(room[0] * width)), max(1, round(room[1] * height)))
+            attempt = fit_text(text, smaller, face, usual.font_px, whole)
+            if attempt.fits and attempt.font_px > size and not _touches(lines, attempt, face, has_border):
+                best, size = attempt, attempt.font_px
+    return best
+
+
+def _touches(lines: Image.Image, lettering: Lettering, face: Face, has_border: bool) -> bool:
+    letters = _line_masks(lettering, lines.size, face, 0.0, _border_px(lettering) if has_border else 0)
+    return ImageChops.multiply(letters, lines).getbbox() is not None
+
+
+def _border_px(lettering: Lettering) -> int:
+    return max(2, round(lettering.font_px * OUTLINE_SHARE))
+
+
 def draw_lettering(
     lettering: Lettering,
     size: tuple[int, int],
@@ -87,7 +121,7 @@ def draw_lettering(
     slant: float = 0.0,
 ) -> Image.Image:
     """`colours` is stretched over the letters."""
-    stroke = max(2, round(lettering.font_px * OUTLINE_SHARE)) if border else 0
+    stroke = _border_px(lettering) if border else 0
     ink = _line_masks(lettering, size, face, slant, 0)
     painted = Image.new("RGB", size, border or (0, 0, 0))
     if box := ink.getbbox():
