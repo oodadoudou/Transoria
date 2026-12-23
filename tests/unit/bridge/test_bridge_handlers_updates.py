@@ -517,6 +517,8 @@ def test_apply_update_happy_path_writes_bat_and_spawns(monkeypatch, tmp_path):
     assert install_root_win in bat_text
     assert staging_win in bat_text
     assert "1.0.1" in bat_text
+    # A folder with Chinese characters is only read correctly once cmd is on UTF-8.
+    assert 0 < bat_text.index("chcp 65001") < bat_text.index("set ")
     # Excluded dirs appear in the robocopy line so user files survive.
     # ``User Data`` is the portable-Windows cache root (settings,
     # model_profiles, tasks/...) — the central cache lives under it,

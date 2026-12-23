@@ -570,9 +570,12 @@ def _version_parts(value: str) -> tuple[int, ...]:
 
 # Curly-brace placeholders are str.format()-substituted at write time.
 # Batch syntax has no literal `{` / `}`, so no escaping is needed.
+# ``chcp 65001`` comes before any path: the file is UTF-8, and cmd would misread
+# an install folder with Chinese characters in the system code page.
 # Excluded dirs (``User Data``, ``Input``, ``Output``) are matched by
 # name against both the source and destination trees by robocopy.
 _APPLY_BAT_TEMPLATE = """@echo off
+chcp 65001 >nul
 setlocal EnableDelayedExpansion
 title Transoria Updater
 
