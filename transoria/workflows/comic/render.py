@@ -4,10 +4,10 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageChops, ImageStat
 
 from transoria.formats.comic_folder import StripSlot, export_comic_folder
-from transoria.workflows.comic.canvas import Canvas, PageReader, shift, slot_box, union
+from transoria.workflows.comic.canvas import Box, Canvas, PageReader, shift, slot_box, union
 from transoria.workflows.comic.lettering import MIN_FONT_PX, Lettering, draw_lettering, fit_text, missing_glyphs
 from transoria.workflows.comic.project import (
     SURE_CONFIDENCE,
@@ -97,7 +97,9 @@ class RenderedPages(Mapping[str, Image.Image]):
         for canvas in project.canvases if canvases is None else canvases:
             regions = [r for r in project.state(canvas.id).regions if is_drawable(project, canvas, r, font_path)]
             for region in regions:
-                for slot in canvas.slots_in(union(region.box, region.area)):
+                for slot in canvas.slots_in(union(_patch_box(region), region.area)):
+                    if slot.page.relative_path in project.skipped or not slot.page.editable:
+                        continue
                     self._work.setdefault(slot.page.relative_path, (canvas, slot, []))[2].append(region)
 
     def __contains__(self, relative: object) -> bool:
@@ -114,9 +116,17 @@ class RenderedPages(Mapping[str, Image.Image]):
         left, top, _, _ = slot_box(slot)
         page = self._reader.page(slot.page).copy()
         patches = [self._patch(region) for region in regions]
+        # Where two overlap, each also holds the text of the other; the one that changed more has erased it.
+        depths = Image.new("L", page.size, 0)
         for region, patch in zip(regions, patches, strict=True):
-            x, y, _, _ = shift(region.box, -left, -top)
-            page.paste(patch, (x, y))
+            box = _patch_box(region)
+            original = self._reader.crop(canvas, box)
+            erased = put_on(original, box, patch, box)
+            place = shift(box, -left, -top)
+            depth = _depth(erased, original)
+            deeper = ImageChops.subtract(depth, depths.crop(place)).point(lambda value: 255 if value else 0)
+            page.paste(erased, place[:2], deeper)
+            depths.paste(depth, place[:2], deeper)
         for region, patch in zip(regions, patches, strict=True):
             layer = self._letters(canvas, region, patch)
             x, y, _, _ = shift(region.area, -left, -top)
@@ -127,9 +137,10 @@ class RenderedPages(Mapping[str, Image.Image]):
         """The translation in the manner of the original: as large, as heavy, as slanted and in its colours."""
         settings = self._project.settings
         original = self._reader.crop(canvas, region.box)
-        strokes, around = removed_strokes(original, patch)
+        erased = put_on(original, region.box, patch, _patch_box(region))
+        strokes, around = removed_strokes(original, erased)
         look = read_look(strokes, region.source_text or "", settings.source_language)
-        inside = inside_of(strokes, original, patch) if look.is_hollow and around is None else None
+        inside = inside_of(strokes, original, erased) if look.is_hollow and around is None else None
         if inside is not None:
             strokes, around = inside, strokes
             look = replace(look, stem=HEAVY_STEM, serif=False)
@@ -149,11 +160,11 @@ class RenderedPages(Mapping[str, Image.Image]):
             wanted = max(MIN_FONT_PX, round(lettering.font_px * region.size / 100))
             resized = fit_text(text, room, face, wanted, whole)
             lettering = resized if resized.fits else lettering
-        colours = ink_colours(original, strokes) if strokes.getbbox() else _readable_on(patch)
+        colours = ink_colours(original, strokes) if strokes.getbbox() else _readable_on(erased)
         border = None
         if around is not None:
             border = ink_colours(original, around).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
-        elif split_surroundings(patch) is None:
+        elif split_surroundings(erased) is None:
             border = _readable_on(colours).getpixel((0, 0))
         return draw_lettering(lettering, size, face, colours, border, look.slant)
 
@@ -163,7 +174,7 @@ class RenderedPages(Mapping[str, Image.Image]):
             raise ComicProjectError(f"The erased picture of {region.id} is missing; run the comic again")
         try:
             with Image.open(path) as patch:
-                return patch.convert("RGB")
+                return patch.convert("RGBA")
         except OSError as exc:
             path.unlink(missing_ok=True)
             raise ComicProjectError(f"The erased picture of {region.id} is damaged; run the comic again") from exc
@@ -171,6 +182,22 @@ class RenderedPages(Mapping[str, Image.Image]):
 
 def export_comic(project: ComicProject, destination: Path, font_path: Path) -> Path:
     return export_comic_folder(project.folder, RenderedPages(project, font_path), destination)
+
+
+def put_on(picture: Image.Image, place: Box, patch: Image.Image, box: Box) -> Image.Image:
+    """`picture` shows what is at `place`; the patch belongs at `box`."""
+    changed = picture.copy()
+    changed.paste(patch.convert("RGB"), (box[0] - place[0], box[1] - place[1]), patch.getchannel("A"))
+    return changed
+
+
+def _depth(changed: Image.Image, original: Image.Image) -> Image.Image:
+    bands = ImageChops.difference(changed, original).split()
+    return ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
+
+
+def _patch_box(region: Region) -> Box:
+    return region.patch_box or region.box
 
 
 def _area_size(region: Region) -> tuple[int, int]:

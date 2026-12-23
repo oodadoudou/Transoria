@@ -447,6 +447,8 @@ export interface Messages {
     };
     comic: {
       main: string;
+      presets: string;
+      prompt: string;
       settings: string;
     };
     assistant: {
@@ -1071,6 +1073,17 @@ export interface Messages {
     source: string;
     target: string;
     layout: string;
+    auto: string;
+    pagesOf: string;
+    seePages: string;
+    removedPages: string;
+    removeOff: string;
+    restorePages: string;
+    paintWhen: string;
+    paintByHand: string;
+    paintAlways: string;
+    ownSettings: string;
+    noneStarted: string;
     strip: string;
     ltr: string;
     rtl: string;
@@ -1083,6 +1096,7 @@ export interface Messages {
     manual: string;
     copyLink: string;
     haveFile: string;
+    manualHint: string;
     componentAbout: string;
     componentErrors: {
       unavailable: string;
@@ -1128,6 +1142,7 @@ export interface Messages {
     keep: string;
     retranslate: string;
     repaint: string;
+    takeRefused: string;
     repaintAll: string;
     filter: string;
     state: string;
@@ -1156,8 +1171,6 @@ export interface Messages {
     planModel: string;
     planPrompt: string;
     planPause: string;
-    ownStages: string;
-    stopsAfter: string;
     sameModel: string;
     usualPrompt: string;
     editPrompt: string;
@@ -1195,7 +1208,6 @@ export interface Messages {
     setUp: string;
     painterTip: string;
     addPainter: string;
-    newComics: string;
     addTerms: string;
     addTermsFormat: string;
     addCount: string;
@@ -1304,9 +1316,8 @@ export interface Messages {
       books: string;
       switch: string;
       drop: string;
-      options: string;
-      prompt: string;
-      plan: string;
+      pages: string;
+      preset: string;
       trial: string;
       component: string;
       texts: string;
@@ -1329,6 +1340,7 @@ export interface Messages {
       pdf_missing: string;
       no_pages: string;
       no_image_model: string;
+      painter_unfit: string;
       other_table: string;
       table_columns: string;
     };

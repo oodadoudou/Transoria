@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { firstScreen, followed, isFinished, ownStages, promptEdit, reachable, screenAfter, screenToOpen, secondsFor, settingsOf, usualPrompt, withPrompt, withSource } from "../src/pages/comic/steps.ts";
+import { firstScreen, followed, isFinished, promptEdit, reachable, screenAfter, screenToOpen, secondsFor, usualPrompt, withPrompt, withSource } from "../src/pages/comic/steps.ts";
 
 const job = (part = {}) => ({
   status: "stopped",
@@ -91,27 +91,9 @@ const plan = (part = {}, stages = {}) => ({
   ...part,
 });
 
-test("a folded setting that differs from the usual one is named", () => {
-  assert.deepEqual(ownStages(plan(), true), []);
-  assert.deepEqual(ownStages(plan({}, { terms: { prompt_id: "default-comic-terms-zh", pause: true } }), true), []);
-  assert.deepEqual(ownStages(plan({}, { translate: { prompt_id: "mine" } }), true), []);
-  assert.deepEqual(ownStages(plan({}, { read: { profile_id: "eyes" }, terms: { prompt_id: "mine" } }), true), ["read", "terms"]);
-  assert.deepEqual(ownStages(plan({ check: false }), true), ["check"]);
-  assert.deepEqual(ownStages(plan({ check_model: "other" }), true), ["check"]);
-  assert.deepEqual(ownStages(plan({ paint: true }), true), ["paint"]);
-  assert.deepEqual(ownStages(plan({ paint: true }), false), []);
-});
-
 test("choosing the target as the source moves the target", () => {
   assert.deepEqual(withSource({ source_language: "kr", target_language: "zh" }, "zh"), { source_language: "zh", target_language: "zh-Hant" });
   assert.deepEqual(withSource({ source_language: "kr", target_language: "zh" }, "ja"), { source_language: "ja", target_language: "zh" });
-});
-
-test("a comic without settings starts with the suggested languages", () => {
-  const suggested = { source_language: "en", target_language: "zh-Hant" };
-  assert.deepEqual(settingsOf({ settings: null, suggested, layout: "strip" }), { ...suggested, layout: "strip", right_to_left: false });
-  const own = { source_language: "ja", target_language: "en", layout: "paged", right_to_left: true };
-  assert.equal(settingsOf({ settings: own, suggested: null, layout: "strip" }), own);
 });
 
 test("a comic opens on the screen where it was left, while nothing runs", () => {

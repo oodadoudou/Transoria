@@ -28,7 +28,7 @@ interface ComicState {
   /** Like apply, but leaves the controls usable: a click that takes the focus from a field must still count. */
   save: (change: (comic: ComicSnapshot) => Promise<ComicSnapshot>) => Promise<boolean>;
   /** Other languages, models or prompts, also in the middle of a run: that one stops and goes on with them. */
-  reconfigure: (plan: ComicPlan, settings: ComicSettings | null) => Promise<boolean>;
+  reconfigure: (plan: ComicPlan, settings: ComicSettings | null, presetId?: string) => Promise<boolean>;
   refresh: () => Promise<void>;
   clearError: () => void;
 }
@@ -104,6 +104,8 @@ export const useComicStore = create<ComicState>((set, get) => {
     },
 
     comeBack: async () => {
+      // The first call is still at it, and says itself when it is done.
+      if (get().busy) return;
       const last = lastOpen();
       if (last && !get().comic) {
         await get().open(() => comicBridge.snapshot(last.taskId));
@@ -143,7 +145,7 @@ export const useComicStore = create<ComicState>((set, get) => {
       return inTurn(change);
     },
 
-    reconfigure: async (plan, settings) => {
+    reconfigure: async (plan, settings, presetId) => {
       const changed = await get().apply(async ({ task_id }) => {
         let now = await comicBridge.snapshot(task_id);
         const { run } = now;
@@ -154,7 +156,7 @@ export const useComicStore = create<ComicState>((set, get) => {
           now = await comicBridge.snapshot(task_id);
         }
         if (settings) await comicBridge.configure(task_id, settings);
-        now = await comicBridge.plan(task_id, plan);
+        now = await comicBridge.plan(task_id, plan, presetId);
         return run === "all" || run === "trial" ? comicBridge.start(task_id, run === "trial" && now.can_try) : now;
       });
       // Part of it may have been saved.

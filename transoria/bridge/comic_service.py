@@ -24,8 +24,7 @@ import httpx
 from PIL import Image
 
 from transoria.bridge.call_lock import released
-from transoria.bridge.comic_defaults import ComicDefaults
-from transoria.bridge.comic_image_model import ImageModel
+from transoria.bridge.comic_image_model import ImageModels
 from transoria.bridge.comic_library import (
     LIBRARY,
     PICTURES,
@@ -37,12 +36,15 @@ from transoria.bridge.comic_library import (
     export_pictures,
     is_missing,
     kept_in,
+    look_into,
     look_through,
     prepare_books,
+    skipped_of,
     title_of,
     with_errors,
 )
 from transoria.bridge.comic_place import read_place, save_place
+from transoria.bridge.comic_presets import SHAPES, ComicPreset, ComicPresets, ComicPresetStore
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.task_registry import RunningTask, TaskRegistry
 from transoria.bridge.task_service import _format_request_events
@@ -51,6 +53,7 @@ from transoria.formats.comic_books import EPUB, FOLDER, error_code, export_book,
 from transoria.formats.comic_epub import novel_passages
 from transoria.formats.comic_folder import (
     STRIP_MIN_RATIO,
+    ComicChapter,
     ComicFolder,
     ComicFolderError,
     ComicPage,
@@ -63,7 +66,19 @@ from transoria.prompts import PromptKind, PromptPreset, PromptPresetStore, usual
 from transoria.runtime.request_log import request_log_scope
 from transoria.runtime.task_record import TaskRecord
 from transoria.workflows.comic.ark_painter import ArkPainter
-from transoria.workflows.comic.canvas import PAGED, STRIP, Box, Canvas, overlap, shift, slot_box, to_colour, union
+from transoria.workflows.comic.canvas import (
+    PAGED,
+    STRIP,
+    Box,
+    Canvas,
+    PageReader,
+    overlap,
+    page_of,
+    shift,
+    slot_box,
+    to_colour,
+    union,
+)
 from transoria.workflows.comic.component import ComponentInstaller
 from transoria.workflows.comic.guide import Guide
 from transoria.workflows.comic.llm_picture_reader import LlmPictureReader
@@ -71,6 +86,7 @@ from transoria.workflows.comic.llm_polish import LlmComicPolisher
 from transoria.workflows.comic.llm_story import LlmStoryReader, LlmTermReader
 from transoria.workflows.comic.llm_translator import LlmComicTranslator
 from transoria.workflows.comic.local_eraser import LocalEraser
+from transoria.workflows.comic.local_filler import LocalFiller
 from transoria.workflows.comic.local_models import (
     ComponentError,
     ComponentWontStart,
@@ -80,7 +96,7 @@ from transoria.workflows.comic.local_models import (
     LocalEnglishReaders,
     NoLocalReader,
 )
-from transoria.workflows.comic.pipeline import STOPS, ComicStages, run_comic
+from transoria.workflows.comic.pipeline import STOPS, ComicStages, run_comic, surroundings
 from transoria.workflows.comic.polish import is_too_long, is_unchecked
 from transoria.workflows.comic.project import (
     INTERRUPTED,
@@ -94,7 +110,7 @@ from transoria.workflows.comic.project import (
     Term,
 )
 from transoria.workflows.comic.reading import reading_order
-from transoria.workflows.comic.render import RenderedPages, can_be_lettered, region_issues
+from transoria.workflows.comic.render import RenderedPages, can_be_lettered, put_on, region_issues
 from transoria.workflows.comic.story import Report, StoryIndex, has_work, is_alike, missing_names, name_rules, scenes
 from transoria.workflows.comic.terms import mentions
 from transoria.workflows.comic.text_table import Row, read_table, write_lines, write_table
@@ -120,6 +136,8 @@ TRIAL = "trial"
 IMAGE_MODEL_FILE = "comic_models.json"
 ENDS_WITHIN_SECONDS = 10
 _BEING_PAINTED = (f"failed: {INTERRUPTED}", "not_erased", "not_repainted")
+PRESETS_FILE = "comic_presets.json"
+# What new comics started with before there were presets.
 DEFAULTS_FILE = "comic_defaults.json"
 FONTS = (
     Path("/System/Library/Fonts/Hiragino Sans GB.ttc"),
@@ -144,6 +162,9 @@ GUIDED = {
 MAX_TEXT_CHARS = 4000
 MAX_PROMPT_CHARS = 20_000
 MAX_KIND_CHARS = 12
+MAX_NAME_CHARS = 200
+ON = "on"
+PAGE_STATES = (ON, "off", "removed")
 
 
 @dataclass(frozen=True)
@@ -159,6 +180,8 @@ class Plan:
 
     profile_id: str = ""
     paint: bool = False
+    # The image model. None is from before a plan had one: then it is the one that was set for every comic.
+    painter: str | None = None
     # Read the translation again in its context; without a model of its own by the translation model.
     check: bool = True
     check_model: str = ""
@@ -176,6 +199,7 @@ class Plan:
         return cls(
             _string(raw, "profile_id"),
             raw.get("paint") is True,
+            None if raw.get("painter") is None else _string(raw, "painter"),
             raw.get("check") is not False,
             _string(raw, "check_model"),
             _string(raw, "prompt", MAX_PROMPT_CHARS),
@@ -267,6 +291,8 @@ class ComicService:
     runner: Runner | None = None
     interface_language: Callable[[], str] = lambda: "zh"
     _folders: dict[str, ComicFolder] = field(default_factory=dict, init=False, repr=False)
+    # Books of a library a person looked into before they were worked on.
+    _looked: dict[str, dict[str, ComicFolder]] = field(default_factory=dict, init=False, repr=False)
     _projects: dict[str, ComicProject] = field(default_factory=dict, init=False, repr=False)
     _overviews: dict[str, tuple[object, _Overview]] = field(default_factory=dict, init=False, repr=False)
     _replaced: dict[str, _Replacement] = field(default_factory=dict, init=False, repr=False)
@@ -277,31 +303,14 @@ class ComicService:
     _runs: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
-    def __post_init__(self) -> None:
-        self._image_model.adopt_borrowed()
-
     # Jobs
 
-    @property
-    def _usual(self) -> ComicDefaults:
-        return ComicDefaults(self.cache_root / DEFAULTS_FILE)
-
     def environment(self) -> dict[str, object]:
-        painter, chosen = self._image_model.connection(), self._image_model.chosen()
-        return {
-            "component": self.installer.state(),
-            "painter": painter["name"] if painter else None,
-            "image_model": chosen.id if chosen else "",
-            "faces": list(installed_styles(Language.CHINESE_SIMPLIFIED)),
-        }
+        return {"component": self.installer.state(), "faces": list(installed_styles(Language.CHINESE_SIMPLIFIED))}
 
     @property
-    def _image_model(self) -> ImageModel:
-        return ImageModel(self.cache_root / IMAGE_MODEL_FILE, self.profile_store)
-
-    def set_image_model(self, profile_id: str) -> dict[str, object]:
-        self._image_model.choose(profile_id)
-        return self.environment()
+    def _image_models(self) -> ImageModels:
+        return ImageModels(self.cache_root / IMAGE_MODEL_FILE, self.profile_store)
 
     def install_component(self, path: str = "") -> dict[str, object]:
         self.installer.install(Path(path) if path else None)
@@ -323,8 +332,10 @@ class ComicService:
         try:
             with released(), _readable():
                 opened = look_through([path.resolve() for path in picked], directory, self.cache_root.resolve())
+                preset = self._presets.read().usual()
                 metadata: dict[str, object] = {
-                    "plan": asdict(self._usual_plan()),
+                    "plan": dict(preset.plan) if preset else asdict(Plan()),
+                    "preset": preset.id if preset else "",
                     "source": str(opened.source),
                     "source_kind": opened.kind,
                     "title": opened.title,
@@ -390,6 +401,47 @@ class ComicService:
         self._forget(task_id)
         return self.snapshot(task_id)
 
+    def skip_pages(self, task_id: str, paths: Sequence[str], state: str) -> dict[str, object]:
+        """`off` and `removed` pages are left as they are; `on` takes them back with all that was done for them."""
+        record = self._idle(task_id)
+        if state not in PAGE_STATES:
+            raise BridgeError.invalid_argument("Unknown state.", field="state")
+        known = {page.relative_path for folder in self._known_folders(record) for page in _pages(folder)}
+        if not paths or not set(paths) <= known:
+            raise BridgeError.not_found("There is no such page in this comic.")
+        before = skipped_of(record)
+        after = {path: how for path, how in before.items() if path not in paths}
+        after |= {} if state == ON else dict.fromkeys(paths, state)
+        if after == before:
+            return self.snapshot(task_id)
+        # What is on a page that comes back is to be looked at too.
+        again = {"passed": "", "paused_at": ""} if set(before) - set(after) else {}
+        self._save(record, skipped=after, **again)
+        for kept in (self._projects, self._overviews, self._replaced):
+            kept.pop(task_id, None)
+        if self._is_configured(task_id):
+            with released(), _readable():
+                self._save(self._record(task_id), **self._left(task_id))
+        return self.snapshot(task_id)
+
+    def book_pages(self, task_id: str, book_id: str) -> dict[str, object]:
+        """The pages of one book of a library, also before it is worked on."""
+        record = self._record(task_id)
+        book = next((book for book in books_of(record) if book.id == book_id), None)
+        if book is None:
+            raise BridgeError.not_found("There is no such book.", details={"book": book_id})
+        looked = self._looked.setdefault(task_id, {})
+        if book_id not in looked:
+            with released(), _readable():
+                looked[book_id] = look_into(book, Path(str(record.metadata["source"])), self.cache.task_dir(task_id))
+        folder = join_books(Path(), {book_id: looked[book_id]})
+        skipped = skipped_of(record)
+        return {"pages": [_shown_page(page, chapter, book_id, skipped) for chapter in folder.chapters for page in chapter.pages]}
+
+    def _known_folders(self, record: TaskRecord) -> tuple[ComicFolder, ...]:
+        with released(), _readable():
+            return self._folder(record.id), join_books(Path(), self._looked.get(record.id, {}))
+
     def list_jobs(self) -> dict[str, object]:
         self._drop_abandoned()
         live = {running.task_id: running for running in self.registry.list_by_kind(KIND) if not running.is_done}
@@ -427,9 +479,9 @@ class ComicService:
             with released(), _readable():
                 has_books = _is_library(record)
                 source = Path(str(record.metadata["source"])) if has_books else self._folder(task_id).root
-                self._projects[task_id] = ComicProject.create(directory, source, wanted, has_books)
+                project = ComicProject.create(directory, source, wanted, has_books)
+                self._projects[task_id] = replace(project, skipped=frozenset(skipped_of(record)))
             self._save(record, layout=wanted.layout)
-        self._usual.keep(source_language=wanted.source_language.value, target_language=wanted.target_language.value)
         return self.snapshot(task_id)
 
     def _reconfigure(self, record: TaskRecord, wanted: ComicSettings) -> None:
@@ -461,40 +513,56 @@ class ComicService:
         self._forget(task_id)
         return {"task_id": task_id}
 
-    def plan(self, task_id: str, plan: Mapping[str, object]) -> dict[str, object]:
-        wanted = Plan.read(plan)
-        self._save(self._record(task_id), plan=asdict(wanted))
-        # What was written for this comic is about this comic.
-        self._usual.keep(plan={**asdict(wanted), "prompt": self._usual_plan().prompt})
+    def plan(self, task_id: str, plan: Mapping[str, object], preset_id: str = "") -> dict[str, object]:
+        """`preset_id` when the plan is that of a preset, as it is."""
+        self._save(self._record(task_id), plan=asdict(Plan.read(plan)), preset=preset_id)
+        if preset_id:
+            self._presets.change(lambda known: replace(known, used=preset_id) if known.find(preset_id) else known)
         return self.snapshot(task_id)
 
-    def defaults(self) -> dict[str, object]:
-        """What a new comic starts with: what was used last, or set without a comic."""
-        known = self._usual.read()
+    # Presets
+
+    @property
+    def _presets(self) -> ComicPresetStore:
+        return ComicPresetStore(self.cache_root / PRESETS_FILE, self._first_preset)
+
+    def _first_preset(self) -> ComicPreset:
+        usual = {
+            "name": "Default" if self.interface_language() == "en" else "默认",
+            "source_language": Language.KOREAN.value,
+            "target_language": Language.CHINESE_SIMPLIFIED.value,
+        }
+        try:
+            known = json.loads((self.cache_root / DEFAULTS_FILE).read_text(encoding="utf-8"))
+            return _preset("default", {**usual, **known, "plan": self._shown_plan(known.get("plan"))})
+        except (OSError, ValueError, AttributeError, TypeError, BridgeError):
+            return _preset("default", {**usual, "plan": self._shown_plan(None)})
+
+    def presets(self) -> dict[str, object]:
+        known = self._presets.read()
+        usual = known.usual()
         return {
-            "source_language": known.get("source_language", Language.KOREAN.value),
-            "target_language": known.get("target_language", Language.CHINESE_SIMPLIFIED.value),
-            "plan": _in_full(self._usual_plan()),
+            "presets": [{**asdict(preset), "plan": self._shown_plan(preset.plan)} for preset in known.presets],
+            "used": usual.id if usual else "",
         }
 
-    def _usual_plan(self) -> Plan:
-        try:
-            return Plan.read(self._usual.read().get("plan"))
-        except BridgeError:
-            return Plan()
+    def save_preset(self, preset_id: str, preset: Mapping[str, object]) -> dict[str, object]:
+        """Without an id it is a new one."""
+        wanted = _preset(preset_id or f"preset-{uuid.uuid4().hex[:6]}", preset)
 
-    def set_defaults(self, defaults: Mapping[str, object]) -> dict[str, object]:
-        try:
-            languages = [Language(str(defaults.get(key))) for key in ("source_language", "target_language")]
-            ComicSettings(languages[0], PAGED, target_language=languages[1])
-        except (ValueError, ComicProjectError) as exc:
-            raise BridgeError.invalid_argument(str(exc), field="defaults") from exc
-        self._usual.keep(
-            source_language=languages[0].value,
-            target_language=languages[1].value,
-            plan=asdict(Plan.read(defaults.get("plan"))),
-        )
-        return self.defaults()
+        def save(known: ComicPresets) -> ComicPresets:
+            if preset_id and known.find(preset_id) is None:
+                raise BridgeError.not_found(f"preset {preset_id!r} does not exist.")
+            return known.with_preset(wanted)
+
+        self._presets.change(save)
+        return {**self.presets(), "saved": wanted.id}
+
+    def delete_preset(self, preset_id: str) -> dict[str, object]:
+        self._presets.change(lambda known: known.without(preset_id))
+        return self.presets()
+
+    # Work
 
     def remember(self, task_id: str, place: Mapping[str, object]) -> dict[str, object]:
         self._record(task_id)
@@ -760,6 +828,7 @@ class ComicService:
             overview = self._overview(task_id, project) if project else _Overview({}, False, {}, {})
         settings = project.settings if project else None
         story = project.story() if project else None
+        skipped = skipped_of(record)
         return {
             "task_id": task_id,
             "title": str(record.metadata.get("title", "")),
@@ -778,7 +847,8 @@ class ComicService:
             "exporting": asdict(exporting) if exporting else None,
             "export_error": str(record.metadata.get("export_error", "")),
             "books": self._books(record, project, folder, overview),
-            "plan": _shown_plan(record),
+            "plan": self._shown_plan(record.metadata.get("plan")),
+            "preset": str(record.metadata.get("preset", "")),
             "paused_at": str(record.metadata.get("paused_at", "")),
             "can_try": self._can_try(record, overview),
             "spent": record.metadata.get("spent", {}),
@@ -794,17 +864,14 @@ class ComicService:
             if settings
             else None,
             "place": read_place(self.cache.task_dir(task_id)),
-            "suggested": None if settings else {key: value for key, value in self.defaults().items() if key != "plan"},
             "pages": [
-                {
-                    "path": page.relative_path,
-                    "chapter": chapter.relative_dir,
-                    "book": project.book_of(page.relative_path) if project and project.books else chapter.relative_dir,
-                    "width": page.width,
-                    "height": page.height,
-                    "editable": page.editable,
-                    "issues": overview.issues.get(page.relative_path, 0),
-                }
+                _shown_page(
+                    page,
+                    chapter,
+                    project.book_of(page.relative_path) if project and project.books else chapter.relative_dir,
+                    skipped,
+                    overview.issues.get(page.relative_path, 0),
+                )
                 for chapter in folder.chapters
                 for page in chapter.pages
             ],
@@ -820,11 +887,12 @@ class ComicService:
         self, record: TaskRecord, project: ComicProject | None, folder: ComicFolder, overview: _Overview
     ) -> list[dict[str, object]]:
         """What a person can switch between: the books, or else the folders of a comic made of pictures."""
+        skipped = skipped_of(record)
         if not _is_library(record):
             chapters = [chapter for chapter in folder.chapters if len(folder.chapters) > 1]
             chapters = chapters if record.metadata.get("source_kind") == FOLDER else []
             return [
-                _shown_book(chapter.relative_dir, chapter.relative_dir or str(record.metadata.get("title", "")), len(chapter.pages))
+                _shown_book(chapter.relative_dir, chapter.relative_dir or str(record.metadata.get("title", "")), sum(page.relative_path not in skipped for page in chapter.pages))
                 | _progress(overview.books.get(chapter.relative_dir))
                 for chapter in chapters
             ]
@@ -832,7 +900,7 @@ class ComicService:
         errors = {**(project.broken if project else {}), **record.metadata.get("export_errors", {})}
         directory = self.cache.task_dir(record.id)
         return [
-            _shown_book(book.id, title_of(book, record), book.pages)
+            _shown_book(book.id, title_of(book, record), book.pages - sum(path.startswith(f"{book.id}/") for path in skipped))
             | {
                 "kind": book.kind,
                 "chosen": book.id in chosen,
@@ -854,7 +922,7 @@ class ComicService:
             found = [
                 {
                     **self._region(project, region, canvas.id, _issues(project, canvas, region, font, rules), rules, told, queued),
-                    "page": _page_of(canvas, region).relative_path,
+                    "page": page_of(canvas, region.box).relative_path,
                 }
                 for canvas in project.canvases
                 if book is None or _book_of(project, canvas) == book
@@ -923,14 +991,29 @@ class ComicService:
         with released(), _readable():
             image = self._result(task_id, path) if result and self._is_configured(task_id) else None
             if image is None:
-                folder = self._folder(task_id)
-                image = to_colour(load_page(folder, _page(folder, path)))
-            shown = Image.new("RGB", image.size, "white")
-            shown.paste(image, (0, 0), image.getchannel("A") if image.mode == "RGBA" else None)
-            shown.thumbnail((max(16, min(width, MAX_PICTURE_PX)), MAX_PICTURE_PX), Image.Resampling.LANCZOS)
-            data = io.BytesIO()
-            shown.save(data, "JPEG", quality=88)
-        return {"data_url": "data:image/jpeg;base64," + base64.b64encode(data.getvalue()).decode()}
+                folder, page = self._find_page(task_id, path)
+                image = to_colour(load_page(folder, page))
+            return _shown_picture(image, width)
+
+    def refused_picture(self, task_id: str, canvas_id: str, region_id: str, width: int) -> dict[str, object]:
+        """What the drawing would look like with the painting that was not taken."""
+        project = self._project(task_id)
+        with released(), _readable():
+            region = project.region(canvas_id, region_id)
+            canvas = next((canvas for canvas in project.canvases if canvas.id == canvas_id), None)
+            path = project.refused_path(region)
+            around = surroundings(canvas, region.box) if canvas else None
+            if path is None or canvas is None or around is None:
+                raise BridgeError.not_found("There is no such picture any more.", details={"region_id": region_id})
+            with Image.open(path) as patch:
+                before = PageReader(project.folder).crop(canvas, around)
+                painted = put_on(before, around, patch.convert("RGBA"), region.refused_box or region.box)
+            return _shown_picture(painted, width)
+
+    def use_refused(self, task_id: str, canvas_id: str, region_id: str) -> dict[str, object]:
+        with _readable():
+            self._project(task_id).use_refused(canvas_id, region_id)
+        return self._changed(task_id)
 
     # A person's changes
 
@@ -1075,7 +1158,7 @@ class ComicService:
             rows = [
                 Row(
                     f"{canvas.id}/{region.id}",
-                    _page_of(canvas, region).relative_path,
+                    page_of(canvas, region.box).relative_path,
                     region.kind,
                     index.speaker(region.speaker),
                     region.source_text or "",
@@ -1202,7 +1285,8 @@ class ComicService:
             raise BridgeError("comic.component_missing", "The picture component is not installed.")
         font = _font()
         is_repainting = run.again == "patch"
-        image_model = self._image_model.connection() if plan.paint or is_repainting else None
+        painter_id = self._image_models.usual() if plan.painter is None else plan.painter
+        image_model = self._image_models.connection(painter_id) if plan.paint or is_repainting else None
         if is_repainting and image_model is None:
             raise BridgeError("comic.no_image_model", "No image model is set up.")
         wanted = {**{name: plan.stage(name).profile_id for name in STOPS}, "check": plan.check_model}
@@ -1238,6 +1322,7 @@ class ComicService:
                     ),
                     translator=LlmComicTranslator(client, models["translate"], guides["translate"]),
                     eraser=LocalEraser(),
+                    filler=LocalFiller(component),
                     picture_reader=picture_reader,
                     painter=painter,
                     story_reader=story_reader,
@@ -1252,7 +1337,7 @@ class ComicService:
                     look_at_once=min(MAX_LOOKS_AT_ONCE, effective_concurrency_limit(models["read"])),
                     story_at_once=min(MAX_SCENES_AT_ONCE, effective_concurrency_limit(models["story"])),
                     check_at_once=min(MAX_CHECKS_AT_ONCE, effective_concurrency_limit(models["check"])),
-                    paint_at_once=min(MAX_PAINTINGS_AT_ONCE, self._image_model.at_once()),
+                    paint_at_once=min(MAX_PAINTINGS_AT_ONCE, self._image_models.at_once(painter_id)),
                 )
                 try:
                     with request_log_scope(self.cache, task_id=record.id, subtask_id="comic", subtask_attempt=1):
@@ -1266,6 +1351,11 @@ class ComicService:
                     await client.aclose()
 
         return lambda current, run, should_stop, report, enter: asyncio.run(work(current, run, should_stop, report, enter))
+
+    def _shown_plan(self, raw: object) -> dict[str, object]:
+        plan = Plan.read(raw) if raw is not None else Plan()
+        painter = self._image_models.usual() if plan.painter is None else plan.painter
+        return {**asdict(plan), "painter": painter, "stages": {name: asdict(plan.stage(name)) for name in STOPS}}
 
     def _guides(self, plan: Plan, target: Language) -> dict[str, Guide]:
         language = "en" if target is Language.ENGLISH else self.interface_language()
@@ -1289,7 +1379,7 @@ class ComicService:
         return pages[path] if path in pages else None
 
     def _overview(self, task_id: str, project: ComicProject) -> _Overview:
-        stamp = (project.directory / "project.db").stat().st_mtime_ns, tuple(project.books)
+        stamp = (project.directory / "project.db").stat().st_mtime_ns, tuple(project.books), project.skipped
         known = self._overviews.get(task_id)
         if known and known[0] == stamp:
             return known[1]
@@ -1306,7 +1396,7 @@ class ComicService:
             for region in state.regions:
                 found = _issues(project, canvas, region, font, rules)
                 if found:
-                    path = _page_of(canvas, region).relative_path
+                    path = page_of(canvas, region.box).relative_path
                     issues[path] = issues.get(path, 0) + 1
                 book.issues += bool(found)
                 book.not_erased += "not_erased" in found
@@ -1359,6 +1449,7 @@ class ComicService:
             "typed": "translation" in region.locked,
             "terms": [{"src": entry.info, "dst": entry.dst} for entry in rules.match(region.source_text or "")],
             "painting": painting,
+            "refused": region.refused if project.refused_path(region) and not region.keep_original else "",
             "queued": is_queued,
             "issues": [issue for issue in issues if not ((painting or is_queued) and issue in _BEING_PAINTED)],
         }
@@ -1385,7 +1476,7 @@ class ComicService:
         return queue.regions() if queue else frozenset()
 
     def _revision(self, project: ComicProject) -> str:
-        return f"{(project.directory / 'project.db').stat().st_mtime_ns}-{len(self._queued(project))}"
+        return f"{(project.directory / 'project.db').stat().st_mtime_ns}-{len(self._queued(project))}-{hash(project.skipped)}"
 
     def _record(self, task_id: str) -> TaskRecord:
         try:
@@ -1408,7 +1499,7 @@ class ComicService:
         return running if running is not None and not running.is_done else None
 
     def _forget(self, task_id: str) -> None:
-        for known in (self._folders, self._projects, self._overviews, self._replaced):
+        for known in (self._folders, self._looked, self._projects, self._overviews, self._replaced):
             known.pop(task_id, None)
 
     def _opened(self, kind: str, source: Path, directory: Path) -> ComicFolder:
@@ -1440,13 +1531,20 @@ class ComicService:
             self._folders[task_id] = self._opened(kind, source, self.cache.task_dir(task_id))
         return self._folders[task_id]
 
+    def _find_page(self, task_id: str, path: str) -> tuple[ComicFolder, ComicPage]:
+        for folder in self._known_folders(self._record(task_id)):
+            for page in _pages(folder):
+                if page.relative_path == path:
+                    return folder, page
+        raise BridgeError.not_found("There is no such page in this comic.", details={"path": path})
+
     def _project(self, task_id: str) -> ComicProject:
         record = self._record(task_id)
         if not self._is_configured(task_id):
             raise BridgeError.conflict("Choose the languages first.", details={"task_id": task_id})
         if task_id not in self._projects:
             with released(), _readable():
-                self._projects[task_id] = ComicProject.open(self._project_dir(task_id), chosen_of(record))
+                self._projects[task_id] = ComicProject.open(self._project_dir(task_id), chosen_of(record), skipped_of(record))
         return self._projects[task_id]
 
 
@@ -1476,12 +1574,20 @@ def _string(raw: Mapping[str, object], key: str, longest: int = MAX_TEXT_CHARS) 
     return value
 
 
-def _shown_plan(record: TaskRecord) -> dict[str, object]:
-    return _in_full(Plan.read(record.metadata.get("plan")))
-
-
-def _in_full(plan: Plan) -> dict[str, object]:
-    return {**asdict(plan), "stages": {name: asdict(plan.stage(name)) for name in STOPS}}
+def _preset(preset_id: str, raw: Mapping[str, object]) -> ComicPreset:
+    name, shape = _string(raw, "name", MAX_NAME_CHARS).strip(), _string(raw, "shape")
+    if not name:
+        raise BridgeError.invalid_argument("A preset needs a name.", field="name")
+    if shape not in SHAPES:
+        raise BridgeError.invalid_argument("Unknown shape.", field="shape")
+    try:
+        source, target = (Language(str(raw.get(key))) for key in ("source_language", "target_language"))
+        ComicSettings(source, PAGED, target_language=target)
+    except (ValueError, ComicProjectError) as exc:
+        raise BridgeError.invalid_argument(str(exc), field="preset") from exc
+    # A rewritten prompt is about one comic.
+    plan = replace(Plan.read(raw.get("plan")), prompt="")
+    return ComicPreset(preset_id, name, source.value, target.value, shape, asdict(plan))
 
 
 def _info(kind: str, note: str) -> str:
@@ -1555,22 +1661,32 @@ def _slot(project: ComicProject, path: str) -> tuple[Canvas, StripSlot]:
     raise BridgeError.not_found("There is no such page in this comic.", details={"path": path})
 
 
-def _page(folder: ComicFolder, path: str) -> ComicPage:
-    for chapter in folder.chapters:
-        for page in chapter.pages:
-            if page.relative_path == path:
-                return page
-    raise BridgeError.not_found("There is no such page in this comic.", details={"path": path})
+def _pages(folder: ComicFolder) -> Iterator[ComicPage]:
+    return (page for chapter in folder.chapters for page in chapter.pages)
 
 
-def _page_of(canvas: Canvas, region: Region) -> ComicPage:
-    """A text across a page cut belongs to the page that shows most of it."""
+def _shown_page(
+    page: ComicPage, chapter: ComicChapter, book: str, skipped: Mapping[str, str], issues: int = 0
+) -> dict[str, object]:
+    return {
+        "path": page.relative_path,
+        "chapter": chapter.relative_dir,
+        "book": book,
+        "width": page.width,
+        "height": page.height,
+        "editable": page.editable,
+        "issues": issues,
+        "state": skipped.get(page.relative_path, ON),
+    }
 
-    def shown(box: Box) -> int:
-        part = overlap(region.box, box)
-        return part[3] - part[1] if part else 0
 
-    return max(canvas.slots_in(region.box) or canvas.slots[:1], key=lambda slot: shown(slot_box(slot))).page
+def _shown_picture(image: Image.Image, width: int) -> dict[str, object]:
+    shown = Image.new("RGB", image.size, "white")
+    shown.paste(image, (0, 0), image.getchannel("A") if image.mode == "RGBA" else None)
+    shown.thumbnail((max(16, min(width, MAX_PICTURE_PX)), MAX_PICTURE_PX), Image.Resampling.LANCZOS)
+    data = io.BytesIO()
+    shown.save(data, "JPEG", quality=88)
+    return {"data_url": "data:image/jpeg;base64," + base64.b64encode(data.getvalue()).decode()}
 
 
 def _likely_layout(folder: ComicFolder) -> str:

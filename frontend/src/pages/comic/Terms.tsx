@@ -13,7 +13,7 @@ import { DraftField } from "./DraftField";
 import { Footer } from "./Footer";
 import { Menu } from "./Menu";
 import { usePreset, usePromptEditor } from "./Stages";
-import { isRunning, settingsOf } from "./steps";
+import { isRunning } from "./steps";
 import { report, tell } from "./tables";
 import { TermBatch } from "./TermBatch";
 import { completed, matching, nextSort, removable, sorted, ticked, type Sort, type SortKey } from "./termList";
@@ -93,7 +93,7 @@ export function Terms({ comic }: { comic: ComicSnapshot }) {
   const lastChecked = useRef<string | null>(null);
   const [sort, setSort] = useState<Sort>(null);
   const [fewerThan, setFewerThan] = useState<string | null>(null);
-  const { shown: prompt } = usePreset("comic_terms", comic.plan.stages.terms.prompt_id, settingsOf(comic).target_language);
+  const { shown: prompt } = usePreset("comic_terms", comic.plan.stages.terms.prompt_id, comic.settings?.target_language ?? "zh");
 
   const { open: openPrompt, modal: promptModal } = usePromptEditor("comic_terms", (prompt_id) =>
     void save(({ task_id, plan }) =>

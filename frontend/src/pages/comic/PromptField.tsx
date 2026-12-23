@@ -53,7 +53,7 @@ export function PromptField({ plan, target, model, onChange, onDrop }: PromptFie
     if (preset) setEditor(editorOf({ ...preset, system_prompt: plan.prompt }, format(t.copyOf, { name: t.usualPrompt })));
   };
   return (
-    <div className={styles.field} data-tour="prompt">
+    <div className={styles.field}>
       <div className={styles.engine}>
         {model}
         <div className={styles.field}>

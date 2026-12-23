@@ -2077,6 +2077,8 @@ export interface ComicStagePlan {
 export interface ComicPlan {
   profile_id: string;
   paint: boolean;
+  /** The image model; empty means none. */
+  painter: string;
   /** Read the translation again in its context. */
   check: boolean;
   /** Empty means the translation model. */
@@ -2095,10 +2097,26 @@ export interface ComicSettings {
 
 export type ComicLanguages = Pick<ComicSettings, "source_language" | "target_language">;
 
-/** What a new comic starts with. */
-export interface ComicDefaults extends ComicLanguages {
+export type ComicShape = "" | "ltr" | "rtl" | "strip";
+
+/** Everything a comic is translated with, under one name. */
+export interface ComicPreset extends ComicLanguages {
+  /** Empty for a new one. */
+  id: string;
+  name: string;
+  /** Empty for the one each comic seems to have. */
+  shape: ComicShape;
   plan: ComicPlan;
 }
+
+export interface ComicPresets {
+  presets: ComicPreset[];
+  /** The one new comics start with; empty when there is none. */
+  used: string;
+}
+
+/** Whether a page is translated, stays as it is, or stays as it is and is not even listed. */
+export type ComicPageState = "on" | "off" | "removed";
 
 export interface ComicPage {
   path: string;
@@ -2109,6 +2127,7 @@ export interface ComicPage {
   height: number;
   editable: boolean;
   issues: number;
+  state: ComicPageState;
 }
 
 /** One of several comics in a job, named by where it is inside the opened folder. */
@@ -2161,6 +2180,8 @@ export interface ComicSnapshot {
   /** Empty when there is nothing to switch between. */
   books: ComicBook[];
   plan: ComicPlan;
+  /** The preset the plan was taken from as it was; empty after any change. */
+  preset: string;
   /** After a trial it waits for the person to like it. */
   paused_at: ComicStage | "trial" | "";
   /** The first scenes can be translated alone, for the first time or again. */
@@ -2171,8 +2192,6 @@ export interface ComicSnapshot {
   revision: string;
   layout: ComicLayout;
   settings: ComicSettings | null;
-  /** Until the comic has settings. */
-  suggested: ComicLanguages | null;
   place: ComicPosition | null;
   pages: ComicPage[];
   people: { id: string; name: string; about: string }[];
@@ -2207,6 +2226,8 @@ export interface ComicRegion {
   painting: boolean;
   /** Asked for, and waiting for its turn. */
   queued: boolean;
+  /** Names a painting that was made but not taken; a person can still take it. */
+  refused: string;
   issues: string[];
 }
 
@@ -2251,10 +2272,6 @@ export interface ComicEnvironment {
     /** The same file in several places, for a browser. */
     links: string[];
   };
-  /** The image model that can be used now. */
-  painter: string | null;
-  /** The profile that was chosen, also when its key is gone; empty for none. */
-  image_model: string;
   faces: string[];
 }
 
@@ -2263,9 +2280,6 @@ const places = (regions: ComicPlace[]) => regions.map(({ canvas_id, region_id })
 export const comicBridge = {
   environment(): Promise<ComicEnvironment> {
     return call("comic.environment");
-  },
-  setImageModel(profile_id: string): Promise<ComicEnvironment> {
-    return call("comic.set_image_model", { profile_id });
   },
   /** With a path it installs that downloaded file instead of downloading one. */
   installComponent(path = ""): Promise<ComicEnvironment> {
@@ -2294,14 +2308,24 @@ export const comicBridge = {
   remember(taskId: string, place: ComicPosition): Promise<Record<string, never>> {
     return call("comic.remember", { task_id: taskId, place });
   },
-  defaults(): Promise<ComicDefaults> {
-    return call("comic.defaults");
+  /** Leaves pages as they are, or takes them back with all that was done for them. */
+  skipPages(taskId: string, paths: string[], state: ComicPageState): Promise<ComicSnapshot> {
+    return call("comic.skip_pages", { task_id: taskId, paths, state });
   },
-  setDefaults(defaults: ComicDefaults): Promise<ComicDefaults> {
-    return call("comic.set_defaults", { defaults });
+  bookPages(taskId: string, book: string): Promise<{ pages: ComicPage[] }> {
+    return call("comic.book_pages", { task_id: taskId, book });
   },
-  plan(taskId: string, plan: ComicPlan): Promise<ComicSnapshot> {
-    return call("comic.plan", { task_id: taskId, plan });
+  presets(): Promise<ComicPresets> {
+    return call("comic.presets");
+  },
+  savePreset({ id, ...preset }: ComicPreset): Promise<ComicPresets & { saved: string }> {
+    return call("comic.save_preset", { id, preset });
+  },
+  deletePreset(id: string): Promise<ComicPresets> {
+    return call("comic.delete_preset", { id });
+  },
+  plan(taskId: string, plan: ComicPlan, presetId = ""): Promise<ComicSnapshot> {
+    return call("comic.plan", { task_id: taskId, plan, preset_id: presetId });
   },
   start(taskId: string, trial = false): Promise<ComicSnapshot> {
     return call("comic.start", { task_id: taskId, trial });
@@ -2355,6 +2379,12 @@ export const comicBridge = {
   },
   picture(taskId: string, path: string, result: boolean, width: number): Promise<{ data_url: string }> {
     return call("comic.picture", { task_id: taskId, path, result, width });
+  },
+  refusedPicture(taskId: string, region: ComicPlace, width: number): Promise<{ data_url: string }> {
+    return call("comic.refused_picture", { task_id: taskId, region: places([region])[0], width });
+  },
+  takeRefused(taskId: string, region: ComicPlace): Promise<ComicSnapshot> {
+    return call("comic.use_refused", { task_id: taskId, region: places([region])[0] });
   },
   edit(taskId: string, regions: ComicPlace[], changes: ComicChanges): Promise<ComicSnapshot> {
     return call("comic.edit", { task_id: taskId, regions: places(regions), changes });

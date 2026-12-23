@@ -153,7 +153,7 @@ function isFramePage(route: Route): boolean {
   return (
     (route.module === "translation" && route.page === "proofreading") ||
     route.module === "assistant" ||
-    (route.module === "comic" && route.page !== "settings") ||
+    (route.module === "comic" && route.page === "main") ||
     (route.module === "general-tools" && route.page !== "epubTools" && route.page !== "epubContent")
   );
 }

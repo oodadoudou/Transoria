@@ -140,11 +140,13 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "comic.open",
     "comic.made_from",
     "comic.choose_books",
+    "comic.skip_pages",
+    "comic.book_pages",
     "comic.list",
     "comic.configure",
-    "comic.defaults",
-    "comic.set_defaults",
-    "comic.set_image_model",
+    "comic.presets",
+    "comic.save_preset",
+    "comic.delete_preset",
     "comic.remember",
     "comic.plan",
     "comic.start",
@@ -163,6 +165,8 @@ EXPECTED_METHODS: tuple[str, ...] = (
     "comic.read_request_events",
     "comic.page",
     "comic.picture",
+    "comic.refused_picture",
+    "comic.use_refused",
     "comic.edit",
     "comic.replace_texts",
     "comic.undo_replace",
@@ -376,8 +380,8 @@ def test_backend_registers_full_contract(router):
     # 1 added for optional assistant.draft_relations.
     # 1 added for isolated assistant discussions.
     # 1 added for live per-book relation updates.
-    # 37 added for comic jobs.
-    assert len(actual) == 272
+    # 39 added for comic jobs.
+    assert len(actual) == 276
 
 
 # Test 2 — frontend bridge wraps every backend method
@@ -562,11 +566,13 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
     "comic.open": {"path": "/nope"},
     "comic.made_from": {"paths": ["/nope"]},
     "comic.choose_books": {"task_id": "nope", "books": []},
+    "comic.skip_pages": {"task_id": "nope", "paths": [], "state": "off"},
+    "comic.book_pages": {"task_id": "nope", "book": "nope"},
     "comic.list": {},
     "comic.configure": {"task_id": "nope", "settings": {}},
-    "comic.defaults": {},
-    "comic.set_defaults": {"defaults": {}},
-    "comic.set_image_model": {"profile_id": ""},
+    "comic.presets": {},
+    "comic.save_preset": {"id": "nope", "preset": {}},
+    "comic.delete_preset": {"id": "nope"},
     "comic.remember": {"task_id": "nope", "place": {}},
     "comic.plan": {"task_id": "nope", "plan": {"stages": {}}},
     "comic.start": {"task_id": "nope"},
@@ -585,6 +591,8 @@ MIN_PAYLOADS: dict[str, dict[str, object]] = {
     "comic.read_request_events": {"task_id": "nope"},
     "comic.page": {"task_id": "nope", "path": "1.png"},
     "comic.picture": {"task_id": "nope", "path": "1.png", "result": False, "width": 100},
+    "comic.refused_picture": {"task_id": "nope", "region": {"canvas_id": "1", "region_id": "1"}},
+    "comic.use_refused": {"task_id": "nope", "region": {"canvas_id": "1", "region_id": "1"}},
     "comic.edit": {"task_id": "nope", "regions": [{"canvas_id": "1", "region_id": "1"}], "changes": {}},
     "comic.replace_texts": {
         "task_id": "nope",

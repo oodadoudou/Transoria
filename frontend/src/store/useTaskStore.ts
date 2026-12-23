@@ -49,7 +49,8 @@ export type AppSettingsPage = "general";
 
 export type AssistantPage = "chat";
 
-export type ComicPage = "main" | "settings";
+const COMIC_PAGES = ["main", "presets", "prompt", "settings"] as const;
+export type ComicPage = (typeof COMIC_PAGES)[number];
 
 export type ModelPage = "general";
 
@@ -144,7 +145,7 @@ function coerceRoute(value: unknown): Route {
       }
       return { module: "glossary", page: "run" };
     case "comic":
-      return { module: "comic", page: candidate.page === "settings" ? "settings" : "main" };
+      return { module: "comic", page: COMIC_PAGES.find((page) => page === candidate.page) ?? "main" };
     case "assistant":
       return { module: "assistant", page: "chat" };
     case "general-tools":

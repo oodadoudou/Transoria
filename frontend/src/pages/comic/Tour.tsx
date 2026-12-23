@@ -11,14 +11,14 @@ type Place = keyof Messages["comic"]["tips"];
 
 const PLACES: Record<ComicScreen | "home", readonly Place[]> = {
   home: ["drop"],
-  confirm: ["books", "options", "component", "prompt", "plan", "trial"],
+  confirm: ["books", "pages", "preset", "component", "trial"],
   texts: ["switch", "progress", "texts", "boxes"],
   terms: ["terms"],
   translation: ["list", "again", "compare"],
   export: ["export"],
 };
 /** Not always there. */
-const EXTRA: ReadonlySet<Place> = new Set(["books", "switch", "trial"]);
+const EXTRA: ReadonlySet<Place> = new Set(["books", "pages", "switch", "trial"]);
 const BUBBLE_WIDTH = 280;
 const BUBBLE_HEIGHT = 110;
 const GAP = 8;

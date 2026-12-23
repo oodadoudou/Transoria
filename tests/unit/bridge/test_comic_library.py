@@ -404,14 +404,14 @@ def test_stopping_while_books_are_opened_and_going_on(
     router: BridgeRouter, shelf: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     opening, go_on = threading.Event(), threading.Event()
-    real = comic_library._open
+    real = comic_library.look_into
 
     def slow(*args: object) -> object:
         opening.set()
         go_on.wait(10)
         return real(*args)
 
-    monkeypatch.setattr(comic_library, "_open", slow)
+    monkeypatch.setattr(comic_library, "look_into", slow)
     task_id = _opened(router, shelf)["task_id"]
     router.dispatch("comic.configure", {"task_id": task_id, "settings": SETTINGS})
     router.dispatch("comic.plan", {"task_id": task_id, "plan": _plan()})

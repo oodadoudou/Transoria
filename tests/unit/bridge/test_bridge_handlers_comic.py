@@ -19,7 +19,7 @@ from tests.unit.formats.test_formats_comic_pdf import WHOLE, Book, _raw, _stream
 from tests.unit.formats.test_formats_comic_pdf import _picture as _drawn
 from transoria.app_paths import resource_root
 from transoria.bridge import comic_service
-from transoria.bridge.comic_image_model import ImageModel
+from transoria.bridge.comic_image_model import ImageModels
 from transoria.bridge.comic_service import ComicService, Plan, Run
 from transoria.bridge.errors import BridgeError
 from transoria.bridge.handlers.comic import register
@@ -125,6 +125,9 @@ def _settled(router: BridgeRouter, task_id: str) -> dict:
             return dict(seen)
         time.sleep(0.01)
     raise AssertionError("the job did not settle")
+
+
+PRESET = {"name": "韩漫", "source_language": "kr", "target_language": "zh", "shape": "", "plan": {"stages": {}}}
 
 
 def _plan(profile_id: str = "m", **pauses: bool) -> dict:
@@ -296,8 +299,11 @@ def test_changes_by_a_person_show_at_once_and_last(router: BridgeRouter, comic: 
         ("comic.import_texts", {"path": "/nope.xlsx"}),
         ("comic.export_texts", {"path": "/nope/deep/a.xlsx"}),
         ("comic.configure", {"settings": {**SETTINGS, "target_language": SETTINGS["source_language"]}}),
-        ("comic.set_defaults", {"defaults": {"source_language": "zh", "target_language": "zh", "plan": {}}}),
-        ("comic.set_defaults", {"defaults": {"source_language": "kr", "target_language": "zh", "plan": {"stages": {"x": {}}}}}),
+        ("comic.save_preset", {"id": "", "preset": {**PRESET, "name": " "}}),
+        ("comic.save_preset", {"id": "", "preset": {**PRESET, "source_language": "zh"}}),
+        ("comic.save_preset", {"id": "", "preset": {**PRESET, "shape": "round"}}),
+        ("comic.save_preset", {"id": "", "preset": {**PRESET, "plan": {"stages": {"x": {}}}}}),
+        ("comic.save_preset", {"id": "gone", "preset": PRESET}),
     ],
 )
 def test_bad_requests_are_refused(router: BridgeRouter, comic: Path, method: str, extra: dict) -> None:
@@ -397,7 +403,6 @@ def test_cache_cleanup_covers_comics_and_the_real_start_checks_first(tmp_path: P
     router = build_default_router(cache_root=root)
     environment = router.dispatch("comic.environment")
     assert environment["component"]["state"] in ("missing", "unavailable")
-    assert environment["painter"] is None
     task_id = str(router.dispatch("comic.open", {"path": str(comic)})["task_id"])
     router.dispatch("comic.configure", {"task_id": task_id, "settings": SETTINGS})
 
@@ -707,7 +712,7 @@ def test_one_text_is_painted_whatever_the_plan_says(tmp_path: Path, comic: Path,
         router.dispatch("comic.redo", paint)
     assert refused.value.code == "comic.no_image_model"
     ModelProfileStore.from_cache_root(root).create(_image_profile("art"))
-    router.dispatch("comic.set_image_model", {"profile_id": "art"})
+    router.dispatch("comic.plan", {"task_id": task_id, "plan": {**_plan(), "painter": "art"}})
     for method, params in (("comic.redo", paint), ("comic.redo", {**paint, "result": "translation"})):
         router.dispatch(method, params)
         assert _settled(router, task_id)["error"] == ""
@@ -719,51 +724,30 @@ def _image_profile(name: str, keys: tuple[str, ...] = ("k",)) -> ModelConfig:
     return ModelConfig(name, name.title(), ProviderFormat.OPENAI, url, "seedream", keys, purpose=ModelPurpose.IMAGE)
 
 
-def test_the_image_model_is_one_of_those_that_were_set_up_for_pictures(tmp_path: Path) -> None:
-    root = tmp_path / "cache"
-    store = ModelProfileStore.from_cache_root(root)
+def test_only_a_model_for_pictures_that_has_a_key_can_paint(tmp_path: Path) -> None:
+    store = ModelProfileStore.from_cache_root(tmp_path)
     store.create(ModelConfig("text", "text", ProviderFormat.OPENAI, "https://text.test", "text", ("k",)))
     store.create(_image_profile("art"))
     store.create(_image_profile("bare", ()))
-    path = root / comic_service.IMAGE_MODEL_FILE
-    path.write_text(json.dumps({"local": {"a": 1}}))
-    router = build_default_router(cache_root=root)
-
-    def choose(profile_id: str) -> tuple[object, object]:
-        answer = router.dispatch("comic.set_image_model", {"profile_id": profile_id})
-        return answer["painter"], answer["image_model"]
-
-    assert choose("art") == ("Art", "art")
-    connection = ImageModel(path, store).connection()
-    assert connection is not None and connection["url"] == "https://art.test/v3/images/generations"
-    assert (connection["model_id"], connection["api_key"]) == ("seedream", "k")
-    for wrong in ("text", "gone"):
-        with pytest.raises(BridgeError) as error:
-            choose(wrong)
-        assert error.value.code == "bridge.invalid_argument"
-    assert choose("bare") == (None, "bare")
-    router.dispatch("model_profiles.delete", {"id": "bare"})
-    environment = router.dispatch("comic.environment")
-    assert (environment["painter"], environment["image_model"]) == (None, "")
-    assert choose("") == (None, "")
-    assert json.loads(path.read_text()) == {"local": {"a": 1}}
-    path.write_text(json.dumps({"image": {"profile_id": "text"}}))
-    assert router.dispatch("comic.environment")["painter"] is None
+    models = ImageModels(tmp_path / comic_service.IMAGE_MODEL_FILE, store)
+    url = "https://art.test/v3/images/generations"
+    assert models.connection("art") == {"url": url, "model_id": "seedream", "api_key": "k"}
+    assert [models.connection(profile_id) for profile_id in ("text", "bare", "gone", "")] == [None] * 4
 
 
-def test_an_image_model_with_a_borrowed_key_becomes_one_of_its_own_once(tmp_path: Path) -> None:
-    root = tmp_path / "cache"
-    store = ModelProfileStore.from_cache_root(root)
-    store.create(ModelConfig("m", "m", ProviderFormat.OPENAI, "https://m.test/v3", "text", ("k",)))
-    path = root / comic_service.IMAGE_MODEL_FILE
-    path.write_text(json.dumps({"image": {"model_id": "seedream", "key_from_profile_id": "m"}, "local": {"a": 1}}))
-    for _ in range(2):
-        router = build_default_router(cache_root=root)
-        assert router.dispatch("comic.environment")["painter"] == "seedream"
-    text, painter = store.load()
-    assert (text.id, text.purpose) == ("m", ModelPurpose.TEXT)
-    assert (painter.purpose, painter.base_url, painter.api_keys) == (ModelPurpose.IMAGE, "https://m.test/v3", ("k",))
-    assert json.loads(path.read_text()) == {"image": {"profile_id": painter.id}, "local": {"a": 1}}
+def test_a_plan_from_before_presets_keeps_the_image_model_it_was_made_with(
+    router: BridgeRouter, comic: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "cache").mkdir(exist_ok=True)
+    (tmp_path / "cache" / comic_service.IMAGE_MODEL_FILE).write_text(json.dumps({"image": {"profile_id": "art"}}))
+    task_id = str(router.dispatch("comic.open", {"path": str(comic)})["task_id"])
+
+    def painter(plan: dict) -> object:
+        return router.dispatch("comic.plan", {"task_id": task_id, "plan": plan})["plan"]["painter"]
+
+    assert painter(_plan()) == "art"
+    assert painter({**_plan(), "painter": ""}) == ""
+    assert painter({**_plan(), "painter": "other"}) == "other"
 
 
 @pytest.mark.parametrize(
@@ -797,6 +781,32 @@ def test_the_usual_prompts_follow_the_language(tmp_path: Path, app: str, target:
     chosen = Plan.read({"stages": {"translate": {"prompt_id": "mine"}}})
     assert service._guides(chosen, Language(target))["translate"].preset == own
     assert service._way_of(chosen) != tried
+
+
+def test_a_painting_that_was_not_taken_is_shown_and_can_be_used(
+    router: BridgeRouter, job: Job, tmp_path: Path, comic: Path
+) -> None:
+    task_id = str(router.dispatch("comic.open", {"path": str(comic)})["task_id"])
+    router.dispatch("comic.configure", {"task_id": task_id, "settings": SETTINGS})
+    project = ComicProject.open(tmp_path / "cache" / "tasks" / task_id / "project")
+    page, box = project.canvases[0].id, (20, 20, 140, 60)
+    project.save_detection(page, [Region("r0", box, box)])
+    asked = {"task_id": task_id, "region": {"canvas_id": page, "region_id": "r0"}}
+    with pytest.raises(BridgeError):
+        router.dispatch("comic.refused_picture", asked)
+    Image.new("RGBA", (130, 40), (255, 0, 0, 255)).save(project.directory / "assets" / "x.png")
+    basis = project.region(page, "r0").basis("patch")
+    project.save_refused(page, "r0", "x.png", (15, 20, 145, 60), "the painter left the text in place", basis)
+    assert router.dispatch("comic.texts", {"task_id": task_id})["items"][0]["refused"] == "x.png"
+
+    data = str(router.dispatch("comic.refused_picture", asked)["data_url"]).split(",")[1]
+    shown = Image.open(io.BytesIO(base64.b64decode(data)))
+    assert shown.getpixel((17, 40))[0] > 240 > 20 > shown.getpixel((17, 40))[2]
+    router.dispatch("comic.use_refused", asked)
+    item = router.dispatch("comic.texts", {"task_id": task_id})["items"][0]
+    assert item["refused"] == "" and not any("paint" in issue for issue in item["issues"])
+    with pytest.raises(BridgeError):
+        router.dispatch("comic.use_refused", asked)
 
 
 def test_a_picture_being_painted_is_not_called_a_failure(
@@ -1000,19 +1010,56 @@ def test_another_target_stops_again_for_the_terms_but_not_for_the_texts(router: 
     assert _settled(router, task_id)["paused_at"] == "read"
 
 
-def test_a_new_comic_starts_with_what_was_used_last(router: BridgeRouter, comic: Path, tmp_path: Path) -> None:
-    first = router.dispatch("comic.defaults")
-    assert (first["source_language"], first["target_language"], first["plan"]["profile_id"]) == ("kr", "zh", "")
-    router.dispatch("comic.set_defaults", {"defaults": {**first, "plan": {**_plan("general"), "prompt": "我的要求"}}})
-    task_id = _started(router, comic, {**_plan("m", story=True), "prompt": "这本才有的要求"}, source_language="en")
-    _settled(router, task_id)
-    now = router.dispatch("comic.defaults")
-    assert (now["source_language"], now["plan"]["profile_id"], now["plan"]["stages"]["story"]["pause"]) == ("en", "m", True)
-    # What was written for one comic is not told to the next.
-    assert now["plan"]["prompt"] == "我的要求"
-    assert router.dispatch("comic.open", {"path": str(comic)})["plan"] == now["plan"]
-    (tmp_path / "cache" / "comic_defaults.json").write_text('{"plan": {"stages": {"later": {}}}}')
-    assert router.dispatch("comic.open", {"path": str(comic)})["plan"]["profile_id"] == ""
+def test_what_new_comics_started_with_before_is_the_first_preset(router: BridgeRouter, tmp_path: Path) -> None:
+    (first,) = router.dispatch("comic.presets")["presets"]
+    assert (first["name"], first["source_language"], first["target_language"], first["shape"]) == ("默认", "kr", "zh", "")
+    before = {"source_language": "ja", "target_language": "en", "plan": {**_plan("m", story=True), "paint": True, "prompt": "x"}}
+    file = tmp_path / "cache" / comic_service.DEFAULTS_FILE
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(json.dumps(before))
+    (tmp_path / "cache" / comic_service.IMAGE_MODEL_FILE).write_text(json.dumps({"image": {"profile_id": "art"}}))
+    (first,) = router.dispatch("comic.presets")["presets"]
+    assert (first["source_language"], first["target_language"]) == ("ja", "en")
+    plan = first["plan"]
+    assert (plan["profile_id"], plan["painter"], plan["paint"], plan["prompt"]) == ("m", "art", True, "")
+    assert plan["stages"]["story"]["pause"] is True
+    # Once there are presets, only they count.
+    router.dispatch("comic.save_preset", {"id": first["id"], "preset": {**first, "name": "日漫"}})
+    file.write_text(json.dumps({**before, "source_language": "en"}))
+    assert [(p["name"], p["source_language"]) for p in router.dispatch("comic.presets")["presets"]] == [("日漫", "ja")]
+    router.dispatch("comic.delete_preset", {"id": first["id"]})
+    assert router.dispatch("comic.presets") == {"presets": [], "used": ""}
+
+
+def test_a_broken_file_of_defaults_does_not_matter(router: BridgeRouter, tmp_path: Path, comic: Path) -> None:
+    (tmp_path / "cache").mkdir(exist_ok=True)
+    for text in ("[1]", "{", '{"plan": {"stages": {"later": {}}}}', '{"source_language": 5}'):
+        (tmp_path / "cache" / comic_service.DEFAULTS_FILE).write_text(text)
+        assert len(router.dispatch("comic.presets")["presets"]) == 1
+        assert router.dispatch("comic.open", {"path": str(comic)})["plan"]["profile_id"] == ""
+
+
+def test_a_comic_keeps_what_its_preset_said_and_the_next_starts_with_the_same_one(
+    router: BridgeRouter, comic: Path
+) -> None:
+    first = router.dispatch("comic.presets")["used"]
+    assert router.dispatch("comic.open", {"path": str(comic)})["preset"] == first
+    mine = router.dispatch("comic.save_preset", {"id": "", "preset": {**PRESET, "plan": _plan("m", read=True)}})
+    preset = next(item for item in mine["presets"] if item["id"] == mine["saved"])
+    task_id = str(router.dispatch("comic.open", {"path": str(comic)})["task_id"])
+    used = router.dispatch("comic.plan", {"task_id": task_id, "plan": preset["plan"], "preset_id": preset["id"]})
+    assert (used["preset"], used["plan"]) == (preset["id"], preset["plan"])
+
+    changed = {**preset, "plan": _plan("other")}
+    router.dispatch("comic.save_preset", {"id": preset["id"], "preset": changed})
+    assert router.dispatch("comic.snapshot", {"task_id": task_id})["plan"]["profile_id"] == "m"
+    later = router.dispatch("comic.open", {"path": str(comic)})
+    assert (later["preset"], later["plan"]["profile_id"]) == (preset["id"], "other")
+
+    own = router.dispatch("comic.plan", {"task_id": task_id, "plan": _plan("m")})
+    assert (own["preset"], router.dispatch("comic.presets")["used"]) == ("", preset["id"])
+    assert router.dispatch("comic.delete_preset", {"id": preset["id"]})["used"] == first
+    assert router.dispatch("comic.snapshot", {"task_id": task_id})["plan"]["profile_id"] == "m"
 
 
 def test_taking_back_a_change_takes_back_the_decision(router: BridgeRouter, comic: Path) -> None:

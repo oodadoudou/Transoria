@@ -21,6 +21,7 @@ import httpx
 from PIL import Image
 
 from transoria.app_paths import resource_root
+from transoria.workflows.comic.local_filler import LocalFiller
 from transoria.workflows.comic.local_models import Component, LocalDetector, LocalEnglishReader
 
 
@@ -344,6 +345,11 @@ def try_out(component: Component) -> None:
             model.ask(Image.new("RGB", (64, 64), "white"))
         finally:
             model.release()
+    filler = LocalFiller(component)
+    try:
+        filler.try_out()
+    finally:
+        filler.release()
 
 
 def _rename(source: Path, target: Path) -> None:

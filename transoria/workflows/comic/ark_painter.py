@@ -8,7 +8,14 @@ from dataclasses import dataclass
 import httpx
 from PIL import Image
 
-from transoria.workflows.comic.stages import ComicStageError, PainterBusy, PainterUnavailable, PictureNotAccepted
+from transoria.workflows.comic.canvas import Box
+from transoria.workflows.comic.stages import (
+    ComicStageError,
+    PainterBusy,
+    PainterUnavailable,
+    PictureNotAccepted,
+    PictureUnwelcome,
+)
 
 
 MIN_SIDE_PX = 1024
@@ -18,10 +25,12 @@ NOT_CHARGED = frozenset({401, 402, 403, 404, 429})
 USED_UP = ("quota", "setlimit")
 TIMEOUT_SECONDS = 180
 
-PROMPT = """Remove only the hand-drawn lettering {text} together with its outline and glow. \
+PROMPT = """Remove only the hand-drawn lettering {text}in the area <bbox>{area}</bbox>, together with its outline and glow. \
 Fill the place it covered with the drawing that belongs behind it, in the same line art and flat colours. \
-If the lettering is inside a speech balloon, keep the balloon and its outline and leave it empty. \
-Keep everything else exactly as it is: same framing, position, size and colours. Add no text."""
+If the lettering is inside a speech balloon or a frame, keep that balloon or frame with all its lines and leave it empty. \
+Keep everything outside this area exactly as it is: same framing, position, size and colours. Add no text."""
+# Areas are given in thousandths of the picture, up to this.
+AREA_END = 999
 
 
 class PaintingError(RuntimeError):
@@ -35,12 +44,12 @@ class ArkPainter:
     model_id: str
     api_key: str
 
-    async def remove_text(self, picture: Image.Image, text: str) -> Image.Image:
+    async def remove_text(self, picture: Image.Image, text: str, box: Box) -> Image.Image:
         width, height = _sent_size(picture.size)
         sent = await asyncio.to_thread(_encoded, picture, (width, height))
         body = {
             "model": self.model_id,
-            "prompt": PROMPT.format(text=f'"{" ".join(text.split())}"' if text else "in the middle"),
+            "prompt": PROMPT.format(text=f'"{" ".join(text.split())}" ' if text else "", area=_area(box, picture.size)),
             "image": "data:image/png;base64," + sent,
             "size": f"{width}x{height}",
             "response_format": "b64_json",
@@ -55,7 +64,7 @@ class ArkPainter:
         except httpx.HTTPError as exc:
             raise PaintingError(f"The image service did not answer: {type(exc).__name__}") from exc
         if answer.status_code == 400:
-            refused = ComicStageError if "sensitivecontent" in answer.text.casefold() else PictureNotAccepted
+            refused = PictureUnwelcome if "sensitivecontent" in answer.text.casefold() else PictureNotAccepted
             raise refused(f"the image service refused this picture: {answer.text[:200]}")
         if answer.status_code in NOT_CHARGED:
             is_busy = answer.status_code == 429 and not any(word in answer.text.casefold() for word in USED_UP)
@@ -80,6 +89,11 @@ def _encoded(picture: Image.Image, size: tuple[int, int]) -> str:
 def _decoded(data: str, size: tuple[int, int]) -> Image.Image:
     with Image.open(io.BytesIO(base64.b64decode(data))) as painted:
         return painted.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+
+
+def _area(box: Box, size: tuple[int, int]) -> str:
+    sides = zip(box, (*size, *size), strict=True)
+    return " ".join(str(min(AREA_END, max(0, round(side * 1000 / whole)))) for side, whole in sides)
 
 
 def _sent_size(size: tuple[int, int]) -> tuple[int, int]:

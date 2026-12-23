@@ -212,7 +212,7 @@ def test_the_translation_is_as_large_and_as_red_as_the_original(tmp_path: Path, 
     reader = PageReader(project.folder)
     for index in range(2):
         project.edit("1.png", f"r{index}", source_text="国有我道", translation="国国")
-        _erase(project, project.canvases[0], project.region("1.png", f"r{index}"), reader, FlatFillEraser())
+        _erase(project, project.canvases[0], project.region("1.png", f"r{index}"), reader, FlatFillEraser(), None)
 
     drawn = RenderedPages(project, plain.path)["1.png"].convert("RGB")
 

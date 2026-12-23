@@ -73,6 +73,7 @@ export function useTextActions(comic: ComicSnapshot) {
     edit: (regions: ComicPlace[], changes: ComicChanges) => save(() => comicBridge.edit(taskId, regions, changes)),
     redo: (regions: ComicPlace[], result: "source_text" | "translation" | "patch", wish?: string) =>
       apply(() => comicBridge.redo(taskId, regions, result, wish)),
+    takeRefused: (region: ComicPlace) => save(() => comicBridge.takeRefused(taskId, region)),
     replace: async (regions: ComicPlace[], field: Replaceable, old: string, now: string, withTerms: boolean) => {
       let n = 0;
       const isDone = await save(async () => {
