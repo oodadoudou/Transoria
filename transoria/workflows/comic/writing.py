@@ -18,7 +18,7 @@ def is_left_over(source: str, translation: str, settings: ComicSettings) -> bool
     """Whether part of the original writing is still in the translation."""
     if settings.source_language is not Language.ENGLISH:
         if settings.source_language is Language.CHINESE_TRADITIONAL and settings.target_language in CHINESE:
-            return _converted(translation, "t2s") != translation
+            return converted(translation, "t2s") != translation
         # Chinese shares its characters with Japanese and with its other script.
         shared = _HAN if settings.target_language is Language.ENGLISH else ""
         script = _SCRIPTS.get(settings.source_language, "") + shared
@@ -37,7 +37,7 @@ def is_in_target(text: str, settings: ComicSettings) -> bool:
         return False
     if settings.source_language in CHINESE:
         config = "s2t" if settings.target_language is Language.CHINESE_TRADITIONAL else "t2s"
-        return _converted(text, config) == text
+        return converted(text, config) == text
     # A single word may belong there; more of them are a part that was never translated.
     is_whole = han >= latin and len(_LATIN_WORD.findall(text)) <= 1
     # Japanese written without kana looks the same as Chinese.
@@ -53,7 +53,7 @@ def stays_as_it_is(region: Region, settings: ComicSettings) -> bool:
 
 
 @lru_cache(maxsize=4096)
-def _converted(text: str, config: str) -> str:
+def converted(text: str, config: str) -> str:
     from opencc import OpenCC
 
     return OpenCC(config).convert(text)

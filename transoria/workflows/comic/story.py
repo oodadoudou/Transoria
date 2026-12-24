@@ -39,6 +39,7 @@ EARLIER_SCENES = 4
 SCENES_TO_MEET = 3
 SHORT_ABOUT = 24
 LINES_PER_REVIEW = 400
+MIN_OWNER_LETTERS, OWNER_LIKENESS = 3, 0.8
 MIN_LIKENESS = 0.5
 _LATIN_NAME = re.compile(r"[A-Za-z][A-Za-z .'’-]*")
 _ENOUGH_WORDS = re.compile(r".{6,}?(?=[,.;，。；])")
@@ -261,7 +262,19 @@ async def _read_scene(
         {keys[number]: who for number, who in speakers.items() if number in new},
         {keys[number]: text for number, text in corrections.items()},
         met=known,
+        outside=[
+            new[number]
+            for number, whose in read.outside.items()
+            if number in new and not speakers[number] and _is_named(whose, texts[number])
+        ],
     )
+
+
+def _is_named(whose: str, text: str) -> bool:
+    """What the model takes for a mark has to say its owner's name, or a part of it, as whole words."""
+    name, mark = (" ".join(re.findall(r"\w+", words.casefold())) for words in (whose, text))
+    is_there = f" {name} " in f" {mark} " or f" {mark} " in f" {name} " or _likeness(name, mark) >= OWNER_LIKENESS
+    return min(len(name), len(mark)) >= MIN_OWNER_LETTERS and is_there
 
 
 def _is_misreading(before: str, after: str) -> bool:
@@ -272,7 +285,11 @@ def _is_misreading(before: str, after: str) -> bool:
 
 
 def is_alike(one: str, other: str) -> bool:
-    return SequenceMatcher(None, _letters(one), _letters(other)).ratio() >= MIN_LIKENESS
+    return _likeness(one, other) >= MIN_LIKENESS
+
+
+def _likeness(one: str, other: str) -> float:
+    return SequenceMatcher(None, _letters(one), _letters(other)).ratio()
 
 
 def _letters(text: str) -> str:

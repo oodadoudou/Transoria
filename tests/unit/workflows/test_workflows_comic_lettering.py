@@ -11,7 +11,7 @@ from transoria.domain import Language
 from transoria.workflows.comic import typeface
 from transoria.workflows.comic.canvas import PAGED, Box, PageReader
 from transoria.workflows.comic.columns import Columns
-from transoria.workflows.comic.lettering import MIN_FONT_PX, Lettering, _Letters, fit_text
+from transoria.workflows.comic.lettering import MIN_FONT_PX, Lettering, _balanced, _Letters, _phrase_ends, fit_text
 from transoria.workflows.comic.lines import broken_like, on_one_line, swapped, tidy
 from transoria.workflows.comic.pipeline import _erase
 from transoria.workflows.comic.polish import is_too_long
@@ -505,3 +505,24 @@ def test_an_unknown_direction_is_refused(tmp_path: Path) -> None:
 
 def test_lettering_starts_centred() -> None:
     assert not Lettering(("好",), 12, True).starts_even
+
+
+def test_a_line_ends_between_words_where_it_can(plain: Face) -> None:
+    text = "喂，新来的，别去招惹他，那家伙喜欢一个人待着，是个怪人"
+    lines = _balanced(text, 28 * 10, _Letters(plain, 28), (), 3)
+    assert "".join(lines) == text and len(lines) == 3
+    assert all(any(word in line for line in lines) for word in ("招惹", "喜欢", "一个", "怪人"))
+    assert _balanced("绝对不会发生什么打乱这份平静生活的事", 28 * 11, _Letters(plain, 28), ()) == (
+        "绝对不会发生什么", "打乱这份平静生活的事",
+    )
+
+
+@pytest.mark.parametrize(("room", "lines"), [(3, ("我们", "今天", "回家")), (2, ("我们今", "天回家"))])
+def test_one_more_line_keeps_a_word_whole_only_where_there_is_room(
+    plain: Face, room: int, lines: tuple[str, ...]
+) -> None:
+    assert _balanced("我们今天回家", 28 * 3, _Letters(plain, 28), (), 0, room) == lines
+
+
+def test_traditional_words_stay_whole_too() -> None:
+    assert _phrase_ends("他們終於發現了那個祕密") == {2, 4, 7, 9, 11}

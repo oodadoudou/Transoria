@@ -31,7 +31,7 @@ the same numbers are listed under the picture.
 
 Answer with one JSON object and nothing else:
 {{"speakers": {{"<number>": "<character id>"}}, "characters": [{{"id": "c1", "name": "", "about": ""}}], \
-"names": [], "corrections": {{}}, "summary": ""}}
+"names": [], "corrections": {{}}, "outside": {{}}, "summary": ""}}
 
 speakers: who says or thinks each text. "" when nobody utters it, and when it cannot be told. {unspoken}
 characters: people who are new here, or about whom you now know more. The same person keeps their id; \
@@ -39,7 +39,11 @@ new people get the next free id. \
 name: exactly as the {source} text writes it, or the few words in {target}; never empty. \
 about: repeat what is still true, because it replaces the earlier note.
 names: exactly as written in these texts.
-corrections: the number and the right text, only where the listing is wrong.{novel}"""
+corrections: the number and the right text, only where the listing is wrong.
+outside: marks that somebody who scanned, translated or shares the comic stamped on its pages to name themselves, \
+such as a scanlation group or a website: the number and the name of that group or website as it stands there. \
+Titles, credits, writing in the scene and everything else that came with the comic from its author, studio or publisher \
+belong to the comic. Usually there are none.{novel}"""
 
 REVIEW_PROMPT = """You have read a whole {source} comic scene by scene, and noted who says each text. \
 Some of it was guessed before the story was known. Go through all of it again and correct it, \
@@ -289,6 +293,7 @@ def _scene(answer: dict[str, object]) -> SceneRead:
         names=tuple(name for name in (names if isinstance(names, list) else []) if isinstance(name, str)),
         speakers=_texts(answer, "speakers"),
         corrections=_texts(answer, "corrections"),
+        outside=_texts(answer, "outside"),
     )
 
 

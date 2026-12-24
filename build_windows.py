@@ -61,6 +61,7 @@ REQUIRED_RUNTIME_IMPORTS = (
     "zopfli.zlib",
     "spylls.hunspell",
     "opencc",
+    "budoux",
     "webview",
 )
 
@@ -159,6 +160,8 @@ def main() -> None:
         "openpyxl",
         "--collect-data",
         "opencc",
+        "--collect-data",
+        "budoux",
         # Windows backend chain: pywebview -> winforms -> pythonnet ->
         # Python.Runtime.dll. ``edgechromium`` is a renderer module
         # *inside* winforms, not a standalone backend; passing

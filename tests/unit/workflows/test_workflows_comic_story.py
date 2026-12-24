@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,7 @@ from transoria.workflows.comic.stages import (
     StoryReview,
     TextLine,
 )
-from transoria.workflows.comic.story import missing_names, name_rules, scenes
+from transoria.workflows.comic.story import _is_named, missing_names, name_rules, scenes
 from transoria.workflows.comic.terms import mentions
 
 
@@ -536,3 +537,60 @@ def test_story_reader_rejects_text_only_formats() -> None:
     model = ModelConfig("m", "m", ProviderFormat.ANTHROPIC, "https://example.test", "m", ("k",))
     with pytest.raises(ValueError):
         LlmStoryReader(FakeClient(""), model)  # type: ignore[arg-type]
+
+
+def test_a_mark_that_others_put_on_the_page_stays_unless_a_person_wants_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def answer(self, views, known, earlier, novel, source, target):
+        lines = [line for view in views for line in view.lines]
+        return SceneRead("x", outside={**{line.id: "Some Scans" for line in lines}, "77": "x"})
+
+    monkeypatch.setattr(Models, "read_scene", answer)
+    project = _project(tmp_path, [["왔어?", "SOME SCANS"]])
+    canvas = project.canvases[0].id
+    assert _run(project, Models({}))
+    assert [region.keep_original for region in project.state(canvas).regions] == [False, True]
+    assert project.region(canvas, "r1").translation is None
+
+    project.edit(canvas, "r1", keep_original=False)
+    project.save_scene("again", "", (), (), {}, {}, outside=[(canvas, "r1")])
+    assert not project.region(canvas, "r1").keep_original
+    assert _run(project, Models({}))
+    assert project.region(canvas, "r1").translation == "译SOME SCANS"
+
+
+@pytest.mark.parametrize(("given", "read"), [({"2": "x"}, {"2": "x"}), (None, {}), (["2"], {})])
+def test_the_texts_of_others_are_read_from_the_answer(given: object, read: dict[str, str]) -> None:
+    client = FakeClient(json.dumps({"speakers": {}, "outside": given}))
+    view = SceneView(Image.new("RGB", (50, 50)), (TextLine("1", "sign", "x"),))
+    scene = asyncio.run(LlmStoryReader(client, MODEL).read_scene((view,), (), (), "", *LANGUAGES))  # type: ignore[arg-type]
+    assert scene.outside == read
+
+
+@pytest.mark.parametrize(
+    ("whose", "text", "is_named"),
+    [
+        ("Some Scans", "SOME SCANS", True),
+        ("Some Scans", "S0ME SCANS", True),
+        ("Some Scans", "SCANS", True),
+        ("somesite", "read it at www.somesite.com", True),
+        ("某某汉化组", "某某汉化组", True),
+        ("a", "What a day", False),
+        ("Rin", "Morning", False),
+        ("Some Scans", "END", False),
+        ("", "END", False),
+    ],
+)
+def test_a_mark_has_to_name_its_owner(whose: str, text: str, is_named: bool) -> None:
+    assert _is_named(whose, text) is is_named
+
+
+def test_what_somebody_says_is_no_mark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def answer(self, views, known, earlier, novel, source, target):
+        return SceneRead("x", (PEOPLE["주윤"],), speakers={"1": "c1"}, outside={"1": "주윤 왔어"})
+
+    monkeypatch.setattr(Models, "read_scene", answer)
+    project = _project(tmp_path, [["주윤 왔어?"]])
+    assert _run(project, Models({}))
+    assert not project.region(project.canvases[0].id, "r0").keep_original

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops, ImageDraw
 
+from transoria.workflows.comic.canvas import Box
 from transoria.workflows.comic.local_filler import LocalFiller
 from transoria.workflows.comic.local_models import Component, LocalModel
 from transoria.workflows.comic.stages import ComicStageError, Painting
@@ -153,3 +154,55 @@ while len(head := source.read(4)) == 4:
         ("L", marks.tobytes()),
         ("RGB", picture.tobytes()),
     ]
+
+
+LETTERS = tuple((110 + 26 * index, 120, 124 + 26 * index, 150) for index in range(4))
+
+
+def _without(picture: Image.Image, *blocks: Box, colour: tuple[int, int, int] = NEW) -> Painting:
+    erased = Image.new("RGBA", picture.size, (0, 0, 0, 0))
+    for block in blocks:
+        ImageDraw.Draw(erased).rectangle(block, fill=(*colour, 255))
+    return Painting(erased.crop(BOX), BOX)
+
+
+def test_a_letter_that_stayed_at_an_outline_goes_too_and_nothing_else_changes() -> None:
+    picture = _picture(*LETTERS)
+    erased = _without(picture, *LETTERS[:3])
+    shown = _shown(picture, _filler().finished(picture, erased, BOX))
+    assert _furthest(shown.crop((180, 110, 215, 160)), _picture().crop((180, 110, 215, 160))) <= 2
+    assert all(shown.getpixel((left + 7, 135)) == NEW for left, *_ in LETTERS[:3])
+
+
+def test_ink_beside_the_box_is_not_searched() -> None:
+    picture = _picture(*LETTERS[:3], (222, 120, 236, 150))
+    erased = _without(picture, *LETTERS[:3])
+    assert _filler().finished(picture, erased, BOX) is erased
+
+
+def test_a_clean_painting_stays_the_very_same() -> None:
+    picture = _picture(*LETTERS)
+    erased = _without(picture, *LETTERS)
+    assert _filler().finished(picture, erased, BOX) is erased
+
+
+def test_ink_that_is_less_surely_a_letter_or_belongs_to_another_text_stays() -> None:
+    class Unsure(_Strokes):
+        def ask(self, picture: Image.Image, place: Image.Image) -> Image.Image:
+            return picture.convert("L").point(lambda value: 255 if value < 20 else 160 if value < 40 else 0)
+
+    picture = _picture(*LETTERS[:3])
+    ImageDraw.Draw(picture).rectangle(LETTERS[3], fill=(30, 30, 30))
+    erased = _without(picture, *LETTERS[:3])
+    filler = _filler()
+    filler._strokes = Unsure()  # type: ignore[assignment]
+    assert filler.finished(picture, erased, BOX) is erased
+    assert _filler().finished(picture, erased, BOX, [(184, 100, 220, 180)]) is erased
+
+
+def test_the_soft_edge_of_a_redrawn_letter_does_not_reach_the_text_beside_it() -> None:
+    picture = _picture(*LETTERS, (203, 110, 230, 170))
+    beside = (203, 100, 260, 180)
+    painting = _filler().finished(picture, _without(picture, *LETTERS[:3]), BOX, [beside])
+    assert painting.box[2] >= 200
+    assert _shown(picture, painting).crop(beside).tobytes() == picture.crop(beside).tobytes()

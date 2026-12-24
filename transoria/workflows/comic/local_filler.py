@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
 from transoria.workflows.comic.canvas import Box, overlap
-from transoria.workflows.comic.local_eraser import grown
+from transoria.workflows.comic.local_eraser import MIN_INK_CONTRAST, SMALLEST_LETTER_PX, grown, ink_in, is_letter, pieces
 from transoria.workflows.comic.local_models import Component, LocalModel
 from transoria.workflows.comic.stages import ComicStageError, Painting, with_strokes
 
@@ -18,6 +18,9 @@ SEEN_AROUND, SEEN_AROUND_PX = 0.8, (48, 80)
 FILL_MARGIN, FILL_MARGIN_PX = 0.35, 64
 STROKE_MARGIN, STROKE_MARGIN_PX = 0.025, (2, 6)
 MAX_LEFT = 0.05
+LETTER_LEFT = 0.5
+UNTOUCHED = 8
+AS_SURE = 0.9
 MIN_FOUND = 0.01
 TRIES = 2
 _COARSE = 4
@@ -43,7 +46,7 @@ class LocalFiller:
         letters = _count(ImageChops.darker(found, own))
         if not letters:
             raise ComicStageError("the text cannot be told from the drawing")
-        margin = _within(round(min(_sides(box)) * STROKE_MARGIN), STROKE_MARGIN_PX)
+        margin = self._margin(box)
         covered = Image.new("L", picture.size, 0)
         for _ in range(TRIES):
             covered = ImageChops.lighter(covered, grown(found, margin))
@@ -70,6 +73,52 @@ class LocalFiller:
         # Where it did not see the text itself, what it sees now is something else.
         return letters >= MIN_FOUND * width * height and left > MAX_LEFT * letters
 
+    def finished(self, picture: Image.Image, painting: Painting, box: Box, others: Iterable[Box] = ()) -> Painting:
+        """The painting without the letters that stayed in it whole, such as one that touches the balloon's outline."""
+        own = _own(picture.size, box, tuple(others))
+        after = picture.convert("RGB")
+        after.paste(painting.picture, painting.box[:2], painting.picture)
+        left = self._whole_letters(picture, after, box, own)
+        if left.getbbox() is None:
+            return painting
+        covered = ImageChops.darker(grown(left, self._margin(box)), own)
+        soft = ImageChops.darker(ImageChops.lighter(covered, covered.filter(ImageFilter.GaussianBlur(1))), own)
+        whole = Image.new("L", picture.size, 0)
+        whole.paste(painting.picture.getchannel("A"), painting.box[:2])
+        whole = ImageChops.lighter(whole, soft)
+        result = Image.composite(self._filled(after, covered), after, soft)
+        result.putalpha(whole)
+        place = whole.getbbox()
+        assert place is not None
+        return Painting(result.crop(place), place)
+
+    def _whole_letters(self, before: Image.Image, after: Image.Image, box: Box, own: Image.Image) -> Image.Image:
+        likely = self._likely(before, box)
+        letters = ImageChops.darker(_surely(likely), own)
+        written, shown = (
+            ImageChops.darker(letters, ink_in(image.convert("RGB"), MIN_INK_CONTRAST)) for image in (before, after)
+        )
+        sizes = sorted(piece.smaller_side for piece in pieces(written))
+        # A letter alone at an outline is no longer seen as one, so what counts is whether its ink is still there.
+        change = ImageChops.difference(before.convert("L"), after.convert("L"))
+        stays = ImageChops.subtract(shown, change.point(lambda value: 255 if value > UNTOUCHED else 0))
+        found = Image.new("L", before.size, 0)
+        if not sizes:
+            return found
+        least = max(SMALLEST_LETTER_PX, LETTER_LEFT * sizes[len(sizes) // 2])
+        usual = ImageStat.Stat(likely, written).mean[0]
+        for piece in pieces(stays):
+            part = (piece.left, piece.top, piece.right, piece.bottom)
+            if overlap(part, box) is None:
+                continue
+            # A stretch of the outline itself is taken for a letter now and then, but never as surely.
+            if is_letter(piece, least) and ImageStat.Stat(likely.crop(part), stays.crop(part)).mean[0] >= AS_SURE * usual:
+                found.paste(letters.crop(part), part)
+        return found
+
+    def _margin(self, box: Box) -> int:
+        return _within(round(min(_sides(box)) * STROKE_MARGIN), STROKE_MARGIN_PX)
+
     def try_out(self) -> None:
         blank = Image.new("RGB", (64, 64), "white")
         self._letters(blank, (16, 16, 48, 48))
@@ -80,16 +129,18 @@ class LocalFiller:
         self._fill.release()
 
     def _letters(self, picture: Image.Image, box: Box) -> Image.Image:
+        return _surely(self._likely(picture, box))
+
+    def _likely(self, picture: Image.Image, box: Box) -> Image.Image:
         part = _around(box, _within(round(min(_sides(box)) * SEEN_AROUND), SEEN_AROUND_PX), picture.size)
         place = Image.new("L", picture.size, 0)
         place.paste(255, box)
         with self._lock:
             found = self._strokes.ask(*_fitted(picture.crop(part), place.crop(part), STROKES_STEP))
         assert isinstance(found, Image.Image)
-        sure = found.resize(_sides(part), Image.Resampling.BILINEAR)
-        letters = Image.new("L", picture.size, 0)
-        letters.paste(sure.point(lambda value: 255 if value >= SURE_STROKE else 0), part)
-        return letters
+        likely = Image.new("L", picture.size, 0)
+        likely.paste(found.resize(_sides(part), Image.Resampling.BILINEAR), part)
+        return likely
 
     def _filled(self, picture: Image.Image, holes: Image.Image) -> Image.Image:
         hole = holes.getbbox()
@@ -102,6 +153,10 @@ class LocalFiller:
         filled.paste(answer.resize(_sides(part), Image.Resampling.BICUBIC), part)
         # The rim is mixed with the original later, so it needs the new drawing as well.
         return Image.composite(filled, original, grown(holes, 3))
+
+
+def _surely(likely: Image.Image) -> Image.Image:
+    return likely.point(lambda value: 255 if value >= SURE_STROKE else 0)
 
 
 def _own(size: tuple[int, int], box: Box, others: tuple[Box, ...]) -> Image.Image:

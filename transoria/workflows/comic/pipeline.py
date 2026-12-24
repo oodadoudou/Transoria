@@ -400,9 +400,11 @@ def _erased(
     if patch.size != text.size:
         raise ComicStageError(f"the eraser returned {patch.size}, expected {text.size}")
     painting = Painting(patch.convert("RGBA"), box)
-    if filler is not None and filler.is_left(picture, _with(picture, painting), box, others):
+    if filler is None:
+        return painting
+    if filler.is_left(picture, _with(picture, painting), box, others):
         raise ComicStageError("part of the text would stay")
-    return painting
+    return filler.finished(picture, painting, box, others)
 
 
 def _places(project: ComicProject, canvas: Canvas, region: Region, around: Box) -> tuple[Box, tuple[Box, ...]]:

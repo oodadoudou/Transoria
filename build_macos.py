@@ -77,6 +77,7 @@ REQUIRED_RUNTIME_IMPORTS = (
     "zopfli.zlib",
     "spylls.hunspell",
     "opencc",
+    "budoux",
     "webview",
 )
 
@@ -156,6 +157,8 @@ def main() -> None:
         "openpyxl",
         "--collect-data",
         "opencc",
+        "--collect-data",
+        "budoux",
     ]
     for package in SUBMODULE_PACKAGES:
         cmd.extend(["--collect-submodules", package])

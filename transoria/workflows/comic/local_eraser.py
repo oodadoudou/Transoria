@@ -148,7 +148,7 @@ def _readings(image: Image.Image) -> list[tuple[Image.Image, Image.Image]]:
                 return []
             continue
         least = max(SMALLEST_LETTER_PX, CUT_LETTER * max(piece.smaller_side for piece in parts))
-        cut_off = [piece for piece in pieces(outside) if _is_letter(piece, least) and piece.edges(image.size) < 2]
+        cut_off = [piece for piece in pieces(outside) if is_letter(piece, least) and piece.edges(image.size) < 2]
         if not cut_off and outside.crop(middle).getbbox() is None:
             found.append((letters, outside))
     return sorted(found, key=lambda item: _count(item[0]))
@@ -188,10 +188,10 @@ def _has_long_line(parts: list[Piece]) -> bool:
 
 
 def _is_word(piece: Piece, size: tuple[int, int]) -> bool:
-    return _is_letter(piece, SMALLEST_LETTER_PX) and not piece.edges(size)
+    return is_letter(piece, SMALLEST_LETTER_PX) and not piece.edges(size)
 
 
-def _is_letter(piece: Piece, least_px: float) -> bool:
+def is_letter(piece: Piece, least_px: float) -> bool:
     return piece.smaller_side >= least_px and piece.thickness > LETTER_THICKNESS
 
 
@@ -248,12 +248,13 @@ def _strokes(image: Image.Image) -> tuple[Image.Image, Image.Image]:
 
 def _cut(image: Image.Image, erased: Image.Image, covered: Image.Image, least: int) -> float:
     """How much of a line went missing right where the rest of it still stands."""
-    stands = ImageChops.subtract(_ink(erased, least), covered)
-    gone = ImageChops.multiply(_ink(image, least), covered)
+    stands = ImageChops.subtract(ink_in(erased, least), covered)
+    gone = ImageChops.multiply(ink_in(image, least), covered)
     return _count(ImageChops.multiply(gone, grown(stands, 1)))
 
 
-def _ink(image: Image.Image, least: int) -> Image.Image:
+def ink_in(image: Image.Image, least: int) -> Image.Image:
+    """Thin strokes darker or lighter than their surroundings."""
     return ImageChops.lighter(*_inks(image, least))
 
 

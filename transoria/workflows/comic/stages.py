@@ -103,6 +103,8 @@ class SceneRead:
     names: tuple[str, ...] = ()
     speakers: Mapping[str, str] = field(default_factory=dict)
     corrections: Mapping[str, str] = field(default_factory=dict)
+    # Marks that others put on the page, and whose they are.
+    outside: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -238,6 +240,9 @@ class Filler(Stage, Protocol):
 
     def is_left(self, before: Image.Image, after: Image.Image, box: Box, others: Iterable[Box] = ()) -> bool:
         """Whether there are still letters, or new ones."""
+
+    def finished(self, picture: Image.Image, painting: Painting, box: Box, others: Iterable[Box] = ()) -> Painting:
+        """The painting without single letters that stayed in it whole."""
 
 
 class Painter(Stage, Protocol):

@@ -8,11 +8,13 @@ from itertools import accumulate
 from math import inf
 from pathlib import Path
 
+import budoux
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from transoria.workflows.comic.columns import Columns
 from transoria.workflows.comic.lines import on_one_line
 from transoria.workflows.comic.typeface import Face, sheared
+from transoria.workflows.comic.writing import converted
 
 
 MIN_FONT_PX = 12
@@ -21,7 +23,7 @@ COLUMN_SPACING = 1.3
 KEPT_LINES_SHARE = 0.8
 SHORTEST_LINE = 3
 # In squares of a letter, like how far each line is from the average.
-CUT_AT_SPACE, CUT_IN_TEXT = 1, 20
+CUT_AT_SPACE, CUT_IN_TEXT, CUT_IN_WORD = 1, 20, 80
 OUTLINE_SHARE = 0.08
 ROOM_SHARES = (1.0, 0.92, 0.84, 0.76, 0.68, 0.6)
 SMALLEST_SHARE = 0.6
@@ -36,6 +38,7 @@ _EMOJI_STYLE = "\ufe0f"
 _NOT_AT_LINE_START = frozenset("，。、；：！？…⋯—～·）》」』】〉”’,.;:!?)]}%")
 _CLAUSE_END = frozenset("，。、；：！？…⋯—～,.;:!?")
 _NOT_AT_LINE_END = frozenset("（《「『【〈“‘([{")
+_PARTICLES = frozenset("的地得了着過过們们嗎吗呢吧啊呀嘛")
 _WORD = r"[A-Za-z0-9\u00c0-\u024f\u0300-\u036f]+"
 _HAN = r"[\u3041-\u9fff]"
 _UNBREAKABLE = re.compile(rf"[\"']?{_WORD}(?:['’.\-]{_WORD})*(?:[,.!?…]*[\"'])?|…+|⋯+|—+|\s|.", re.S)
@@ -102,7 +105,7 @@ def fit_text(
     length = size[1] if is_vertical else size[0]
     room = (size[0] - best.font_px) // _column_step(best.font_px) + 1 if is_vertical else size[1] // _line_height(best.font_px)
     wanted = 0 if "\n" in text else min(rows, room, len(text) // SHORTEST_LINE)
-    return replace(best, lines=_balanced(text, length, _writing(face, best.font_px, is_vertical), whole, wanted))
+    return replace(best, lines=_balanced(text, length, _writing(face, best.font_px, is_vertical), whole, wanted, room))
 
 
 def _largest(high: int, measure: Callable[[int], Lettering]) -> Lettering:
@@ -280,37 +283,82 @@ def _wrap(text: str, width: int, font: _Letters | Columns, whole: tuple[str, ...
     return [joined for line in lines if (joined := "".join(line).strip())]
 
 
+@lru_cache(maxsize=4096)
+def _phrase_ends(text: str) -> frozenset[int]:
+    """Where a phrase ends in a text written without spaces."""
+    if not re.search(_HAN, text):
+        return frozenset()
+    is_simplified = converted(text, "t2s") == text
+    phrases = _phrases(is_simplified).parse(text)
+    ends = accumulate(map(len, phrases))
+    return frozenset(end for end, after in zip(ends, [*phrases[1:], ""], strict=True) if after not in _PARTICLES)
+
+
+@lru_cache(maxsize=2)
+def _phrases(is_simplified: bool) -> budoux.Parser:
+    if is_simplified:
+        return budoux.load_default_simplified_chinese_parser()
+    return budoux.load_default_traditional_chinese_parser()
+
+
 def _balanced(
-    text: str, width: int, font: _Letters | Columns, whole: tuple[str, ...], rows: int = 0
+    text: str, width: int, font: _Letters | Columns, whole: tuple[str, ...], rows: int = 0, room: int = 0
 ) -> tuple[str, ...]:
-    """As few lines as possible but at least `rows`, of about even length and cut where one would pause."""
+    """As few lines as possible but at least `rows`, of about even length and cut where one would pause.
+
+    One more line is better than a word in two pieces, if there is `room` for so many.
+    """
+    paragraphs = list(filter(None, map(str.strip, text.splitlines())))
+    wrapped = [_wrap(paragraph, width, font, whole) for paragraph in paragraphs]
+    spare = room - sum(max(rows, len(fewest)) for fewest in wrapped)
     lines: list[str] = []
-    for paragraph in filter(None, map(str.strip, text.splitlines())):
-        fewest = _wrap(paragraph, width, font, whole)
-        lines.extend(_cut(_tokens(whole).findall(paragraph), max(rows, len(fewest)), width, font) or fewest)
+    for paragraph, fewest in zip(paragraphs, wrapped, strict=True):
+        tokens, wanted = _tokens(whole).findall(paragraph), max(rows, len(fewest))
+        cut, is_torn = _cut(tokens, wanted, width, font)
+        if (is_torn or not cut) and spare > 0:
+            longer, is_still_torn = _cut(tokens, wanted + 1, width, font)
+            if longer and not is_still_torn:
+                cut, spare = longer, spare - 1
+        lines.extend(cut or fewest)
     return tuple(lines)
 
 
-def _cut(tokens: list[str], rows: int, width: int, font: _Letters | Columns) -> list[str]:
-    """The best way to make exactly so many lines; none if there is no allowed one."""
+def _cut(tokens: list[str], rows: int, width: int, font: _Letters | Columns) -> tuple[list[str], bool]:
+    """The best way to make exactly so many lines, none if there is no allowed one, and whether it tears a word."""
     size = _px(font)
     ends = [0.0, *accumulate(map(font.getlength, tokens))]
     average = ends[-1] / rows
-    best: dict[int, tuple[float, list[str]]] = {0: (0.0, [])}
+    costs = _cut_costs(tokens)
+    best: dict[int, tuple[float, list[str], bool]] = {0: (0.0, [], False)}
     for row in range(rows):
-        reached: dict[int, tuple[float, list[str]]] = {}
-        for start, (cost, lines) in best.items():
+        reached: dict[int, tuple[float, list[str], bool]] = {}
+        for start, (cost, lines, is_torn) in best.items():
             for end in range(start + 1, len(tokens) + 1):
                 if ends[end] - ends[start] > width + size:
                     break
                 line = "".join(tokens[start:end]).strip()
                 if not line or (end == len(tokens)) != (row == rows - 1) or font.getlength(line) > width:
                     continue
-                total = cost + ((ends[end] - ends[start] - average) / size) ** 2 + _cut_cost(tokens, end)
-                if total < reached.get(end, (inf, []))[0]:
-                    reached[end] = (total, [*lines, line])
+                total = cost + ((ends[end] - ends[start] - average) / size) ** 2 + costs[end]
+                if total < reached.get(end, (inf,))[0]:
+                    reached[end] = (total, [*lines, line], is_torn or costs[end] == CUT_IN_WORD)
         best = reached
-    return best[len(tokens)][1] if len(tokens) in best else []
+    return best.get(len(tokens), (inf, [], False))[1:]
+
+
+def _cut_costs(tokens: list[str]) -> list[float]:
+    """What it costs to cut after so many tokens."""
+    phrases = _phrase_ends("".join(tokens))
+    places = [0, *accumulate(map(len, tokens))]
+    costs = [_cut_cost(tokens, place) if place else 0 for place in range(len(tokens) + 1)]
+    return [
+        CUT_IN_WORD if cost == CUT_IN_TEXT and places[index] not in phrases and _is_han(tokens, index) else cost
+        for index, cost in enumerate(costs)
+    ]
+
+
+def _is_han(tokens: list[str], place: int) -> bool:
+    return all(re.fullmatch(_HAN, char) for char in (tokens[place - 1][-1], tokens[place][0]))
 
 
 def _cut_cost(tokens: list[str], place: int) -> float:

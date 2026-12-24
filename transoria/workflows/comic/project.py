@@ -692,8 +692,9 @@ class ComicProject:
         speakers: Mapping[tuple[str, str], str],
         corrections: Mapping[tuple[str, str], str],
         met: Iterable[Character] | None = None,
+        outside: Iterable[tuple[str, str]] = (),
     ) -> None:
-        """`met` are the people the model was told about."""
+        """`met` are the people the model was told about, `outside` the texts that are no part of the comic."""
         with self._transaction() as db:
             story = _load_story(db)
             characters, speakers = _without_clashes(story, characters, speakers, met)
@@ -710,6 +711,10 @@ class ComicProject:
                 ),
             )
             _understand(db, speakers, corrections)
+            for canvas_id, region_id in outside:
+                region = _load_region(db, canvas_id, region_id)
+                if not region.added and not region.locked:
+                    _save_region(db, canvas_id, replace(region, keep_original=True))
 
     def save_review(
         self,

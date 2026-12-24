@@ -1858,6 +1858,7 @@ class _Filler(_Stage):
         super().__init__(models)
         self.can_fill = can_fill
         self.filled = 0
+        self.finishing = 0
 
     def fill(
         self, picture: Image.Image, box: tuple[int, int, int, int], others: Iterable[tuple[int, int, int, int]] = ()
@@ -1866,6 +1867,16 @@ class _Filler(_Stage):
         if not self.can_fill:
             raise ComicStageError("part of the text would stay")
         return Painting(_without_ink(picture).convert("RGBA").crop(box), box)
+
+    def finished(
+        self,
+        picture: Image.Image,
+        painting: Painting,
+        box: tuple[int, int, int, int],
+        others: Iterable[tuple[int, int, int, int]] = (),
+    ) -> Painting:
+        self.finishing += 1
+        return painting
 
     def is_left(
         self,
@@ -1909,8 +1920,17 @@ def test_text_the_eraser_left_is_noticed(tmp_path: Path, monkeypatch: pytest.Mon
     filler = _Filler(models)
     asyncio.run(run_comic(project, replace(models.stages(), filler=filler)))
     regions = project.state("Ch.1").regions
+    assert filler.finishing == 0
     assert "_Filler" in models.released
     assert filler.filled == len(regions) and all(project.patch_path(region) for region in regions)
+
+
+def test_every_erased_text_is_searched_for_single_letters_that_stayed(tmp_path: Path) -> None:
+    project = _project(tmp_path, _strip(tmp_path))
+    models = FakeModels(TEXTS)
+    filler = _Filler(models)
+    asyncio.run(run_comic(project, replace(models.stages(), filler=filler)))
+    assert filler.finishing == len(project.state("Ch.1").regions) and filler.filled == 0
 
 
 def test_a_painting_with_letters_in_it_is_refused(tmp_path: Path, font: Path) -> None:
@@ -2217,10 +2237,10 @@ def test_specks_do_not_save_a_letter_from_being_erased() -> None:
 
 def test_a_name_stays_on_one_line(font: Path) -> None:
     size = (130, 90)
-    split = fit_text("是朱尹。", size, Face(font), 40)
-    whole = fit_text("是朱尹。", size, Face(font), 40, ("朱尹",))
-    assert not any("朱尹" in line for line in split.lines)
-    assert whole.fits and any("朱尹" in line for line in whole.lines)
+    split = fit_text("他叫柳河延。", size, Face(font), 40)
+    whole = fit_text("他叫柳河延。", size, Face(font), 40, ("柳河延",))
+    assert not any("柳河延" in line for line in split.lines)
+    assert whole.fits and any("柳河延" in line for line in whole.lines)
 
 
 def test_text_stays_off_the_outline_of_a_narrow_balloon(font: Path) -> None:

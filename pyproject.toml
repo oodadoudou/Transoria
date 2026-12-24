@@ -17,6 +17,7 @@ dependencies = [
   "fonttools[woff]>=4.60",
   "spylls>=0.1.7",
   "opencc-python-reimplemented>=0.1.7",
+  "budoux>=0.8,<1",
   # 6.x/7.x ship .bin ML models that Windows AV quarantines.
   "chardet>=5.2,<6",
 ]

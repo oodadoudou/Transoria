@@ -30,6 +30,7 @@ RUNTIME_MODULES = {
     "spylls": "spylls.hunspell",
     "chardet": "chardet",
     "opencc-python-reimplemented": "opencc",
+    "budoux": "budoux",
 }
 
 
@@ -50,6 +51,13 @@ def test_build_preflight_covers_runtime_and_font_codecs(builder):
     assert set(RUNTIME_MODULES.values()) | {
         "fontTools.ttLib.woff2", "brotli", "zopfli.zlib", "webview",
     } <= set(builder.REQUIRED_RUNTIME_IMPORTS)
+
+
+@pytest.mark.parametrize("builder", [build_macos, build_windows])
+def test_builds_take_the_word_lists_along(builder):
+    source = Path(builder.__file__).read_text(encoding="utf-8")
+    for package in ("opencc", "budoux"):
+        assert f'"--collect-data",\n        "{package}",' in source
 
 
 @pytest.mark.parametrize("existing_node_modules", [False, True])
