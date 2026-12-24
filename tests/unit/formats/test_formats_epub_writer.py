@@ -6,9 +6,11 @@ import unicodedata
 import zipfile
 
 from tests.unit.formats.test_formats_epub_parser import _write_minimal_epub
+import pytest
+
 from transoria.domain import Language
 from transoria.formats.epub_parser import EpubTextKind, parse_epub_file
-from transoria.formats.epub_writer import write_bilingual_epub, write_translated_epub
+from transoria.formats.epub_writer import _set_package_title, write_bilingual_epub, write_translated_epub
 from transoria.formats.text import BILINGUAL_OUTPUT_FOLDER_EN
 
 
@@ -570,3 +572,24 @@ def _write_language_tagged_epub(path: Path) -> Path:
         archive.writestr("OEBPS/Text/cover.xhtml", cover)
         archive.writestr("OEBPS/Text/chapter.xhtml", chapter)
     return path
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b"<dc:title id='t'>old</dc:title><dc:title>second</dc:title>", "<dc:title id='t'>书 &amp; 乙</dc:title><dc:title>second</dc:title>".encode()),
+        (
+            b"<!-- <title>no</title> --><dc:title><![CDATA[a <b>]]></dc:title><dc:title>second</dc:title>",
+            "<!-- <title>no</title> --><dc:title>书 &amp; 乙</dc:title><dc:title>second</dc:title>".encode(),
+        ),
+        (
+            b"<dc:title id='a>b'>one<!-- x --><?y z?></dc:title><dc:title>second</dc:title>",
+            "<dc:title id='a>b'>书 &amp; 乙</dc:title><dc:title>second</dc:title>".encode(),
+        ),
+        (b"<dc:title/><dc:language>ko</dc:language>", b"<dc:title/><dc:language>ko</dc:language>"),
+        (b"<?xml version='1.0' encoding='euc-kr'?><title>x</title>", b"<?xml version='1.0' encoding='euc-kr'?><title>&#20070; &amp; \xeb\xe0</title>"),
+    ],
+)
+def test_only_the_first_title_of_the_package_changes(before: bytes, after: bytes) -> None:
+    assert _set_package_title(before, "书 & 乙") == after
+    assert _set_package_title(before, "") == before

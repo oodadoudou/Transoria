@@ -164,6 +164,15 @@ _SYSTEM_INLINE_FORMAT_CONTRACT_HINT = (
     "translating naturally, then retain boundaries around the corresponding "
     "translated text. Do not collapse the whole value into its first scope."
 )
+_QUOTATION_MARKS = "「」『』“”‘’«»‹›„《》〈〉"
+_SYSTEM_QUOTATION_HINT = (
+    "\n\n[Quotation marks — runtime protocol]\n"
+    "This source has {marks}. Write exactly these characters in the "
+    "translation too, also where the target language usually has other ones. "
+    "Exchange them only if the instructions above ask for it. The book is "
+    "translated in many separate requests, and only this keeps them the same "
+    "throughout."
+)
 
 
 def split_segment_payload_batches(
@@ -655,7 +664,7 @@ _LOW_CONFIDENCE_RETRY_EQUIVALENT_PATTERN = re.compile(
 
 
 def _augment_system_prompt(
-    system_prompt: str, preset: PromptPreset, *, target_language: str
+    system_prompt: str, preset: PromptPreset, *, target_language: str, source: str
 ) -> str:
     """Add runtime language guardrails and missing JSONL transport rules."""
 
@@ -668,6 +677,10 @@ def _augment_system_prompt(
         system_prompt
     ):
         parts.append(_SYSTEM_FORMAT_CONTRACT_HINT)
+    marks = [mark for mark in _QUOTATION_MARKS if mark in source]
+    if set(marks) - {"’"}:  # Alone it is an apostrophe.
+        # Models follow it far more often as the last word, and with the marks named.
+        parts.append(_SYSTEM_QUOTATION_HINT.format(marks=" ".join(marks)))
     return "".join(parts)
 
 
@@ -906,6 +919,7 @@ class TranslationSubtaskRunner:
     transport_retry_attempts: int = 3
     preserve_korean_latin_review_candidates: bool = False
     allow_source_phonetic_jamo: bool = False
+    agreed_characters: frozenset[str] = frozenset()
 
     async def _await_llm_request(
         self, operation: Awaitable[ChatResponse], timeout_seconds: float
@@ -941,6 +955,7 @@ class TranslationSubtaskRunner:
             ),
             self.prompt_preset,
             target_language=language_prompt_label(self.target_language),
+            source="\n".join(segment.prompt_text for segment in chunk.segments),
         )
         log_label = f"translation {subtask_id}" if subtask_id else "translation"
 
@@ -2130,6 +2145,7 @@ class TranslationSubtaskRunner:
             source_language=self.source_language,
             target_language=self.target_language,
             allow_source_phonetic_jamo=self.allow_source_phonetic_jamo,
+            agreed_characters=self.agreed_characters,
         ) if self.enable_confidence_check else ConfidenceVerdict(is_low_confidence=False)
         if boundary_mismatch(source_text, translated_text, inline_slot_count):
             return ConfidenceVerdict(

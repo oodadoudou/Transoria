@@ -118,6 +118,7 @@ class EpubPackageInfo:
     spine_paths: list[str]
     nav_path: str | None
     ncx_path: str | None
+    title: str = ""
 
 
 @dataclass(frozen=True)
@@ -227,6 +228,7 @@ def parse_package(archive: zipfile.ZipFile) -> EpubPackageInfo:
         spine_paths=spine_paths,
         nav_path=nav_path,
         ncx_path=ncx_path,
+        title=" ".join(opf_root.xpath("string(.//*[local-name()='metadata']/*[local-name()='title'])").split()),
     )
 
 
@@ -313,11 +315,8 @@ def append_document_segments(
 
 
 def extract_segments(archive: zipfile.ZipFile, package: EpubPackageInfo) -> list[EpubTextSegment]:
-    # OPF metadata <dc:title> is intentionally NOT extracted: many users
-    # keep the original-language title alongside the translation as a
-    # reference, and the title is part of the user's own metadata. NCX
-    # nav labels (inner TOC) are still extracted below — those are
-    # chapter titles, not the book title.
+    # The OPF <dc:title> is no segment: the writer gives it the translation
+    # that the same words have in the book, so segment indexes stay as they are.
     segments: list[EpubTextSegment] = []
 
     for doc_path, kind, spine_index in text_documents(package):

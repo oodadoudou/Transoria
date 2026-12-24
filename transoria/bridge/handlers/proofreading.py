@@ -36,7 +36,11 @@ from transoria.domain import Language, SubtaskStatus, TaskKind, TaskStatus, tran
 from transoria.runtime.cache import TaskNotFoundError
 from transoria.workflows.assistant.books import backup_copy
 from transoria.workflows.translation import evaluate_segment_confidence
-from transoria.workflows.translation.confidence import ConfidenceVerdict, proofreading_foreign_words
+from transoria.workflows.translation.confidence import (
+    ConfidenceVerdict,
+    glossary_characters,
+    proofreading_foreign_words,
+)
 from transoria.workflows.translation.glossary_report import target_term_present, term_variant
 from transoria.workflows.translation.rules import Glossary, GlossaryEntry
 from transoria.workflows.translation.segment_state import (
@@ -735,7 +739,7 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
     ] = OrderedDict()
     proofreadable_cache: dict[str, tuple[tuple[object, ...], bool]] = {}
     verdict_cache: OrderedDict[
-        tuple[str, str, Language | None, Language | None], ConfidenceVerdict
+        tuple[str, str, Language | None, Language | None, frozenset[str]], ConfidenceVerdict
     ] = OrderedDict()
 
     def cached_segment_verdict(
@@ -743,8 +747,9 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
         dst: str,
         source_language: Language | None,
         target_language: Language | None,
+        agreed_characters: frozenset[str],
     ) -> ConfidenceVerdict:
-        key = (src, dst, source_language, target_language)
+        key = (src, dst, source_language, target_language, agreed_characters)
         verdict = verdict_cache.get(key)
         if verdict is not None:
             verdict_cache.move_to_end(key)
@@ -757,6 +762,7 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
             max_punctuation_delta=12,
             source_language=source_language,
             target_language=target_language,
+            agreed_characters=agreed_characters,
         )
         verdict_cache[key] = verdict
         while len(verdict_cache) > _VERDICT_CACHE_MAX_SEGMENTS:
@@ -846,6 +852,7 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
 
         metadata = snapshot.record.metadata
         glossary = _glossary_from_metadata(metadata.get("glossary"))
+        agreed = glossary_characters(entry.dst for entry in glossary.entries if entry.enabled)
         source_language = _task_language(metadata.get("source_language"))
         target_language = _task_language(metadata.get("target_language"))
 
@@ -885,7 +892,7 @@ def _build_handlers(service: TaskService) -> dict[str, object]:
                         tags.append("source_residue")
                 if has_cached_translation:
                     verdict = cached_segment_verdict(
-                        src, dst, source_language, target_language
+                        src, dst, source_language, target_language, agreed
                     )
                     if verdict.is_low_confidence:
                         low_conf_ids.add(seg_id)

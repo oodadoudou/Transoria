@@ -29,6 +29,8 @@ from transoria.workflows.translation.confidence import (
     TAG_TARGET_LANGUAGE_WEAK,
     TAG_TRUNCATED,
     TAG_VERBATIM_ECHO,
+    ConfidenceVerdict,
+    glossary_characters,
 )
 from transoria.workflows.translation.orchestrator import _collect_translations
 from transoria.workflows.translation.segment_state import (
@@ -1329,6 +1331,10 @@ def test_decorative_line_kept_unchanged_is_confident_and_added_line_breaks_are_n
         ("薫が笑った。", "薫笑了。", Language.JAPANESE, True),
         ("그녀가 말했다.", "她說話很快。", Language.KOREAN, True),
         ("駅で待っている。", "在车站等着。", Language.JAPANESE, False),
+        ("柊が笑った。", "柊笑了。", Language.JAPANESE, False),
+        ("燐と祐介。", "燐和祐介。", Language.JAPANESE, False),
+        ("榊が笑った。", "榊笑了。", Language.JAPANESE, True),
+        ("伝説の人。", "伝说的人。", Language.JAPANESE, True),
         ("그는 유명한 작가다.", "他是著名作家，乾隆年间的人。", Language.KOREAN, False),
         ("喆이 웃었다.", "喆笑了。", Language.KOREAN, False),
     ],
@@ -1347,3 +1353,16 @@ def test_simplified_output_flags_traditional_and_japanese_kanji_forms(
     )
 
     assert (TAG_SOURCE_RESIDUE in verdict.tags) is flagged
+
+
+def test_a_japanese_character_in_an_agreed_name_is_no_residue() -> None:
+    def verdict(translated: str) -> ConfidenceVerdict:
+        return evaluate_segment_confidence(
+            "榊は気分が楽になった。", translated, min_length_ratio=0.1, max_length_ratio=10.0, max_punctuation_delta=10,
+            source_language=Language.JAPANESE, target_language=Language.CHINESE_SIMPLIFIED,
+            agreed_characters=glossary_characters(["榊", "东京"]),
+        )
+
+    assert glossary_characters(["榊", "东京"]) == {"榊"}
+    assert TAG_SOURCE_RESIDUE not in verdict("榊心情轻松了。").tags
+    assert TAG_SOURCE_RESIDUE in verdict("榊的気分轻松了。").tags

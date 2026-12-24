@@ -35,14 +35,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 from uuid import uuid4
 
-from transoria.domain import DocumentFile, SubtaskStatus, TaskKind, TaskStatus
-from transoria.formats.epub_parser import parse_epub_file
+from transoria.domain import DocumentFile, Language, SubtaskStatus, TaskKind, TaskStatus
+from transoria.formats.epub_parser import EpubDocument, parse_epub_file
 from transoria.formats.epub_writer import write_bilingual_epub, write_translated_epub
 from transoria.formats.scanner import scan_input_directory
 from transoria.formats.text import (
@@ -66,6 +68,7 @@ from transoria.workflows.translation.chunker import (
     PreparedSegment,
     build_chunks,
 )
+from transoria.workflows.translation.confidence import glossary_characters, source_script_char_count
 from transoria.workflows.translation.config import TranslationConfig, TranslationRouteConfig
 from transoria.workflows.translation.routing import (
     RouteLimitedClient,
@@ -112,6 +115,9 @@ _SOURCE_RESIDUE_RECOVERY_REASONS = {
     "missing_translation_fell_back_to_source",
     "mass_source_residue_after_retry",
 }
+
+
+_TITLE_PARTS = re.compile(r"[-–—/|]")
 
 
 class TranslationEmptyInputError(RuntimeError):
@@ -1052,6 +1058,41 @@ def _failed_files_for_missing_translations(
     return failed_files
 
 
+def _translated_title(document: EpubDocument, translations: Mapping[int, str], config: TranslationConfig) -> str:
+    """What the book itself has for its title, as on the title page or in the contents; empty if it has nothing."""
+    title = document.package.title
+    if not title or _names_the_book_twice(title, config):
+        return ""
+    wanted = _plain(title)
+    same = (translations.get(segment.index, "") for segment in document.segments if _plain(segment.text) == wanted)
+    return next((" ".join(text.split()) for text in same if text.strip()), "")
+
+
+def _names_the_book_twice(title: str, config: TranslationConfig) -> bool:
+    """Whether a person already put the translated title beside the original one."""
+    languages = (config.source_language, config.target_language)
+    parts = _TITLE_PARTS.split(title)
+    originals = [part for part in parts if source_script_char_count(part, *languages)]
+    return bool(originals) and any(_is_in_target(part, *languages) for part in parts if part not in originals)
+
+
+def _is_in_target(text: str, source: Language, target: Language) -> bool:
+    if target not in (Language.CHINESE_SIMPLIFIED, Language.CHINESE_TRADITIONAL):
+        return any(map(str.isalpha, text))
+    han = "".join(re.findall(r"[\u3400-\u9fff]", text))
+    if source is not Language.JAPANESE:
+        return bool(han)
+    try:
+        han.encode("shift_jis")
+    except UnicodeEncodeError:
+        return True
+    return False  # As likely the number of a volume.
+
+
+def _plain(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def _write_outputs(
     parsed_files: tuple[_ParsedFile, ...],
     translations_by_segment: Mapping[str, str],
@@ -1085,6 +1126,7 @@ def _write_outputs(
             )
             continue
 
+        title = "" if parsed.document_kind == "txt" else _translated_title(parsed.document, per_file_translations, config)
         try:
             if parsed.document_kind == "txt":
                 translated_path = write_translated_txt(
@@ -1112,6 +1154,7 @@ def _write_outputs(
                     config.output_dir,
                     target_language=config.target_language,
                     report_dir=config.debug_log_dir,
+                    title=title,
                 )
                 translated_outputs.append(translated_path)
                 if config.bilingual_enabled:
@@ -1124,6 +1167,7 @@ def _write_outputs(
                         subfolder=config.bilingual_subfolder,
                         dedup_when_same=config.bilingual_dedup_when_same,
                         report_dir=config.debug_log_dir,
+                        title=title,
                     )
                     bilingual_outputs.append(bilingual_path)
         except Exception as exc:  # pragma: no cover — writer-level failure is rare
@@ -1189,6 +1233,7 @@ def _default_runner_factory(
         solo_retry_limiter=asyncio.Semaphore(
             max(1, min(4, effective_concurrency_limit(config.model)))
         ),
+        agreed_characters=glossary_characters(entry.dst for entry in config.glossary.entries if entry.enabled),
     )
 
 

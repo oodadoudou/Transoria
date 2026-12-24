@@ -1737,3 +1737,26 @@ def test_foreign_words_respect_source_and_target(router_and_service, source, tar
     )
     [row] = router.call("proofreading.load_snapshot", task)["items"]
     assert row.get("foreign_words", []) == expected
+
+
+@pytest.mark.parametrize(("glossary", "flagged"), [([], True), ([{"src": "榊太郎", "dst": "榊太郎", "enabled": True}], False)])
+def test_a_name_the_glossary_writes_with_a_japanese_character_is_no_residue(router_and_service, glossary, flagged):
+    router, service, tmp_path = router_and_service
+    _seed_translation_task(
+        service,
+        task_id="translation-pf-name",
+        input_dir=tmp_path / "in",
+        output_dir=tmp_path / "out",
+        file_segments=[("0:0", "榊が笑った。", "榊笑了。"), ("0:1", "榊は黙っていた。", "他沉默着。")],
+        metadata_overrides={"source_language": Language.JAPANESE.value, "glossary": glossary},
+    )
+
+    def is_flagged() -> list[bool]:
+        items = router.call("proofreading.load_snapshot", {"task_id": "translation-pf-name"})["items"]
+        return ["source_residue" in item.get("tags", []) for item in items]
+
+    assert is_flagged() == [flagged, False]
+    router.call("proofreading.update_segment", {
+        "task_id": "translation-pf-name", "segment_id": "0:1", "dst": "榊沉默着。",
+    })
+    assert is_flagged() == [flagged, flagged]

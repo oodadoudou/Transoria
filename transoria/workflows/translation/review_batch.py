@@ -785,6 +785,7 @@ async def review_positions(
             target_language=target_language,
             confirmed_names=confirmed_names,
             identities=identities if strict_reply else None,
+            whole_glossary=glossary,
         )
         if isinstance(outcome, ReviewSuggestion):
             sid = item.segment_id

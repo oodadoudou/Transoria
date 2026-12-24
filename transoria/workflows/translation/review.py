@@ -24,12 +24,14 @@ from transoria.workflows.translation.confidence import (
     TAG_TARGET_LANGUAGE_WEAK,
     TAG_TRUNCATED,
     evaluate_segment_confidence,
+    glossary_characters,
 )
 from transoria.workflows.translation.review_evidence import (
     added_beside_pronoun,
     pronoun_replacements,
     removes_passage,
 )
+from transoria.workflows.translation.rules import Glossary
 
 ISSUE_TYPES: tuple[str, ...] = (
     "name",
@@ -401,6 +403,7 @@ def gate_proposal(
     target_language: Language | None,
     confirmed_names: Collection[str] = (),
     identities: Sequence[tuple[str, str]] | None = None,
+    whole_glossary: Glossary | None = None,
 ) -> ReviewSuggestion | ReviewRejection | None:
     """``None`` means the proposal changes nothing and is dropped silently."""
 
@@ -427,6 +430,7 @@ def gate_proposal(
         return ReviewRejection(suggestion, ("line_count",))
     if duplicates_translated_sentence(item.dst, suggested, item.src):
         return ReviewRejection(suggestion, ("duplicate_translation",))
+    agreed = [entry.dst for entry in whole_glossary.entries if entry.enabled] if whole_glossary else []
     verdict = evaluate_segment_confidence(
         reference,
         suggested,
@@ -435,6 +439,7 @@ def gate_proposal(
         max_punctuation_delta=12,
         source_language=source_language,
         target_language=target_language,
+        agreed_characters=glossary_characters([*agreed, *(term.dst for term in glossary)]),
     )
     blocking = tuple(tag for tag in verdict.tags if tag in _BLOCKING_TAGS)
     if blocking:

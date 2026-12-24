@@ -8,6 +8,7 @@ import re
 import tempfile
 import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from lxml import etree
 import regex
@@ -42,6 +43,7 @@ def write_translated_epub(
     *,
     target_language: Language,
     report_dir: Path | None = None,
+    title: str = "",
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = translated_path(output_dir, document.path, target_language)
@@ -52,6 +54,7 @@ def write_translated_epub(
         output_path,
         bilingual=False,
         content_language=language_tag(target_language),
+        title=normalize_target_script(title, target_language),
     )
     _write_format_report(output_path, format_warnings, report_dir)
     return output_path
@@ -67,6 +70,7 @@ def write_bilingual_epub(
     subfolder: str = BILINGUAL_OUTPUT_FOLDER_EN,
     dedup_when_same: bool = True,
     report_dir: Path | None = None,
+    title: str = "",
 ) -> Path:
     bilingual_dir = output_dir / subfolder
     bilingual_dir.mkdir(parents=True, exist_ok=True)
@@ -86,6 +90,7 @@ def write_bilingual_epub(
         dedup_when_same=dedup_when_same,
         content_language=language_tag(target_language),
         original_language=language_tag(source_language),
+        title=normalize_target_script(title, target_language),
     )
     _write_format_report(output_path, format_warnings, report_dir)
     return output_path
@@ -140,6 +145,7 @@ def _write_epub(
     slot_replacements: dict[int, tuple[str, ...]] | None = None,
     content_language: str | None = None,
     original_language: str | None = None,
+    title: str = "",
 ) -> list[dict[str, object]]:
     segments_by_doc = _segments_by_doc(document, translations)
     format_warnings: list[dict[str, object]] = []
@@ -173,7 +179,7 @@ def _write_epub(
                         )
                     if content_language:
                         if info.filename == opf_path:
-                            raw = _set_package_language(raw, content_language)
+                            raw = _set_package_title(_set_package_language(raw, content_language), title)
                         elif info.filename.lower().endswith((".xhtml", ".html", ".htm")):
                             raw = _set_document_language(raw, content_language)
 
@@ -628,6 +634,12 @@ _XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 _LANG_ATTRIBUTE = re.compile(rb"""(\s(?:xml:)?lang\s*=\s*)(["'])([^"']*)\2""", re.IGNORECASE)
 _HTML_START = re.compile(rb"<html\b[^>]*>", re.IGNORECASE)
 _BODY_START = re.compile(rb"<body\b[^>]*>", re.IGNORECASE)
+_PACKAGE_TITLE = re.compile(
+    rb"""<!--.*?-->|(<(?:[\w-]+:)?title\b(?:"[^"]*"|'[^']*'|[^"'>])*(?<!/)>)"""
+    rb"(?:<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|[^<])*(</(?:[\w-]+:)?title>)",
+    re.DOTALL,
+)
+_XML_ENCODING = re.compile(rb"""\s*<\?xml[^>]*?\bencoding=["']([\w.-]+)["']""")
 _PACKAGE_LANGUAGE = re.compile(rb"(<(?:[\w-]+:)?language\b[^>]*>)[^<]*(</(?:[\w-]+:)?language>)")
 
 
@@ -661,6 +673,17 @@ def _set_document_language(raw: bytes, tag: str) -> bytes:
 
 def _set_package_language(raw: bytes, tag: str) -> bytes:
     return _PACKAGE_LANGUAGE.sub(lambda m: m.group(1) + tag.encode("ascii") + m.group(2), raw)
+
+
+def _set_package_title(raw: bytes, title: str) -> bytes:
+    if not title:
+        return raw
+    declared = _XML_ENCODING.match(raw)
+    written = escape(xml_compatible_text(title)).encode(
+        declared.group(1).decode("ascii") if declared else "utf-8", "xmlcharrefreplace"
+    )
+    found = next((match for match in _PACKAGE_TITLE.finditer(raw) if match.group(1)), None)
+    return raw[: found.end(1)] + written + raw[found.start(2) :] if found else raw
 
 
 def _serialize_doc(root: etree._Element, doc_path: str) -> bytes:

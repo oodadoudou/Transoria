@@ -821,6 +821,7 @@ def _gated(
         ),
         ReviewItem(segment_id=segment.segment_id, src=segment.src, dst=segment.dst),
         glossary=workspace.matched_terms(segment.src, segment.book),
+        whole_glossary=workspace.glossary_for(segment.book),
         source_language=source_language,
         target_language=target_language,
         confirmed_names=[name for name, _ in info.core_names] if (info := workspace.books.get(segment.book)) else (),

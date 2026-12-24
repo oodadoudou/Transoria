@@ -24,6 +24,7 @@ from transoria.workflows.translation import (
     TranslationOrchestrator,
 )
 from transoria.workflows.translation.orchestrator import (
+    _names_the_book_twice,
     _default_runner_factory,
     _recovery_owners,
     _should_split_failed_subtask,
@@ -160,11 +161,13 @@ def test_default_translation_runner_uses_config_request_retry_attempts(tmp_path:
         input_dir=tmp_path / "in",
         output_dir=tmp_path / "out",
         request_retry_attempts=4,
+        glossary=Glossary(entries=(GlossaryEntry(src="榊", dst="榊"), GlossaryEntry(src="辻", dst="辻", enabled=False))),
     )
 
     runner = _default_runner_factory(None, config)  # type: ignore[arg-type]
 
     assert runner.transport_retry_attempts == 4  # type: ignore[attr-defined]
+    assert runner.agreed_characters == {"榊"}  # type: ignore[attr-defined]
 
 
 def test_orchestrator_translates_txt_file_end_to_end(tmp_path: Path) -> None:
@@ -1419,3 +1422,42 @@ def test_orchestrator_raises_typed_error_for_empty_input_dir(tmp_path: Path) -> 
         asyncio.run(
             orchestrator.run(_build_config(input_dir=input_dir, output_dir=output_dir))
         )
+
+
+@pytest.mark.parametrize(
+    ("title", "written"),
+    [
+        ("첫 문장 강조 끝", _PREFIX + "첫 문장 강조 끝"),
+        ("목차  제목", _PREFIX + "목차 제목"),
+        ("책 제목", "책 제목"),
+    ],
+)
+def test_the_book_is_called_what_the_translation_calls_it(tmp_path: Path, title: str, written: str) -> None:
+    (tmp_path / "in").mkdir()
+    source = _write_minimal_epub(tmp_path / "in" / "Korean.epub", opf_title=title)
+    config = _build_config(input_dir=tmp_path / "in", output_dir=tmp_path / "out", bilingual=True, chunk_size=8)
+    result = asyncio.run(_new_orchestrator(EchoTranslateTransport(), tmp_path / "cache").run(config))
+
+    outputs = [path for path in (*result.translated_outputs, *result.bilingual_outputs) if path.suffix == ".epub"]
+    assert len(outputs) == 2
+    assert [parse_epub_file(path).package.title for path in outputs] == [written, written]
+    assert parse_epub_file(source).package.title == " ".join(title.split())
+
+
+@pytest.mark.parametrize(
+    ("title", "source", "is_named"),
+    [
+        ("已有译名-목차 제목", Language.KOREAN, True),
+        ("목차 제목 - SSS", Language.KOREAN, False),
+        ("목차(目次) 제목", Language.KOREAN, False),
+        ("药店的故事-くすりやの話", Language.JAPANESE, True),
+        ("くすりやの話 - 第一巻", Language.JAPANESE, False),
+        ("Part-Two of It", Language.ENGLISH, False),
+        ("第二部-Part Two", Language.ENGLISH, True),
+    ],
+)
+def test_a_title_a_person_already_translated_is_known(
+    tmp_path: Path, title: str, source: Language, is_named: bool
+) -> None:
+    config = replace(_build_config(input_dir=tmp_path, output_dir=tmp_path, chunk_size=8), source_language=source)
+    assert _names_the_book_twice(title, config) is is_named

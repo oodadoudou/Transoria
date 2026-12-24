@@ -22,7 +22,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Callable
+from typing import Callable, Iterable
 
 from transoria.domain import LATIN_SOURCE_LANGUAGES, Language
 from transoria.workflows.prefilter import is_decorative_line, is_fixed_identifier_line
@@ -80,6 +80,7 @@ def evaluate_segment_confidence(
     source_language: Language | None = None,
     target_language: Language | None = None,
     allow_source_phonetic_jamo: bool = False,
+    agreed_characters: frozenset[str] = frozenset(),
 ) -> ConfidenceVerdict:
     reasons: list[str] = []
     tags: list[str] = []
@@ -149,6 +150,7 @@ def evaluate_segment_confidence(
             translated_text,
             source_language=source_language,
             target_language=target_language,
+            agreed_characters=agreed_characters,
         )
     if residue_reason:
         reasons.append(residue_reason)
@@ -743,6 +745,7 @@ def _simplified_chinese_script_residue(
     *,
     source_language: Language | None,
     target_language: Language | None,
+    agreed_characters: frozenset[str] = frozenset(),
 ) -> str | None:
     if target_language is not Language.CHINESE_SIMPLIFIED:
         return None
@@ -750,20 +753,36 @@ def _simplified_chinese_script_residue(
     outside = {
         char
         for char in translated_text
-        if _CJK_IDEOGRAPH_PATTERN.match(char) and not _in_gb2312(char)
-    }
+        if _CJK_IDEOGRAPH_PATTERN.match(char) and not _is_in(char, "gb2312")
+    } - agreed_characters
     if not outside:
         return None
     if _to_simplified()(translated_text) != translated_text:
         return "traditional Chinese characters remain in simplified translation"
-    if source_language is Language.JAPANESE and any(char in source_text for char in outside):
+    if source_language is Language.JAPANESE and any(
+        char in source_text and not _is_chinese_character(char) for char in outside
+    ):
         return "Japanese kanji forms remain in simplified translation"
     return None
 
 
-def _in_gb2312(char: str) -> bool:
+def glossary_characters(translations: Iterable[str]) -> frozenset[str]:
+    """Rare characters of the glossary translations, such as a Japanese one a name is written with."""
+    return frozenset(
+        char
+        for char in set("".join(translations))
+        if _CJK_IDEOGRAPH_PATTERN.match(char) and not _is_in(char, "gb2312")
+    )
+
+
+def _is_chinese_character(char: str) -> bool:
+    # Rare in Chinese but no Japanese form: names keep it. The three also are Japanese short forms.
+    return _is_in(char, "big5") and char not in "伝痺豊"
+
+
+def _is_in(char: str, charset: str) -> bool:
     try:
-        char.encode("gb2312")
+        char.encode(charset)
     except UnicodeEncodeError:
         return False
     return True

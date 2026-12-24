@@ -113,7 +113,11 @@ from transoria.workflows.glossary_review.orchestrator import (
     GlossaryReviewOrchestrator,
     GlossaryReviewResult,
 )
-from transoria.workflows.translation.confidence import evaluate_segment_confidence, source_script_char_count
+from transoria.workflows.translation.confidence import (
+    evaluate_segment_confidence,
+    glossary_characters,
+    source_script_char_count,
+)
 from transoria.workflows.translation.rules import (
     Glossary,
     ReplacementRule as TranslationReplacementRule,
@@ -784,6 +788,12 @@ def _confidence_entry_for_segment(
         target_language = Language(snapshot.record.metadata.get("target_language", ""))
     except ValueError:
         target_language = None
+    recorded = snapshot.record.metadata.get("glossary")
+    terms = (
+        str(entry.get("dst") or "")
+        for entry in (recorded if isinstance(recorded, list) else [])
+        if isinstance(entry, Mapping) and entry.get("enabled", True)
+    )
     verdict = evaluate_segment_confidence(
         source,
         dst,
@@ -793,6 +803,7 @@ def _confidence_entry_for_segment(
         source_language=source_language,
         target_language=target_language,
         allow_source_phonetic_jamo=allow_source_phonetic_jamo,
+        agreed_characters=glossary_characters(terms),
     )
     if not verdict.is_low_confidence:
         return None
@@ -4185,6 +4196,7 @@ class TaskService:
                 and target_language
                 in {Language.CHINESE_SIMPLIFIED, Language.CHINESE_TRADITIONAL}
             ),
+            agreed_characters=glossary_characters(entry.dst for entry in glossary.entries if entry.enabled),
         )
         translations: dict[str, str] = {}
         low_confidence: dict[str, dict[str, list[str]]] = {}

@@ -18,6 +18,7 @@ from transoria.workflows.translation.review import (
     gate_proposal,
     parse_review_reply,
 )
+from transoria.workflows.translation.rules import Glossary, GlossaryEntry
 
 _KO, _ZH = Language.KOREAN, Language.CHINESE_SIMPLIFIED
 
@@ -747,3 +748,21 @@ def test_small_context_request_inside_a_batch_adds_evidence_instead_of_losing_th
     prompt = capture[0].user_prompt
     assert "1/0:12" in prompt and "1/0:30" in prompt
     assert "1/0:11" in prompt or "1/0:31" in prompt
+
+
+@pytest.mark.parametrize(("glossary", "is_taken"), [([], False), ([GlossaryTerm("榊太郎", "榊太郎")], True)])
+def test_gate_takes_a_name_as_the_glossary_writes_it(glossary: list[GlossaryTerm], is_taken: bool) -> None:
+    outcome = gate_proposal(
+        ReviewProposal("0:1", "榊笑了。", "omission", ""), ReviewItem("0:1", "榊が笑った。", "笑了。"),
+        glossary=glossary, source_language=Language.JAPANESE, target_language=_ZH,
+    )
+    assert isinstance(outcome, ReviewSuggestion) is is_taken
+
+
+def test_gate_knows_characters_of_terms_that_are_not_in_the_paragraph() -> None:
+    outcome = gate_proposal(
+        ReviewProposal("0:1", "榊笑了。", "omission", ""), ReviewItem("0:1", "榊が笑った。", "笑了。"),
+        glossary=[], source_language=Language.JAPANESE, target_language=_ZH,
+        whole_glossary=Glossary(entries=(GlossaryEntry(src="榊原", dst="榊原"),)),
+    )
+    assert isinstance(outcome, ReviewSuggestion)

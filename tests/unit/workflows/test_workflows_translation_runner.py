@@ -416,6 +416,33 @@ def test_runner_adds_runtime_output_contract_for_empty_suffix_prompt() -> None:
     assert user_message.startswith("[Translate]")
 
 
+@pytest.mark.parametrize(
+    ("sources", "marks"),
+    [
+        (("「行こう」", "『本』と彼は笑った。"), "「 」 『 』"),
+        (("“가자.”", "그가 웃었다."), "“ ”"),
+        (('"Go," he said.', "Don’t."), ""),
+        (("彼は笑った。", "그가 웃었다."), ""),
+    ],
+)
+def test_only_a_source_with_typographic_quotation_marks_has_them_kept(
+    sources: tuple[str, ...], marks: str
+) -> None:
+    answer = "\n".join(json.dumps({str(index): "x"}) for index in range(len(sources)))
+    transport = FakeTransport(responses=[TransportResult(200, _ok_body(answer))])
+    runner = TranslationSubtaskRunner(
+        client=LlmClient(transport=transport),
+        model=_model(),
+        prompt_preset=default_preset(PromptKind.TRANSLATION),
+        source_language=Language.JAPANESE,
+        target_language=Language.CHINESE_SIMPLIFIED,
+    )
+    asyncio.run(runner.run(_make_subtask(sources=sources)))
+
+    last = transport.last_request["payload"]["messages"][0]["content"].rsplit("\n\n", 1)[-1]
+    assert (f"This source has {marks}. " in last) if marks else ("This source has" not in last)
+
+
 def test_runner_includes_thinking_block_in_system_prompt_when_enabled() -> None:
     transport = FakeTransport(
         responses=[TransportResult(200, _ok_body('{"0":"x"}\n{"1":"y"}\n'))]
