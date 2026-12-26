@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
 import html.entities
 import io
+import logging
 import posixpath
 import re
 from pathlib import Path
-from typing import Iterator
+from types import MappingProxyType
+from typing import Callable, Iterator, Mapping
 import zipfile
 
 from lxml import etree
@@ -21,6 +23,7 @@ from transoria.formats.epub_paths import (
 )
 
 
+_LOGGER = logging.getLogger(__name__)
 OCF_NAMESPACE = "urn:oasis:names:tc:opendocument:xmlns:container"
 ROW_BASE_NAV = 8_000_000_000
 ROW_BASE_NCX = 9_000_000_000
@@ -139,12 +142,19 @@ class EpubDocument:
     package: EpubPackageInfo
     segments: list[EpubTextSegment]
     archive_bytes: bytes | None = None
+    # Archive entry -> the page the segments were read from, where the book's own was faulty.
+    repaired_pages: Mapping[str, bytes] = field(default_factory=dict)
 
 
 _MAX_EPUB_BYTES: int = 500 * 1024 * 1024  # 500 MB hard cap
 
 
-def parse_epub_file(path: Path, *, buffer_archive: bool = False) -> EpubDocument:
+def parse_epub_file(
+    path: Path,
+    *,
+    buffer_archive: bool = False,
+    repair_page: Callable[[bytes, str], bytes] | None = None,
+) -> EpubDocument:
     """Parse an EPUB file.
 
     When ``buffer_archive`` is true the full archive bytes are kept on the
@@ -158,15 +168,38 @@ def parse_epub_file(path: Path, *, buffer_archive: bool = False) -> EpubDocument
     true that prevents an OOM kill on the parent process; even with the
     flag false the in-memory data structures alongside ``archive_bytes``
     grow with file size, so a hard ceiling protects the desktop session.
+
+    Without ``repair_page`` the text after a fault in a page can be missing.
+    Segment indexes depend on it, so a task must keep reading its books the way
+    it first did.
     """
 
     raw = read_epub_bytes(path) if buffer_archive else None
     with open_epub(path, raw) as archive:
         package = parse_package(archive)
-        segments = extract_segments(archive, package)
+        repaired = _repair_text_pages(archive, package, repair_page) if repair_page else {}
+        segments = extract_segments(archive, package, repaired)
     return EpubDocument(
-        path=path, package=package, segments=segments, archive_bytes=raw
+        path=path, package=package, segments=segments, archive_bytes=raw, repaired_pages=repaired
     )
+
+
+def _repair_text_pages(
+    archive: zipfile.ZipFile, package: EpubPackageInfo, repair_page: Callable[[bytes, str], bytes]
+) -> dict[str, bytes]:
+    repaired: dict[str, bytes] = {}
+    for doc_path, kind, _spine_index in text_documents(package):
+        if kind is EpubTextKind.NCX:
+            continue
+        raw = read_archive_entry(archive, doc_path)
+        try:
+            page = repair_page(raw, doc_path)
+        except ValueError:
+            _LOGGER.warning("EPUB page is beyond repair, some of its text may be missing: %s", doc_path)
+            continue
+        if page is not raw:
+            repaired[find_archive_entry_by_normalized_path(archive, doc_path)] = page
+    return repaired
 
 
 def _check_epub_size(path: Path) -> None:
@@ -307,20 +340,23 @@ def text_documents(package: EpubPackageInfo) -> list[tuple[str, EpubTextKind, in
 
 def append_document_segments(
     archive: zipfile.ZipFile, doc_path: str, kind: EpubTextKind, spine_index: int, segments: list[EpubTextSegment],
+    repaired: Mapping[str, bytes] = MappingProxyType({}),
 ) -> None:
     if kind is EpubTextKind.NCX:
         append_ncx_segments(archive, doc_path, segments)
     else:
-        append_xhtml_segments(archive, doc_path, spine_index, kind, segments)
+        append_xhtml_segments(archive, doc_path, spine_index, kind, segments, repaired)
 
 
-def extract_segments(archive: zipfile.ZipFile, package: EpubPackageInfo) -> list[EpubTextSegment]:
+def extract_segments(
+    archive: zipfile.ZipFile, package: EpubPackageInfo, repaired: Mapping[str, bytes] = MappingProxyType({})
+) -> list[EpubTextSegment]:
     # The OPF <dc:title> is no segment: the writer gives it the translation
     # that the same words have in the book, so segment indexes stay as they are.
     segments: list[EpubTextSegment] = []
 
     for doc_path, kind, spine_index in text_documents(package):
-        append_document_segments(archive, doc_path, kind, spine_index, segments)
+        append_document_segments(archive, doc_path, kind, spine_index, segments, repaired)
     return segments
 
 
@@ -334,8 +370,10 @@ def append_xhtml_segments(
     spine_index: int,
     kind: EpubTextKind,
     segments: list[EpubTextSegment],
+    repaired: Mapping[str, bytes] = MappingProxyType({}),
 ) -> None:
-    root = parse_xhtml_or_html(read_archive_entry(archive, doc_path))
+    raw = repaired.get(find_archive_entry_by_normalized_path(archive, doc_path)) if repaired else None
+    root = parse_xhtml_or_html(raw or read_archive_entry(archive, doc_path))
     path_map = build_elem_path_map(root)
     in_skipped_map = build_skipped_map(root)
     has_block_descendant_map = build_has_block_descendant_map(root)

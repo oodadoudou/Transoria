@@ -163,7 +163,7 @@ def _write_epub(
             opf_path = parse_package(source_archive).opf_path if content_language else ""
             with zipfile.ZipFile(temp_path, "w") as output_archive:
                 for info in source_archive.infolist():
-                    raw = source_archive.read(info.filename)
+                    raw = document.repaired_pages.get(info.filename) or source_archive.read(info.filename)
                     doc_key = _segments_doc_key(info.filename, segments_by_doc)
                     if doc_key:
                         raw = _apply_doc_segments(

@@ -46,6 +46,7 @@ from transoria.domain import (
     language_prompt_label,
 )
 from transoria.formats.scanner import scan_input_directory
+from transoria.formats.xhtml_repair import REPAIRED_PAGES
 from transoria.llm.client import ChatRequest, HttpxChatTransport, LlmClient
 from transoria.llm.config import ModelConfig, effective_concurrency_limit
 from transoria.model_profiles import ModelProfileStore
@@ -4586,6 +4587,7 @@ class TaskService:
             kind=TaskKind.TRANSLATION,
             started_at=started_at,
             metadata={
+                REPAIRED_PAGES: True,
                 "input_dir": str(input_dir),
                 "output_dir": str(output_dir),
                 "source_language": source_lang.value,
@@ -4726,6 +4728,7 @@ class TaskService:
             kind=TaskKind.GLOSSARY,
             started_at=started_at,
             metadata={
+                REPAIRED_PAGES: True,
                 "input_dir": str(input_dir),
                 "output_dir": str(output_dir),
                 "source_language": source_lang.value,

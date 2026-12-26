@@ -101,7 +101,7 @@ def test_epub_preparation_tracks_only_representable_inline_boundaries(tmp_path):
         _build_config(input_dir=input_dir, output_dir=tmp_path / "out"),
         source_language=Language.ENGLISH,
     )
-    parsed = _scan_and_parse(input_dir, buffer_epub_archives=False)
+    parsed = _scan_and_parse(input_dir, buffer_epub_archives=False, repair_pages=True)
     prepared, _ = _prepare_segments(parsed, config)
     by_text = {p.original_text: p for p in prepared}
     assert by_text["Normal\nemphasis\nending."].inline_slot_count == 3
