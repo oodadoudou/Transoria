@@ -15,7 +15,6 @@ from transoria.formats.epub_parser import (
     trim_to_html_document_start,
 )
 
-# Task metadata: the books of this task were read with their faulty pages repaired.
 REPAIRED_PAGES = "repaired_pages"
 XHTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 _OPS_NAMESPACE = "http://www.idpf.org/2007/ops"
@@ -40,7 +39,6 @@ _BOMS = (
 _EPUB_ENCODINGS = frozenset({"utf-8", "us-ascii", "ascii", "utf-16", "utf-16le", "utf-16be"})
 _META_CHARSET = re.compile(r"""(<meta\b[^>]*?\bcharset\s*=\s*["']?)[\w.:-]+""", re.IGNORECASE)
 _FALLBACK_ENCODINGS = ("cp949", "gb18030", "cp932")
-# Books declare the narrow name and use the characters of the wider one.
 _WIDER_ENCODINGS = {"euc_kr": "cp949", "shift_jis": "cp932", "gb2312": "gb18030", "gbk": "gb18030"}
 _NON_ASCII_RUN = re.compile(rb"[\x80-\xff]+")
 _LONE_BYTE = re.compile(rb"(?<![\x80-\xff])[\x80-\xff](?![\x80-\xff])")
@@ -71,8 +69,6 @@ def is_well_formed(raw: bytes) -> bool:
 
 
 def decode_document(raw: bytes) -> str:
-    """Decode by BOM, then as UTF-8 or the declared encoding, then by the ones Korean, Chinese and Japanese books use."""
-
     for bom, encoding in _BOMS:
         if raw.startswith(bom):
             return raw.decode(encoding, errors="replace")
@@ -82,13 +78,11 @@ def decode_document(raw: bytes) -> str:
         return raw.decode("utf-16-be", errors="replace")
     label = _ENCODING_LABEL.search(raw[:1024].decode("ascii", errors="ignore"))
     declared = _known_encoding(label.group(1) or label.group(2)) if label else None
-    # Converted books keep their old label, and only UTF-8 rejects text that is not its own.
     order = (declared, "utf-8") if raw.isascii() else ("utf-8", declared)
     likely = tuple(dict.fromkeys(encoding for encoding in order if encoding))
     text = _decode_strictly(raw, likely)
     if text is not None:
         return text
-    # The other encodings accept nearly any bytes, so a few bad ones must not rule out the likely encoding.
     joined = _LONE_BYTE.sub(b"", raw)
     for encoding in likely:
         text = joined.decode(encoding, errors="replace")
@@ -108,7 +102,6 @@ def _known_encoding(label: str) -> str | None:
         b"a".decode(name, errors="replace")
     except (LookupError, UnicodeError):
         return None
-    # A page whose label could be read is not in these.
     return None if name.startswith(("utf-16", "utf-32")) else _WIDER_ENCODINGS.get(name, name)
 
 
@@ -143,7 +136,7 @@ def repair_xhtml(raw: bytes, name: str = "page") -> bytes:
 
     try:
         root = _browser_root(text)
-    except Exception as error:  # html5lib asserts on some markup
+    except Exception as error:
         raise ValueError(f"Invalid EPUB page: {name}") from error
     repaired = etree.tostring(root, encoding="utf-8", xml_declaration=True)
     if not is_well_formed(repaired) or not _keeps_text(text, root):

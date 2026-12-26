@@ -142,7 +142,6 @@ class EpubDocument:
     package: EpubPackageInfo
     segments: list[EpubTextSegment]
     archive_bytes: bytes | None = None
-    # Archive entry -> the page the segments were read from, where the book's own was faulty.
     repaired_pages: Mapping[str, bytes] = field(default_factory=dict)
 
 
@@ -168,10 +167,6 @@ def parse_epub_file(
     true that prevents an OOM kill on the parent process; even with the
     flag false the in-memory data structures alongside ``archive_bytes``
     grow with file size, so a hard ceiling protects the desktop session.
-
-    Without ``repair_page`` the text after a fault in a page can be missing.
-    Segment indexes depend on it, so a task must keep reading its books the way
-    it first did.
     """
 
     raw = read_epub_bytes(path) if buffer_archive else None

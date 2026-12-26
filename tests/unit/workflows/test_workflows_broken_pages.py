@@ -1,5 +1,3 @@
-"""Books with faulty pages: new tasks read all of their text, older tasks keep the segments they were made with."""
-
 from __future__ import annotations
 
 import asyncio
