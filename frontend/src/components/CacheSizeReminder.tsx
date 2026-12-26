@@ -10,7 +10,7 @@ import { useTaskStore } from "@/store/useTaskStore";
 
 import modalStyles from "./GlossaryExportModal.module.css";
 
-const CACHE_REMINDER_THRESHOLD_BYTES = 500 * 1024 * 1024;
+const CACHE_REMINDER_THRESHOLD_BYTES = 1024 * 1024 * 1024;
 const DISMISSED_KEY = "transoria.cache-size-reminder.dismissed";
 
 function formatBytes(bytes: number): string {
