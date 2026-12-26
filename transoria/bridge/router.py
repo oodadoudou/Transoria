@@ -71,7 +71,7 @@ class BridgeRouter:
         except Exception as exc:  # noqa: BLE001 - intentional catch-all
             raise BridgeError(
                 "bridge.io_error",
-                f"Unhandled error in {method}: {exc}",
+                f"Unhandled error in {method}: {type(exc).__name__}: {exc}",
                 retryable=False,
                 details={"method": method, "exception": type(exc).__name__},
             ) from exc

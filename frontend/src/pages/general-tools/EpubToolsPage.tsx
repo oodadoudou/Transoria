@@ -12,6 +12,7 @@ import { EpubConvertPage } from "./EpubConvertPage";
 import { EpubMergePage } from "./EpubMergePage";
 import { EpubMetadataPage } from "./EpubMetadataPage";
 import { EpubRepairPage } from "./EpubRepairPage";
+import { FailureReason, toolStyles } from "./ToolLayout";
 import { TxtToEpubPage } from "./TxtToEpubPage";
 import { editorWasOpen, markEditorOpen } from "./epubEditorDraft";
 import { nativeEditor } from "@/bridge/native";
@@ -125,7 +126,7 @@ export function EpubToolsPage({ initialTool = null }: EpubToolsPageProps) {
         renderTool(tool, openContent)
       ) : (
         <Panel title={text.title} subtitle={text.sub}>
-          {openError ? <div role="alert">{openError}</div> : null}
+          {openError ? <div className={toolStyles.error} role="alert"><FailureReason message={openError} detail /></div> : null}
           <div className={styles.toolGrid}>
             {tools.map((item) => (
               <button

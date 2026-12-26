@@ -132,6 +132,43 @@
   transition: width 200ms ease;
 }
 
+.running {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.running > .progress {
+  flex: 1 1 auto;
+}
+
+.failureDetail {
+  color: var(--muted);
+}
+
+.failures {
+  display: grid;
+  flex: none;
+  gap: 10px;
+}
+
+.failures h2 {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.failures li {
+  display: grid;
+  gap: 2px;
+}
+
+.failureReason {
+  color: var(--muted);
+}
+
 .empty {
   composes: emptyState from '../../components/controls.module.css';
 }
@@ -334,5 +371,14 @@
   .body,
   .options {
     overflow: visible;
+  }
+
+  /* The panel and its buttons fill the window here, so what a run reports stays in view. */
+  .status:not(:empty),
+  .error {
+    position: sticky;
+    bottom: 0;
+    padding: 10px 0;
+    background: var(--canvas);
   }
 }

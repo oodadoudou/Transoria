@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import copy
 import html
 import io
 import os
+import posixpath
 import re
 import tempfile
 import unicodedata
@@ -16,12 +18,17 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 from PIL import Image
+from lxml import etree
 
 from transoria.formats.epub_paths import (
-    find_archive_entry_by_normalized_path as find_epub_archive_entry,
+    find_archive_entry_ignoring_case as find_epub_archive_entry,
     normalize_epub_path,
     resolve_epub_href,
 )
+from transoria.formats.epub_parser import parse_epub_xml
+from transoria.formats.text import decode_text_bytes
+from transoria.formats.xhtml_repair import declare_utf8, decode_document, repair_xhtml
+from transoria.tools.epub_repair import reject_encrypted_pages
 from transoria.tools.epub_structure import inspect_epub_structure
 
 
@@ -280,6 +287,7 @@ def merge_epub_files(
     base = input_dir.expanduser().resolve()
     output = output_path.expanduser().resolve()
     tmp_output: Path | None = None
+    merger: _EpubMerger | None = None
     try:
         if not selected:
             raise ValueError(f"at least one {options.output_format.upper()} file is required")
@@ -327,6 +335,8 @@ def merge_epub_files(
             output_path=str(output),
             status="failed",
             outcome="failed",
+            skipped_files=int(merger.stats["skipped_files"]) if merger else 0,
+            processed_files=tuple(merger.stats["processed_files"]) if merger else (),
             error=f"{type(exc).__name__}: {exc}",
         )
 
@@ -337,6 +347,8 @@ def _merge_outcome(
 ) -> str:
     if structure_check is None:
         return "success"
+    if stats.get("skipped_files"):
+        return "success_with_warnings"
     if structure_check.get("status") == "failed":
         return "failed"
     counts = structure_check.get("counts", {})
@@ -380,13 +392,7 @@ def _merge_text_files(sources: list[Path], output: Path) -> dict[str, object]:
 
 
 def _read_plain_text(path: Path) -> str:
-    data = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-16", "gb18030"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
+    return decode_text_bytes(path.read_bytes())[0]
 
 
 def build_epub_merge_report(
@@ -492,13 +498,13 @@ class _EpubMerger:
             "fonts_removed": 0,
             "warnings": [],
         }
+        before = self._snapshot()
         try:
             with zipfile.ZipFile(source) as archive:
+                reject_encrypted_pages(archive)
                 opf_path = _find_opf_path(archive)
-                opf_dir = str(Path(opf_path).parent).replace(".", "")
-                if opf_dir:
-                    opf_dir = opf_dir.replace("\\", "/").strip("/")
-                root = ET.fromstring(_read_text(archive, opf_path))
+                opf_dir = posixpath.dirname(opf_path)
+                root = _parse_xml(_read_archive_bytes(archive, opf_path))
                 self._set_metadata(root)
                 book_title = _metadata_title(root) or source.stem
                 file_stats["title"] = book_title
@@ -548,7 +554,7 @@ class _EpubMerger:
                     if not _archive_has_entry(archive, entry_name):
                         file_stats["warnings"].append(f"missing css: {href}")
                         continue
-                    css = _read_text(archive, entry_name)
+                    css = decode_document(_read_archive_bytes(archive, entry_name))
                     css = _process_css(css, epub_index, href, opf_dir, resource_map)
                     new_href, wrote = self._store_css(epub_index, href, css)
                     resource_map[_normalize_path(href, opf_dir)] = new_href
@@ -562,6 +568,7 @@ class _EpubMerger:
                 ]
                 pending_html: list[tuple[str, str, str, bool, str]] = []
                 reserved_html_hrefs: set[str] = set()
+                pages_read = 0
                 for idref in spine_refs:
                     item = item_by_id.get(idref)
                     if not item:
@@ -575,7 +582,11 @@ class _EpubMerger:
                     if not _archive_has_entry(archive, entry_name):
                         file_stats["warnings"].append(f"missing html: {href}")
                         continue
-                    html_text = _read_text(archive, entry_name)
+                    try:
+                        html_text = _read_page(archive, entry_name)
+                    except ValueError as exc:
+                        raise ValueError(f"{href}: {exc}") from exc
+                    pages_read += 1
                     if self.options.smart_cover and self._should_skip_duplicate_cover_page(
                         html_text, epub_index, opf_dir, href, resource_map
                     ):
@@ -598,6 +609,31 @@ class _EpubMerger:
                     resource_map[normalized_href] = new_href
                     reserved_html_hrefs.add(new_href)
                     pending_html.append((href, html_text, title, is_cover_page, new_href))
+                if not pages_read:
+                    raise ValueError("no readable spine documents found")
+
+                for item in manifest_items:
+                    href = item.get("href", "")
+                    media_type = item.get("media-type", "")
+                    if not href or media_type.startswith("image/") or media_type in {"text/css", _NCX_MEDIA_TYPE}:
+                        continue
+                    if media_type in _HTML_MEDIA_TYPES or _NAV_PROPERTY in item.get("properties", ""):
+                        continue
+                    if media_type in _FONT_MEDIA_TYPES or Path(href).suffix.lower() in _FONT_SUFFIXES:
+                        self.stats["fonts_removed"] += 1
+                        file_stats["fonts_removed"] += 1
+                        continue
+                    entry_name = _join_href(opf_dir, href)
+                    if not _archive_has_entry(archive, entry_name):
+                        file_stats["warnings"].append(f"missing resource: {href}")
+                        continue
+                    new_href = f"Resources/{epub_index:03d}_{_safe_resource_name(Path(href).name)}"
+                    self.files[new_href] = _read_archive_bytes(archive, entry_name)
+                    resource_map[_normalize_path(href, opf_dir)] = new_href
+                    self.manifest.append(
+                        {"id": f"res_{epub_index:03d}_{len(self.manifest)}", "href": new_href, "media-type": media_type}
+                    )
+                    file_stats["resources"] += 1
 
                 # Rewrite documents only after every spine target has been mapped.
                 # TOC pages and chapter-end links often point forward to a later
@@ -648,37 +684,26 @@ class _EpubMerger:
                             wrap_source=wrap_source_nav,
                         )
                     )
-
-                for item in manifest_items:
-                    href = item.get("href", "")
-                    media_type = item.get("media-type", "")
-                    if not href or media_type.startswith("image/") or media_type in {"text/css", _NCX_MEDIA_TYPE}:
-                        continue
-                    if media_type in _HTML_MEDIA_TYPES or _NAV_PROPERTY in item.get("properties", ""):
-                        continue
-                    if media_type in _FONT_MEDIA_TYPES or Path(href).suffix.lower() in _FONT_SUFFIXES:
-                        self.stats["fonts_removed"] += 1
-                        file_stats["fonts_removed"] += 1
-                        continue
-                    entry_name = _join_href(opf_dir, href)
-                    if not _archive_has_entry(archive, entry_name):
-                        file_stats["warnings"].append(f"missing resource: {href}")
-                        continue
-                    new_href = f"Resources/{epub_index:03d}_{_safe_resource_name(Path(href).name)}"
-                    self.files[new_href] = _read_archive_bytes(archive, entry_name)
-                    resource_map[_normalize_path(href, opf_dir)] = new_href
-                    self.manifest.append(
-                        {"id": f"res_{epub_index:03d}_{len(self.manifest)}", "href": new_href, "media-type": media_type}
-                    )
-                    file_stats["resources"] += 1
         except Exception as exc:  # noqa: BLE001
-            file_stats["status"] = "skipped"
+            self._restore(before)
+            file_stats.update(status="skipped", chapters=0, resources=0, fonts_removed=0)
             file_stats["warnings"].append(f"{type(exc).__name__}: {exc}")
             self.stats["skipped_files"] += 1
         else:
             self.stats["merged_files"] += 1
         self.stats["resources_written"] += int(file_stats["resources"])
         self.stats["processed_files"].append(file_stats)
+
+    def _snapshot(self) -> dict[str, object]:
+        return {
+            key: copy.deepcopy(value) if key == "manifest" else copy.copy(value)
+            for key, value in vars(self).items()
+        }
+
+    def _restore(self, state: Mapping[str, object]) -> None:
+        """Undo a source that failed halfway, so none of its pages end up in the book."""
+
+        vars(self).update(state)
 
     def _set_metadata(self, root: ET.Element) -> None:
         if not self.author:
@@ -714,8 +739,13 @@ class _EpubMerger:
             if len(next_data) < len(data):
                 stored = next_data
                 compressed = True
+        media_type = item.get("media-type", "image/jpeg")
+        file_name = Path(href).name
+        if compressed and (kind := _image_kind(stored)) != _image_kind(data):
+            media_type = f"image/{kind}"
+            file_name = f"{Path(href).stem}.{'jpg' if kind == 'jpeg' else kind}"
         name = _unique_href(
-            f"Images/{_safe_resource_name(Path(href).name)}",
+            f"Images/{_safe_resource_name(file_name)}",
             self.files.keys(),
         )
         self.files[name] = stored
@@ -723,7 +753,7 @@ class _EpubMerger:
         manifest_item = {
             "id": f"img_{epub_index:03d}_{len(self.manifest)}",
             "href": name,
-            "media-type": item.get("media-type", "image/jpeg"),
+            "media-type": media_type,
         }
         if is_primary_cover:
             manifest_item["properties"] = "cover-image"
@@ -934,11 +964,10 @@ def _extract_ncx_entries(
     if not _archive_has_entry(archive, ncx_path):
         return ()
     try:
-        root = ET.fromstring(_read_text(archive, ncx_path))
-    except ET.ParseError:
+        root = _parse_xml(_read_archive_bytes(archive, ncx_path))
+    except (ET.ParseError, etree.XMLSyntaxError):
         return ()
-    base_dir = str(Path(ncx_path).parent).replace("\\", "/").strip(".")
-    base_dir = "" if base_dir == "." else base_dir.strip("/")
+    base_dir = posixpath.dirname(ncx_path)
     nav_map = root.find(".//{*}navMap")
     if nav_map is None:
         return ()
@@ -985,11 +1014,10 @@ def _extract_epub3_nav_entries(
     if not _archive_has_entry(archive, nav_path):
         return ()
     try:
-        root = ET.fromstring(_replace_named_entities(_read_text(archive, nav_path)))
-    except ET.ParseError:
+        root = ET.fromstring(repair_xhtml(_read_archive_bytes(archive, nav_path), nav_path))
+    except (ET.ParseError, ValueError):
         return ()
-    base_dir = str(Path(nav_path).parent).replace("\\", "/").strip(".")
-    base_dir = "" if base_dir == "." else base_dir.strip("/")
+    base_dir = posixpath.dirname(nav_path)
     nav = _find_toc_nav(root)
     if nav is None:
         return ()
@@ -1216,7 +1244,7 @@ def _natural_key(text: str) -> tuple[tuple[int, str | int], ...]:
 
 def _find_opf_path(archive: zipfile.ZipFile) -> str:
     try:
-        container = ET.fromstring(_read_text(archive, "META-INF/container.xml"))
+        container = _parse_xml(_read_archive_bytes(archive, "META-INF/container.xml"))
         rootfile = container.find(".//{*}rootfile")
         if rootfile is not None:
             full_path = rootfile.get("full-path", "")
@@ -1236,18 +1264,17 @@ def _find_opf_path(archive: zipfile.ZipFile) -> str:
     raise ValueError("OPF file not found")
 
 
-def _read_text(archive: zipfile.ZipFile, name: str) -> str:
-    raw = _read_archive_bytes(archive, name)
-    head = raw[:300].decode("ascii", errors="ignore")
-    match = re.search(r'encoding\s*=\s*["\']([^"\']+)["\']', head, re.IGNORECASE)
-    encodings = [match.group(1)] if match else []
-    encodings.extend(["utf-8", "utf-16", "euc-kr", "cp949", "latin-1"])
-    for encoding in encodings:
-        try:
-            return raw.decode(encoding)
-        except (LookupError, UnicodeDecodeError):
-            continue
-    return raw.decode("utf-8", errors="replace")
+def _parse_xml(raw: bytes) -> ET.Element:
+    return ET.fromstring(etree.tostring(parse_epub_xml(raw), encoding="utf-8"))
+
+
+def _read_page(archive: zipfile.ZipFile, name: str) -> str:
+    """Read a page as well-formed markup that declares the UTF-8 it will be written in."""
+
+    text = decode_document(repair_xhtml(_read_archive_bytes(archive, name), name))
+    text = re.sub(r"^\s*<\?xml\s[^>]*\?>\s*", "", text)
+    text = declare_utf8(text)
+    return f'<?xml version="1.0" encoding="utf-8"?>\n{text}'
 
 
 def _manifest_items(root: ET.Element) -> list[dict[str, str]]:
@@ -1293,6 +1320,7 @@ def _process_css(
     resource_map: Mapping[str, str],
 ) -> str:
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    css = re.sub(r"@charset\s+[\"'][^\"']*[\"']\s*;?", "", css, flags=re.IGNORECASE)
     css = re.sub(r"@font-face\s*\{[^{}]*\}", "", css, flags=re.DOTALL | re.IGNORECASE)
     opened = css.count("{") - css.count("}")
     if opened > 0:
@@ -1323,25 +1351,24 @@ def _process_html(
     new_href: str,
     resource_map: Mapping[str, str],
 ) -> str:
-    html_text = _trim_to_html_document_start_text(html_text)
-    html_text = _replace_named_entities(html_text)
-    html_text = re.sub(r";{2,}", ";", html_text)
     base_dir = _join_href(opf_dir, str(Path(href).parent))
     new_dir = str(Path(new_href).parent).replace("\\", "/")
 
     def replace_attr(match: re.Match[str]) -> str:
         attr = match.group(1)
         quote = match.group(2)
-        value = match.group(3)
+        value = html.unescape(match.group(3))
         if value.startswith(("data:", "http://", "https://", "#", "mailto:")):
             return match.group(0)
         mapped = resource_map.get(_normalize_path(value, base_dir))
         if not mapped:
             return match.group(0)
         rel = os.path.relpath(mapped, new_dir).replace("\\", "/")
-        return f"{attr}={quote}{_encode_href(rel)}{quote}"
+        fragment = value.partition("#")[2]
+        target = _encode_href(rel) + (f"#{html.escape(fragment)}" if fragment else "")
+        return f"{attr}={quote}{target}{quote}"
 
-    html_text = re.sub(r"\b(src|href)=([\"'])([^\"']+)\2", replace_attr, html_text, flags=re.IGNORECASE)
+    html_text = re.sub(r"\b(src|href)=([\"'])([^<>]+?)\2", replace_attr, html_text, flags=re.IGNORECASE)
 
     def replace_style_url(match: re.Match[str]) -> str:
         url = match.group(1)
@@ -1354,37 +1381,6 @@ def _process_html(
         return f'url("{_encode_href(rel)}")'
 
     return re.sub(r"url\s*\(\s*[\"']?([^\"'()]+?)[\"']?\s*\)", replace_style_url, html_text, flags=re.IGNORECASE)
-
-
-def _trim_to_html_document_start_text(text: str) -> str:
-    lowered = text.lower()
-    marker_positions = [
-        pos
-        for marker in ("<?xml", "<!doctype", "<html")
-        for pos in [lowered.find(marker)]
-        if pos >= 0
-    ]
-    if not marker_positions:
-        return text
-    start = min(marker_positions)
-    if not text[:start].lstrip("\ufeff").strip():
-        return text
-    return text[start:]
-
-
-def _replace_named_entities(text: str) -> str:
-    predefined = {"amp", "lt", "gt", "quot", "apos"}
-
-    def replace(match: re.Match[str]) -> str:
-        name = match.group(1)
-        if name in predefined:
-            return match.group(0)
-        if name == "nbsp":
-            return "&#160;"
-        codepoint = html.entities.html5.get(f"{name};")
-        return codepoint if isinstance(codepoint, str) else match.group(0)
-
-    return re.sub(r"&([a-zA-Z][a-zA-Z0-9]+);", replace, text)
 
 
 def _extract_html_title(html_text: str) -> str:
@@ -1466,9 +1462,19 @@ def _first_img_src(html_text: str) -> str:
     return match.group(1) if match else ""
 
 
+def _image_kind(data: bytes) -> str:
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            return (image.format or "").lower()
+    except OSError:
+        return ""
+
+
 def _compress_image(data: bytes, *, quality: int, max_size: int) -> bytes:
     try:
         with Image.open(io.BytesIO(data)) as image:
+            if getattr(image, "n_frames", 1) > 1:
+                return data
             image.load()
             if max(image.size) > max_size:
                 ratio = max_size / max(image.size)
@@ -1477,7 +1483,7 @@ def _compress_image(data: bytes, *, quality: int, max_size: int) -> bytes:
                     Image.Resampling.LANCZOS,
                 )
             output = io.BytesIO()
-            if image.mode in {"RGBA", "LA"} or (image.mode == "P" and "transparency" in image.info):
+            if image.mode in {"RGBA", "LA", "PA"} or (image.mode == "P" and "transparency" in image.info):
                 image.save(output, format="PNG", optimize=True)
             else:
                 if image.mode != "RGB":
@@ -1580,7 +1586,7 @@ def _validate_epub(path: Path) -> None:
         if not _archive_has_entry(archive, "META-INF/container.xml"):
             raise ValueError("merged EPUB is missing META-INF/container.xml")
         try:
-            container = ET.fromstring(_read_text(archive, "META-INF/container.xml"))
+            container = ET.fromstring(_read_archive_bytes(archive, "META-INF/container.xml"))
         except ET.ParseError as exc:
             raise ValueError(f"invalid EPUB container.xml: {exc}") from exc
         rootfile = container.find(".//{*}rootfile")
@@ -1588,7 +1594,7 @@ def _validate_epub(path: Path) -> None:
         if not opf_path or not _archive_has_entry(archive, opf_path):
             raise ValueError("merged EPUB is missing content.opf")
         try:
-            opf_root = ET.fromstring(_read_text(archive, opf_path))
+            opf_root = ET.fromstring(_read_archive_bytes(archive, opf_path))
         except ET.ParseError as exc:
             raise ValueError(f"invalid EPUB content.opf: {exc}") from exc
         opf_dir = str(Path(opf_path).parent).replace("\\", "/")
@@ -1607,7 +1613,7 @@ def _validate_epub(path: Path) -> None:
             manifest_by_id[item_id] = item
             if item.get("media-type") in _HTML_MEDIA_TYPES or _NAV_PROPERTY in item.get("properties", "").split():
                 try:
-                    ET.fromstring(_read_text(archive, entry_name))
+                    ET.fromstring(_read_archive_bytes(archive, entry_name))
                 except ET.ParseError as exc:
                     raise ValueError(f"invalid XHTML in merged EPUB: {href}: {exc}") from exc
         if not any(_NAV_PROPERTY in item.get("properties", "").split() for item in manifest_by_id.values()):

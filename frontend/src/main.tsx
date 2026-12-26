@@ -3,6 +3,7 @@ import './theme/global.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { EpubEditorWindow } from './pages/general-tools/EpubEditorWindow';
 
 const rootElement = document.getElementById('root');
@@ -12,6 +13,8 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    {new URLSearchParams(window.location.search).get('epub-editor') === '1' ? <EpubEditorWindow /> : <App />}
+    <ErrorBoundary>
+      {new URLSearchParams(window.location.search).get('epub-editor') === '1' ? <EpubEditorWindow /> : <App />}
+    </ErrorBoundary>
   </StrictMode>,
 );

@@ -418,6 +418,8 @@ def _compress_image(
         return data
     try:
         with Image.open(io.BytesIO(data)) as image:
+            if getattr(image, "n_frames", 1) > 1:
+                return data
             image.load()
             fmt = (image.format or Path(filename).suffix.lstrip(".")).upper()
             image = _resize_if_needed(image, options.max_size)

@@ -15,6 +15,8 @@ from typing import Iterable, Mapping, Sequence
 
 from lxml import etree
 
+from transoria.formats.text import decode_text_bytes
+from transoria.formats.xhtml_repair import ILLEGAL_XML_CHARS
 from transoria.utils.files import publish_file
 
 
@@ -698,13 +700,8 @@ def _match_line(
 
 
 def _read_text(path: Path) -> str:
-    raw = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-16", "gb18030", "cp949"):
-        try:
-            return raw.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    text = decode_text_bytes(path.read_bytes())[0]
+    return ILLEGAL_XML_CHARS.sub("", re.sub(r"\r\n?|[\x0b\x0c\x1c-\x1e]", "\n", text))
 
 
 def _line_preview(lines: Sequence[str], line_number: int) -> str:

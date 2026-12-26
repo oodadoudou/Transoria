@@ -5050,12 +5050,6 @@ class TaskService:
                 field="rules",
             )
 
-        self._purge_kind_for_start(
-            kind="replacement", task_kind=TaskKind.REPLACEMENT
-        )
-
-        task_id = _new_task_id("replacement")
-        started_at = _utc_now_iso()
         rule_path = Path(rule_file).expanduser().resolve() if rule_file else None
         # Rule files in the input tree would otherwise be rewritten by the rules they hold.
         files = [
@@ -5065,6 +5059,19 @@ class TaskService:
             and not (doc.format is DocumentFormat.TXT and is_rule_txt_file(doc.path))
         ]
 
+        if not files:
+            raise BridgeError.invalid_argument(
+                "no EPUB or TXT files found in the input folder.",
+                field="input_folder",
+            )
+
+        self._purge_kind_for_start(
+            kind="replacement", task_kind=TaskKind.REPLACEMENT
+        )
+
+        task_id = _new_task_id("replacement")
+        started_at = _utc_now_iso()
+
         cache = self._cache_for_kind("replacement")
         running = RunningTask(
             task_id=task_id,
@@ -5073,31 +5080,6 @@ class TaskService:
             created_at=started_at,
         )
         self.registry.add(running)
-
-        if not files:
-            self._seed_placeholder(
-                task_id,
-                kind=TaskKind.REPLACEMENT,
-                started_at=started_at,
-                metadata={
-                    "input_dir": str(input_dir),
-                    "output_dir": str(shown_output_dir),
-                    "request_id": request_id,
-                },
-            )
-            self._mark_status(task_id, TaskStatus.COMPLETED)
-            self._write_result(
-                task_id,
-                {
-                    "kind": "replacement",
-                    "output_folder": str(shown_output_dir),
-                    "output_files": [],
-                    "statistics_json_path": None,
-                    "total_replacements": 0,
-                },
-            )
-            running.mark_done()
-            return {"task_id": task_id, "started_at": started_at}
 
         record = TaskRecord(
             id=task_id,
@@ -6988,8 +6970,11 @@ class TaskService:
             try:
                 target()
             except BaseException as exc:  # noqa: BLE001
-                running.mark_done(error=exc)
-                self._on_task_failure(task_id, exc)
+                # Recorded first: a finished runner without a final status reads as a crash.
+                try:
+                    self._on_task_failure(task_id, exc)
+                finally:
+                    running.mark_done(error=exc)
                 return
             running.mark_done()
 
@@ -7157,6 +7142,15 @@ class TaskService:
             ):
                 return snapshot
             live.mark_done()
+        else:
+            # The runner may have finished after this snapshot was read; its result must win.
+            try:
+                latest = cache.load(record.id)
+            except TaskNotFoundError:
+                return self._completed_snapshots.get(record.id, snapshot)
+            if latest.record.status not in _ZOMBIE_TASK_STATES:
+                return latest
+            snapshot, record = latest, latest.record
         now = _utc_now_iso()
         healed = replace(
             record,

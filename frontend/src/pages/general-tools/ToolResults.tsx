@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Copy, FileSearch, FolderOpen, List } from "lucide-react";
 
-import { BridgeError, dialogsBridge } from "@/bridge";
+import { dialogsBridge } from "@/bridge";
 import { CompactPath } from "@/components/CompactPath";
 import { OptionGroup, OptionRow } from "@/components/Options";
 import { useMessages } from "@/locales";
-import { toolStyles } from "./ToolLayout";
+import { asBridgeError } from "@/store/useRuntimeStore";
+import { FailureReason, toolStyles } from "./ToolLayout";
 
 interface ResultText {
   artifactsLabel: string;
@@ -27,13 +28,15 @@ export function ToolResults({ text, folder, files, reveal, report, children }: {
   const [copied, setCopied] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   // Finished files belong in view even when the options above fill the panel.
-  useEffect(() => end.current?.scrollIntoView({ block: "nearest" }), []);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "nearest" });
+  }, []);
   const attempt = async (action: () => Promise<unknown>) => {
     try {
       await action();
       setError(null);
     } catch (cause) {
-      setError(BridgeError.isBridgeError(cause) ? `${cause.code}: ${cause.message}` : String(cause));
+      setError(asBridgeError(cause).message);
     }
   };
   return (
@@ -72,7 +75,7 @@ export function ToolResults({ text, folder, files, reveal, report, children }: {
         })}
       />
       <div ref={end} />
-      {error ? <div className={toolStyles.error} role="alert">{error}</div> : null}
+      {error ? <div className={toolStyles.error} role="alert"><FailureReason message={error} detail /></div> : null}
     </OptionGroup>
   );
 }

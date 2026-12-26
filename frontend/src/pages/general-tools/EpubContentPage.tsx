@@ -24,6 +24,7 @@ import { clearEditorDraft, clearStagedEditorDraft, readEditorDraft, stageEditorD
 import styles from "./EpubContentPage.module.css";
 import { EpubPreviewFrame } from "./EpubPreviewFrame";
 import { dialogStyles, EditorDialog, PathField } from "./EpubEditorDialog";
+import { FailureReason } from "./ToolLayout";
 import { sourceTheme } from "./epubSourceTheme";
 import { EpubEditorTools } from "./EpubEditorTools";
 import { EpubSavedSearches } from "./EpubSavedSearches";
@@ -1464,7 +1465,7 @@ export function EpubContentPage({ onClose, initialPath = "", windowActions }: { 
   </>}>
     <PathField label={t.localFile} value={otherImportPath} onChange={setOtherImportPath} disabled={busy} onChoose={() => choosePath(otherImportPath, setOtherImportPath)} />
     <PathField label={t.converter} value={converterPath} onChange={setConverterPath} disabled={busy} onChoose={() => choosePath(converterPath, setConverterPath)} />
-    {error ? <div className={dialogStyles.error} role="alert">{error}</div> : null}
+    {error ? <div className={dialogStyles.error} role="alert"><FailureReason message={error} detail /></div> : null}
   </EditorDialog> : null;
 
   const recentBooks = recent.map((path) => <button type="button" key={path} className={styles.recentBook} title={path} disabled={restoring || busy} onClick={() => { setBookMenuOpen(false); void openBook(path); }}>
@@ -1483,7 +1484,7 @@ export function EpubContentPage({ onClose, initialPath = "", windowActions }: { 
     </div>
     <div className={styles.importPage}>
       <div className={styles.importContent}>
-        {error ? <div className={styles.importError} role="alert">{t.error}: {sessionExpired ? t.sessionExpired : error}</div> : null}
+        {error ? <div className={styles.importError} role="alert">{sessionExpired ? t.sessionExpired : <FailureReason message={error} detail />}</div> : null}
         <div className={styles.importActions}>
           <Button icon={<FolderOpen size={16} />} disabled={restoring || busy} onClick={() => void chooseBook()}>{restoring ? t.restoring : t.choose}</Button>
           <Button variant="quiet" disabled={restoring || busy} onClick={() => setOtherImportOpen(true)}>{t.importOther}</Button>
@@ -1527,7 +1528,7 @@ export function EpubContentPage({ onClose, initialPath = "", windowActions }: { 
         <IconButton label={t.close} onClick={requestClose}><X size={16} /></IconButton>
       </div>
     </div>
-    {error ? <div className={styles.error} role="alert"><span>{t.error}: {sessionExpired ? t.sessionExpired : error}</span>{sessionExpired ? <Button variant="quiet" size="sm" onClick={() => void openBook(session.input_path)}>{t.reopen}</Button> : null}</div> : null}
+    {error ? <div className={styles.error} role="alert"><span>{sessionExpired ? t.sessionExpired : <FailureReason message={error} detail />}</span>{sessionExpired ? <Button variant="quiet" size="sm" onClick={() => void openBook(session.input_path)}>{t.reopen}</Button> : null}</div> : null}
     <div className={styles.main} data-resizing={resizing} style={{ "--sidebar-width": `${sidebarWidth}%` } as CSSProperties}>
       <aside className={styles.sidebar}>
         <div className={styles.views} role="tablist">

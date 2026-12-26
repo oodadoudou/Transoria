@@ -58,3 +58,13 @@ def find_archive_entry_by_normalized_path(
         if decode_epub_href(name) in lookup_keys
     ]
     return matches[0] if len(matches) == 1 else ""
+
+
+def find_archive_entry_ignoring_case(archive: zipfile.ZipFile, path: str) -> str:
+    """Books made on Windows or macOS open there although the package spells a file name differently."""
+
+    if exact := find_archive_entry_by_normalized_path(archive, path):
+        return exact
+    wanted = decode_epub_href(path).casefold()
+    matches = [name for name in archive.namelist() if decode_epub_href(name).casefold() == wanted]
+    return matches[0] if len(matches) == 1 else ""

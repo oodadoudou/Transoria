@@ -9,24 +9,14 @@ import {
 import { Download, Files, TriangleAlert } from "lucide-react";
 import { format, useMessages } from "@/locales";
 import {
-  BridgeError,
   dialogsBridge,
   replacementBridge,
-  type ReplacementArtifacts,
-  type ReplacementReport,
   type ReplacementRule,
   type ReplacementValidationIssue,
 } from "@/bridge";
 import { BatchReplacementReportModal } from "@/components/BatchReplacementReportModal";
 import { useModuleSettings, useSettingsStore } from "@/store/useSettingsStore";
-import {
-  hasShownCleanCompletionToast,
-  markCleanCompletionToastShown,
-  useRunSnapshot,
-  usePollRunSnapshot,
-  useRuntimeStore,
-} from "@/store/useRuntimeStore";
-import { useToastStore } from "@/store/useToastStore";
+import { useRunSnapshot } from "@/store/useRuntimeStore";
 import { OptionGroup, OptionRow } from "@/components/Options";
 import { Button } from "@/components/Button";
 import { CompactPath } from "@/components/CompactPath";
@@ -45,6 +35,7 @@ import { useSessionState } from "@/utils/sessionState";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { FileField, ToolEmpty, ToolLayout, ToolProgress, toolStyles } from "./ToolLayout";
 import { ToolResults } from "./ToolResults";
+import { useToolRun, type FileFailure } from "./useToolRun";
 import styles from "./BatchReplacementPage.module.css";
 
 const NUM = new Intl.NumberFormat("en");
@@ -54,17 +45,10 @@ const REPLACE_ORIGINALS_LOCAL_KEY = "transoria.generalTools.batchReplacement.rep
 const RULE_FILE_LOCAL_KEY = "transoria.generalTools.batchReplacement.ruleFile";
 const RULES_LOCAL_KEY = "transoria.generalTools.batchReplacement.rules";
 const RULE_RENDER_BATCH = 300;
-// Faster than the default poll so the per-rule bar moves smoothly on multi-second runs.
-const REPLACEMENT_POLL_MS = 500;
 const RULE_FILE_DETECT_DELAY_MS = 400;
 const MESSAGE_LIST_LIMIT = 200;
 const alwaysEnabled = () => true;
 
-const TERMINAL: ReadonlySet<string> = new Set([
-  "completed",
-  "failed",
-  "stopped",
-]);
 
 function replacementRuleKey(rule: ReplacementRule): string {
   return tableRowKey([
@@ -84,6 +68,14 @@ function normalizeRuleFilePath(path: string): string {
     return cleaned;
   }
 }
+
+const replacementRun = {
+  readArtifacts: replacementBridge.readArtifacts,
+  readReport: replacementBridge.readReplacementReport,
+  stopTask: replacementBridge.stopTask,
+};
+// The report counts replacements; failed files are only known to the task itself.
+const readFailures = (): FileFailure[] => [];
 
 export function BatchReplacementPage() {
   const messages = useMessages();
@@ -161,23 +153,13 @@ export function BatchReplacementPage() {
     Array<{ line_number: number; message: string }>
   >([]);
   const [issues, setIssues] = useState<ReplacementValidationIssue[]>([]);
-  const [actionError, setActionError] = useState<BridgeError | null>(null);
-  const [artifacts, setArtifacts] = useState<ReplacementArtifacts | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
-  // Loaded once after a task settles into a terminal state and held in
-  // memory so the user can re-open the modal without another fetch.
-  // Cleared on Execute (next run) and on app restart (component unmount).
-  const [report, setReport] = useState<ReplacementReport | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
-  const [reportError, setReportError] = useState<BridgeError | null>(null);
 
   const snapshot = useRunSnapshot("replacement");
-  usePollRunSnapshot("replacement", REPLACEMENT_POLL_MS);
-  const setActiveTaskId = useRuntimeStore((state) => state.setActiveTaskId);
-  const activeTaskId = useRuntimeStore(
-    (state) => state.replacement.activeTaskId,
-  );
+  const run = useToolRun("replacement", replacementRun, readFailures);
+  const { isRunning, result, attempt } = run;
   const [failedModalOpen, setFailedModalOpen] = useState(false);
   const failedModalMessages = messages.failedSubtasksModal;
 
@@ -220,97 +202,12 @@ export function BatchReplacementPage() {
     };
   }, [inputFolder, pathsHydrated]);
 
-  // Celebratory toast on truly clean completion. Replacement is
-  // single-pass (no continue/rerun), so the failure dialog isn't
-  // applicable here — only the modal-based failure surface and this
-  // success toast.
-  useEffect(() => {
-    if (!activeTaskId) return;
-    if (snapshot.status !== "completed") return;
-    if (snapshot.progress.failed > 0) return;
-    if (snapshot.progress.completed <= 0) return;
-    if (hasShownCleanCompletionToast(activeTaskId)) return;
-    markCleanCompletionToastShown(activeTaskId);
-    useToastStore.getState().push({
-      variant: "success",
-      title: messages.runCompleted.title,
-    });
-  }, [
-    activeTaskId,
-    snapshot.status,
-    snapshot.progress.failed,
-    snapshot.progress.completed,
-    messages.runCompleted.title,
-  ]);
-
-  // Pull artifacts as soon as the task settles into a terminal state.
-  useEffect(() => {
-    if (!activeTaskId) {
-      setArtifacts(null);
-      return;
-    }
-    if (!TERMINAL.has(snapshot.status)) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const result = await replacementBridge.readArtifacts(activeTaskId);
-        if (!cancelled) setArtifacts(result);
-      } catch (error) {
-        if (
-          BridgeError.isBridgeError(error) &&
-          error.code !== "bridge.not_found"
-        ) {
-          if (!cancelled) setActionError(error);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTaskId, snapshot.status]);
-
-  // Pull the per-rule report once the task is terminal so the user can
-  // open the modal without an extra round-trip. The fetched payload
-  // stays in component state — closing the modal does NOT discard it,
-  // matching the spec ("user can reopen freely until next replacement
-  // or app restart").
-  useEffect(() => {
-    if (!activeTaskId) {
-      setReport(null);
-      setReportError(null);
-      return;
-    }
-    if (!TERMINAL.has(snapshot.status)) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const fetched =
-          await replacementBridge.readReplacementReport(activeTaskId);
-        if (!cancelled) {
-          setReport(fetched);
-          setReportError(null);
-        }
-      } catch (error) {
-        if (
-          BridgeError.isBridgeError(error) &&
-          error.code !== "bridge.not_found"
-        ) {
-          if (!cancelled) setReportError(error);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTaskId, snapshot.status]);
-
   if (!draft) return null;
 
   const importRulesFromPath = async (rawPath: string) => {
     const path = normalizeRuleFilePath(rawPath);
     if (!path) return;
-    setActionError(null);
-    try {
+    await attempt(async () => {
       setRuleFilePath(path);
       const parsed = await replacementBridge.importRules(path);
       const unique = uniqueRows(parsed.rules, replacementRuleKey);
@@ -318,80 +215,39 @@ export function BatchReplacementPage() {
       setWarnings(parsed.parse_warnings);
       const validation = await replacementBridge.validateRules(unique);
       setIssues(validation.issues);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+    });
   };
   importRulesRef.current = importRulesFromPath;
 
   const handleChooseRuleFile = async () => {
-    setActionError(null);
-    try {
+    await attempt(async () => {
       const dialogResult = await dialogsBridge.chooseReplacementRulesFile(
         ruleFilePath || undefined,
       );
       if (!dialogResult.path) return;
       await importRulesFromPath(dialogResult.path);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+    });
   };
 
   const handleExecute = async () => {
-    setActionError(null);
-    setArtifacts(null);
     setNotice(null);
-    // Drop the previous report so the modal trigger disappears until
-    // the new run completes — matches the spec ("cleared on next
-    // replacement").
-    setReport(null);
-    setReportError(null);
     setReportOpen(false);
-    try {
-      const requestId = `replace-${Date.now().toString(36)}`;
-      const { task_id } = await replacementBridge.startTask(
-        requestId,
+    await run.begin(async () => {
+      const started = await replacementBridge.startTask(
+        `replace-${Date.now().toString(36)}`,
         rules,
         inputFolder,
         outputFolder,
         replaceOriginals,
         normalizeRuleFilePath(ruleFilePath) || undefined,
       );
-      setActiveTaskId("replacement", task_id);
       // The next launch pre-fills from settings, so they must hold the folders of the latest run.
       const settingsStore = useSettingsStore.getState();
       settingsStore.updateField("replacement", "input_folder", inputFolder);
       settingsStore.updateField("replacement", "output_folder", outputFolder);
       void settingsStore.saveNow("replacement");
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
-  };
-
-  const handleStop = async () => {
-    if (!activeTaskId) return;
-    setActionError(null);
-    try {
-      await replacementBridge.stopTask(activeTaskId);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+      return started;
+    });
   };
 
   const copyArtifactPath = (path: string): void => {
@@ -401,16 +257,6 @@ export function BatchReplacementPage() {
       .catch((error) => setNotice(String(error)));
   };
 
-  // ``snapshot.status`` falls back to ``"pending"`` when no task has
-  // ever run for this kind (the snapshot store has no record yet).
-  // Treating that as in-flight would lock the Execute button on cold
-  // start. Anchor the predicate on ``activeTaskId`` first: no active
-  // id means nothing is in flight regardless of the placeholder
-  // status, and only an active id with a non-terminal status counts
-  // as actually running.
-  const isRunning =
-    activeTaskId !== null &&
-    (snapshot.status === "running" || snapshot.status === "pending");
   const total = snapshot.progress.total;
   const completed = snapshot.progress.completed;
   const failed = snapshot.progress.failed;
@@ -435,10 +281,25 @@ export function BatchReplacementPage() {
       <ToolLayout
         title={text.title}
         help={text.sub}
-        error={actionError ?? reportError}
+        error={run.error}
         status={
-          notice ??
-          (activeTaskId && !isRunning ? messages.status[snapshot.status] : null)
+          isRunning ? (
+            <div className={styles.running}>
+              <ToolProgress percent={overallPercent} />
+              {ruleProgress ? (
+                <div className={styles.currentRule}>
+                  <span>
+                    {format(text.currentRule, {
+                      file: NUM.format(ruleProgress.file_index),
+                      files: NUM.format(ruleProgress.file_total),
+                    })}
+                  </span>
+                  <span className={styles.currentRuleText}>{ruleProgress.src} → {ruleProgress.dst}</span>
+                  <span>{NUM.format(ruleProgress.rule_position)} / {NUM.format(ruleProgress.rule_total)}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : notice ?? (result ? messages.status[result.status] : null)
         }
         options={
           <>
@@ -482,12 +343,12 @@ export function BatchReplacementPage() {
                 onClick={() => void importRulesFromPath(ruleFilePath)}
               />
             </OptionGroup>
-            {activeTaskId ? (
+            {result ? (
               <ToolResults
                 text={text}
-                folder={artifacts?.output_folder ?? ""}
-                files={artifacts?.output_files ?? []}
-                report={report ? { label: text.viewReport, onClick: () => setReportOpen(true) } : undefined}
+                folder={result.artifacts.output_folder}
+                files={result.artifacts.output_files}
+                report={result.report ? { label: text.viewReport, onClick: () => setReportOpen(true) } : undefined}
               >
                 <div className={toolStyles.fact}>
                   <span>{text.processedFiles}</span>
@@ -507,45 +368,41 @@ export function BatchReplacementPage() {
                     onClick={() => setFailedModalOpen(true)}
                   />
                 ) : null}
-                {artifacts ? (
-                  <>
-                    <div className={toolStyles.fact}>
-                      <span>{text.totalReplacements}</span>
-                      <span>{NUM.format(artifacts.total_replacements)}</span>
-                    </div>
-                    <OptionRow
-                      icon={<Files size={16} />}
-                      label={text.outputFiles}
-                      value={NUM.format(artifacts.output_files.length)}
-                      expanded={filesOpen}
-                      onClick={() => setFilesOpen((open) => !open)}
-                    />
-                    {filesOpen ? (
-                      <ul className={styles.fileList}>
-                        {artifacts.output_files.map((path) => (
-                          <li key={path}>
-                            <CompactPath
-                              value={path}
-                              displayMode="filename"
-                              copyLabel={messages.common.copyPath}
-                              onCopy={copyArtifactPath}
-                            />
-                          </li>
-                        ))}
-                        {artifacts.statistics_json_path ? (
-                          <li>
-                            {text.statisticsFile}{" "}
-                            <CompactPath
-                              value={artifacts.statistics_json_path}
-                              displayMode="filename"
-                              copyLabel={messages.common.copyPath}
-                              onCopy={copyArtifactPath}
-                            />
-                          </li>
-                        ) : null}
-                      </ul>
+                <div className={toolStyles.fact}>
+                  <span>{text.totalReplacements}</span>
+                  <span>{NUM.format(result.artifacts.total_replacements)}</span>
+                </div>
+                <OptionRow
+                  icon={<Files size={16} />}
+                  label={text.outputFiles}
+                  value={NUM.format(result.artifacts.output_files.length)}
+                  expanded={filesOpen}
+                  onClick={() => setFilesOpen((open) => !open)}
+                />
+                {filesOpen ? (
+                  <ul className={styles.fileList}>
+                    {result.artifacts.output_files.map((path) => (
+                      <li key={path}>
+                        <CompactPath
+                          value={path}
+                          displayMode="filename"
+                          copyLabel={messages.common.copyPath}
+                          onCopy={copyArtifactPath}
+                        />
+                      </li>
+                    ))}
+                    {result.artifacts.statistics_json_path ? (
+                      <li>
+                        {text.statisticsFile}{" "}
+                        <CompactPath
+                          value={result.artifacts.statistics_json_path}
+                          displayMode="filename"
+                          copyLabel={messages.common.copyPath}
+                          onCopy={copyArtifactPath}
+                        />
+                      </li>
                     ) : null}
-                  </>
+                  </ul>
                 ) : null}
               </ToolResults>
             ) : null}
@@ -553,7 +410,7 @@ export function BatchReplacementPage() {
         }
         actions={
           <>
-            <Button variant="quiet" onClick={handleStop} disabled={!isRunning || !activeTaskId}>
+            <Button variant="quiet" onClick={() => void run.stop()} disabled={!isRunning}>
               {text.stop}
             </Button>
             <Button onClick={handleExecute} disabled={isRunning || rules.length === 0 || !inputFolder}>
@@ -562,23 +419,6 @@ export function BatchReplacementPage() {
           </>
         }
       >
-        {isRunning ? (
-          <div className={styles.running}>
-            <ToolProgress percent={overallPercent} />
-            {ruleProgress ? (
-              <div className={styles.currentRule}>
-                <span>
-                  {format(text.currentRule, {
-                    file: NUM.format(ruleProgress.file_index),
-                    files: NUM.format(ruleProgress.file_total),
-                  })}
-                </span>
-                <span className={styles.currentRuleText}>{ruleProgress.src} → {ruleProgress.dst}</span>
-                <span>{NUM.format(ruleProgress.rule_position)} / {NUM.format(ruleProgress.rule_total)}</span>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
         {rules.length === 0 ? (
           <ToolEmpty>{text.noRules}</ToolEmpty>
         ) : (
@@ -612,9 +452,9 @@ export function BatchReplacementPage() {
         />
       ) : null}
 
-      {reportOpen && report ? (
+      {reportOpen && result?.report ? (
         <BatchReplacementReportModal
-          report={report}
+          report={result.report}
           onClose={() => setReportOpen(false)}
         />
       ) : null}

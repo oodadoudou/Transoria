@@ -1,4 +1,13 @@
-.running,
+.running {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.running > :first-child {
+  flex: 1 1 160px;
+}
+
 .problems {
   display: grid;
   flex: none;
@@ -7,6 +16,7 @@
 
 .currentRule {
   display: flex;
+  flex: 0 1 auto;
   align-items: baseline;
   gap: 8px;
   min-width: 0;

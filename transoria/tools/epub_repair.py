@@ -1,28 +1,32 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import copy
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import posixpath
+import re
 import tempfile
-from typing import Mapping
+from typing import Iterator, Mapping
+from urllib.parse import quote
 import zipfile
 
 from lxml import etree
 
 from transoria.formats.epub_parser import (
     HTML_DOCUMENT_SUFFIXES,
-    fix_ncx_bare_ampersands,
     local_name,
-    normalize_epub_xml_entities,
-    normalize_html_named_entities_for_xml,
+    parse_container_opf_path,
     parse_epub_xml,
     parse_ncx_xml,
-    parse_xhtml_or_html,
-    parsed_root_preserves_body,
-    repair_redundant_void_end_tags,
-    trim_to_html_document_start,
 )
+from transoria.formats.epub_paths import (
+    find_archive_entry_by_normalized_path,
+    find_archive_entry_ignoring_case,
+    resolve_epub_href,
+)
+from transoria.formats.xhtml_repair import XHTML_NAMESPACE, repair_xhtml
 from transoria.tools.epub_structure import (
     compare_epub_structure_checks,
     inspect_epub_structure,
@@ -30,9 +34,9 @@ from transoria.tools.epub_structure import (
 
 
 _EPUB_SUFFIX = ".epub"
+_REMOTE_HREF = re.compile(r"[a-z][a-z0-9+.-]+:", re.IGNORECASE)
 _XML_SUFFIXES = (".opf", ".ncx", ".xml")
 _MIMETYPE = b"application/epub+zip"
-_XHTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 _VOID_CONTAINER_TAGS = {
     "area",
     "base",
@@ -125,39 +129,19 @@ def preview_epub_repair(
 ) -> EpubRepairPreview:
     source = _validate_epub_path(input_path)
     requested_output = _resolve_output_path(source, output_path)
-    html_scanned = 0
-    html_repaired = 0
-    xml_scanned = 0
-    xml_repaired = 0
-    voids = 0
-    wrappers = 0
     with zipfile.ZipFile(source, "r") as archive:
-        for info in archive.infolist():
-            filename = info.filename.lower()
-            raw = archive.read(info.filename)
-            if filename.endswith(HTML_DOCUMENT_SUFFIXES):
-                html_scanned += 1
-                repaired = _repair_html_document(raw)
-                if repaired.changed:
-                    html_repaired += 1
-                    voids += repaired.void_containers
-                    wrappers += repaired.document_wrappers
-            elif filename.endswith(_XML_SUFFIXES):
-                xml_scanned += 1
-                repaired = _repair_xml_document(raw, is_ncx=filename.endswith(".ncx"))
-                if repaired.changed:
-                    xml_repaired += 1
+        counts = _rewrite_archive(archive, None)
     return EpubRepairPreview(
         input_path=source,
         output_path=requested_output,
-        documents_scanned=html_scanned + xml_scanned,
-        documents_to_repair=html_repaired + xml_repaired,
-        html_files_scanned=html_scanned,
-        html_files_to_repair=html_repaired,
-        xml_files_scanned=xml_scanned,
-        xml_files_to_repair=xml_repaired,
-        void_containers_to_repair=voids,
-        document_wrappers_to_add=wrappers,
+        documents_scanned=counts.html_scanned + counts.xml_scanned,
+        documents_to_repair=counts.html_repaired + counts.xml_repaired,
+        html_files_scanned=counts.html_scanned,
+        html_files_to_repair=counts.html_repaired,
+        xml_files_scanned=counts.xml_scanned,
+        xml_files_to_repair=counts.xml_repaired,
+        void_containers_to_repair=counts.voids,
+        document_wrappers_to_add=counts.wrappers,
         structure_check=inspect_epub_structure(source),
     )
 
@@ -181,42 +165,22 @@ def repair_epub_file(
         else target_output
     )
 
-    html_files_scanned = 0
-    html_files_repaired = 0
-    xml_files_scanned = 0
-    xml_files_repaired = 0
-    void_containers_repaired = 0
-    document_wrappers_added = 0
     source_check = inspect_epub_structure(source)
     try:
         temp_output.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(source, "r") as src:
             with zipfile.ZipFile(temp_output, "w") as dst:
-                for info in src.infolist():
-                    raw = src.read(info.filename)
-                    next_raw = raw
-                    filename = info.filename.lower()
-                    if filename.endswith(HTML_DOCUMENT_SUFFIXES):
-                        html_files_scanned += 1
-                        repaired = _repair_html_document(raw)
-                        if repaired.changed:
-                            next_raw = repaired.raw
-                            html_files_repaired += 1
-                            void_containers_repaired += repaired.void_containers
-                            document_wrappers_added += repaired.document_wrappers
-                    elif filename.endswith(_XML_SUFFIXES):
-                        xml_files_scanned += 1
-                        repaired = _repair_xml_document(raw, is_ncx=filename.endswith(".ncx"))
-                        if repaired.changed:
-                            next_raw = repaired.raw
-                            xml_files_repaired += 1
-                    dst.writestr(_clone_zip_info(info), next_raw)
+                counts = _rewrite_archive(src, dst)
         _validate_epub_archive(temp_output)
         structure_check = inspect_epub_structure(temp_output)
         comparison = compare_epub_structure_checks(
             source_check,
             structure_check,
-            preserve_counts=("spine", "html", "nav", "ncx", "images", "fonts", "css"),
+            preserve_counts=(
+                ()
+                if counts.entries_fixed
+                else ("spine", "html", "nav", "ncx", "images", "fonts", "css")
+            ),
         )
         if comparison["status"] == "failed":
             raise ValueError("repaired EPUB failed structure validation")
@@ -232,14 +196,14 @@ def repair_epub_file(
     return EpubRepairResult(
         input_path=source,
         output_path=target_output,
-        documents_scanned=html_files_scanned + xml_files_scanned,
-        documents_repaired=html_files_repaired + xml_files_repaired,
-        html_files_scanned=html_files_scanned,
-        html_files_repaired=html_files_repaired,
-        xml_files_scanned=xml_files_scanned,
-        xml_files_repaired=xml_files_repaired,
-        void_containers_repaired=void_containers_repaired,
-        document_wrappers_added=document_wrappers_added,
+        documents_scanned=counts.html_scanned + counts.xml_scanned,
+        documents_repaired=counts.html_repaired + counts.xml_repaired,
+        html_files_scanned=counts.html_scanned,
+        html_files_repaired=counts.html_repaired,
+        xml_files_scanned=counts.xml_scanned,
+        xml_files_repaired=counts.xml_repaired,
+        void_containers_repaired=counts.voids,
+        document_wrappers_added=counts.wrappers,
         outcome=(
             "success_with_warnings"
             if comparison["status"] == "warning"
@@ -250,6 +214,126 @@ def repair_epub_file(
     )
 
 
+@contextmanager
+def readable_epub(path: Path) -> Iterator[Path]:
+    """Yield ``path``, or a repaired temporary copy when some of its pages would lose text or fail to open."""
+
+    if not zipfile.is_zipfile(path):
+        # Each tool already reports an unreadable file in its own words.
+        yield path
+        return
+    with zipfile.ZipFile(path, "r") as archive:
+        counts = _rewrite_archive(archive, None)
+    if not (counts.html_repaired or counts.xml_repaired):
+        yield path
+        return
+    with tempfile.TemporaryDirectory(prefix="transoria-epub-") as folder:
+        copy_path = Path(folder) / path.name
+        with zipfile.ZipFile(path, "r") as src, zipfile.ZipFile(copy_path, "w") as dst:
+            _rewrite_archive(src, dst)
+        yield copy_path
+
+
+def reject_encrypted_pages(archive: zipfile.ZipFile) -> None:
+    if "META-INF/encryption.xml" not in archive.namelist():
+        return
+    root = parse_epub_xml(archive.read("META-INF/encryption.xml"))
+    for uri in root.xpath(".//*[local-name()='CipherReference']/@URI"):
+        if resolve_epub_href("", uri).lower().endswith(HTML_DOCUMENT_SUFFIXES):
+            raise ValueError("EPUB pages are DRM protected")
+
+
+@dataclass
+class _RewriteCounts:
+    html_scanned: int = 0
+    html_repaired: int = 0
+    xml_scanned: int = 0
+    xml_repaired: int = 0
+    voids: int = 0
+    wrappers: int = 0
+    entries_fixed: int = 0
+
+
+def _rewrite_archive(src: zipfile.ZipFile, dst: zipfile.ZipFile | None) -> _RewriteCounts:
+    """Copy every entry with its faults fixed; without ``dst`` only count what would change."""
+
+    reject_encrypted_pages(src)
+    counts = _RewriteCounts()
+    try:
+        opf_entry = find_archive_entry_by_normalized_path(src, parse_container_opf_path(src))
+    except (KeyError, ValueError):
+        opf_entry = ""
+    if dst is not None:
+        dst.writestr(zipfile.ZipInfo("mimetype"), _MIMETYPE, compress_type=zipfile.ZIP_STORED)
+    for info in src.infolist():
+        if info.filename == "mimetype":
+            continue
+        filename = info.filename.lower()
+        raw = src.read(info.filename)
+        if filename.endswith(HTML_DOCUMENT_SUFFIXES):
+            counts.html_scanned += 1
+            page = _repair_html_document(raw, info.filename)
+            if page.changed:
+                counts.html_repaired += 1
+                counts.voids += page.void_containers
+                counts.wrappers += page.document_wrappers
+                raw = page.raw
+        elif filename.endswith(_XML_SUFFIXES):
+            counts.xml_scanned += 1
+            try:
+                document = _repair_xml_document(raw, is_ncx=filename.endswith(".ncx"))
+            except (etree.XMLSyntaxError, TypeError, ValueError) as exc:
+                if info.filename == opf_entry:
+                    raise ValueError(f"Invalid EPUB structure: {info.filename}") from exc
+                # Nothing to rebuild it from, and no page depends on it.
+                document = _RepairXmlResult(raw=raw, changed=False)
+            raw, removed = (
+                _match_package_entries(src, info.filename, document.raw)
+                if info.filename == opf_entry
+                else (document.raw, 0)
+            )
+            counts.entries_fixed += removed
+            if document.changed or removed:
+                counts.xml_repaired += 1
+        if dst is not None:
+            dst.writestr(_clone_zip_info(info), raw)
+    return counts
+
+
+def _match_package_entries(
+    archive: zipfile.ZipFile, opf_path: str, raw: bytes
+) -> tuple[bytes, int]:
+    """Point package entries at the file they mean and drop those without one; strict readers stop at them."""
+
+    root = parse_epub_xml(raw)
+    base = posixpath.dirname(opf_path)
+    missing = []
+    renamed = 0
+    for item in root.xpath(".//*[local-name()='manifest']/*[local-name()='item'][@href]"):
+        path = resolve_epub_href(base, item.get("href"))
+        if _REMOTE_HREF.match(item.get("href")) or find_archive_entry_by_normalized_path(archive, path):
+            continue
+        if entry := find_archive_entry_ignoring_case(archive, path):
+            item.set("href", quote(posixpath.relpath(entry, base or ".")))
+            renamed += 1
+        else:
+            missing.append(item)
+    known = {
+        item.get("id")
+        for item in root.xpath(".//*[local-name()='manifest']/*[local-name()='item']")
+        if item not in missing
+    }
+    dangling = [
+        itemref
+        for itemref in root.xpath(".//*[local-name()='spine']/*[local-name()='itemref']")
+        if itemref.get("idref") not in known
+    ]
+    for node in (*missing, *dangling):
+        node.getparent().remove(node)
+    removed = len(missing) + len(dangling)
+    return (_serialize_xml(root) if removed or renamed else raw), removed + renamed
+
+
 @dataclass(frozen=True)
 class _RepairHtmlResult:
     raw: bytes
@@ -258,17 +342,13 @@ class _RepairHtmlResult:
     document_wrappers: int
 
 
-def _repair_html_document(raw: bytes) -> _RepairHtmlResult:
-    needs_reserialize = _html_needs_reserialize(raw)
-    root = parse_xhtml_or_html(raw)
-    root, wrappers = _normalize_html_document_root(root)
+def _repair_html_document(raw: bytes, name: str) -> _RepairHtmlResult:
+    readable = repair_xhtml(raw, name)
+    root, wrappers = _normalize_html_document_root(parse_epub_xml(readable))
     fixed = _repair_void_containers(root)
-    if fixed <= 0 and wrappers <= 0 and not needs_reserialize:
+    if fixed <= 0 and wrappers <= 0:
         return _RepairHtmlResult(
-            raw=raw,
-            changed=False,
-            void_containers=0,
-            document_wrappers=0,
+            raw=readable, changed=readable is not raw, void_containers=0, document_wrappers=0
         )
     return _RepairHtmlResult(
         raw=_serialize_xml(root),
@@ -285,33 +365,11 @@ class _RepairXmlResult:
 
 
 def _repair_xml_document(raw: bytes, *, is_ncx: bool) -> _RepairXmlResult:
-    fixed = fix_ncx_bare_ampersands(raw) if is_ncx else normalize_epub_xml_entities(raw)
-    needs_reserialize = fixed != raw or not _strict_xml_ok(raw)
-    if not needs_reserialize:
+    if _strict_xml_ok(raw):
         return _RepairXmlResult(raw=raw, changed=False)
 
     root = parse_ncx_xml(raw) if is_ncx else parse_epub_xml(raw)
     return _RepairXmlResult(raw=_serialize_xml(root), changed=True)
-
-
-def _html_needs_reserialize(raw: bytes) -> bool:
-    trimmed = trim_to_html_document_start(raw)
-    repaired_voids = repair_redundant_void_end_tags(trimmed)
-    entity_fixed = normalize_html_named_entities_for_xml(repaired_voids)
-    if entity_fixed != raw:
-        return True
-    try:
-        root = etree.fromstring(
-            raw,
-            parser=etree.XMLParser(
-                recover=False,
-                resolve_entities=True,
-                no_network=True,
-            ),
-        )
-    except Exception:
-        return True
-    return not parsed_root_preserves_body(raw, root)
 
 
 def _strict_xml_ok(raw: bytes) -> bool:
@@ -349,7 +407,7 @@ def _normalize_html_document_root(root: etree._Element) -> tuple[etree._Element,
         root.append(body)
         return root, 1
 
-    html = etree.Element("html", nsmap={None: _XHTML_NAMESPACE})
+    html = etree.Element("html", nsmap={None: XHTML_NAMESPACE})
     body = etree.SubElement(html, "body")
     body.append(root)
     return html, 1
@@ -468,5 +526,7 @@ __all__ = [
     "EpubRepairPreview",
     "EpubRepairResult",
     "preview_epub_repair",
+    "readable_epub",
+    "reject_encrypted_pages",
     "repair_epub_file",
 ]

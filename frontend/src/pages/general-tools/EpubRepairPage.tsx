@@ -10,6 +10,7 @@ import {
 import { Button } from "@/components/Button";
 import { CompactPath } from "@/components/CompactPath";
 import { useMessages } from "@/locales";
+import { asBridgeError } from "@/store/useRuntimeStore";
 import { useLocalState } from "@/utils/localState";
 import { FolderOpen } from "lucide-react";
 import { OptionGroup } from "@/components/Options";
@@ -74,7 +75,7 @@ export function EpubRepairPage() {
         }
       }
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
+      setActionError(asBridgeError(error));
     }
   };
 
@@ -89,7 +90,7 @@ export function EpubRepairPage() {
         setResult(null);
       }
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
+      setActionError(asBridgeError(error));
     }
   };
 
@@ -102,8 +103,7 @@ export function EpubRepairPage() {
     try {
       setPreview(await epubRepairBridge.preview(inputPath, resolvedOutputPath));
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
-      else throw error;
+      setActionError(asBridgeError(error));
     } finally {
       setLoading(false);
     }
@@ -123,11 +123,7 @@ export function EpubRepairPage() {
       setResult(next);
       setFeedback(text.repaired);
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
+      setActionError(asBridgeError(error));
     } finally {
       setLoading(false);
     }
@@ -141,7 +137,8 @@ export function EpubRepairPage() {
       setFeedback(null);
     } catch {
       const folder = splitPath(path).dir || resolvedOutputFolder;
-      if (folder) await dialogsBridge.openDirectory(folder);
+      if (!folder) return;
+      await dialogsBridge.openDirectory(folder).catch((error) => setActionError(asBridgeError(error)));
     }
   };
 

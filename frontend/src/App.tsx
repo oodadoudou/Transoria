@@ -4,6 +4,7 @@ import { isRunPage, useTaskStore, type Route } from "./store/useTaskStore";
 import { useSettingsStore } from "./store/useSettingsStore";
 import { useModelProfilesStore } from "./store/useModelProfilesStore";
 import { SubNav, crumbFor } from "./components/SubNav";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ConfirmHost } from "@/components/confirm";
 import { Rail, useRailCollapsed } from "@/components/Rail";
 import { StatusBar } from "./components/StatusBar";
@@ -114,7 +115,9 @@ export function App() {
             .filter(Boolean)
             .join(" ")}
         >
-          <PageBody route={route} />
+          <ErrorBoundary resetKey={routeKey}>
+            <PageBody route={route} />
+          </ErrorBoundary>
         </section>
         {onRunPage ? <StatusBar /> : null}
       </main>

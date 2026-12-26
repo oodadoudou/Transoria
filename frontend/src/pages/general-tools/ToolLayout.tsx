@@ -1,12 +1,15 @@
 import type { ReactNode } from "react";
 import { ChevronLeft, File } from "lucide-react";
 
-import type { BridgeError } from "@/bridge";
+import type { BridgeError, TaskProgress } from "@/bridge";
+import { CompactPath } from "@/components/CompactPath";
 import { Field, fieldStyles } from "@/components/Field";
 import { HelpTip } from "@/components/HelpTip";
 import { IconButton } from "@/components/IconButton";
 import { useMessages } from "@/locales";
 import { useTaskStore } from "@/store/useTaskStore";
+import { classifyToolFailure, withoutExceptionName } from "./toolFailure";
+import type { FileFailure } from "./useToolRun";
 import styles from "./ToolLayout.module.css";
 
 export const toolStyles = styles;
@@ -41,7 +44,7 @@ export function ToolLayout({ title, help, options, actions, status, error, float
         <div className={styles.body}>{children}</div>
         {floating}
         {error ? (
-          <div className={styles.error} role="alert"><code>{error.code}</code> {error.message}</div>
+          <div className={styles.error} role="alert"><FailureReason message={error.message} detail /></div>
         ) : status && !floating ? (
           <div className={styles.status} role="status">{status}</div>
         ) : null}
@@ -116,6 +119,50 @@ export function ToolProgress({ percent }: { percent: number }) {
       </div>
       <span>{percent}%</span>
     </div>
+  );
+}
+
+/** Sits in the status line, so the list above it does not move when a run starts or ends. */
+export function ToolRunning({ progress }: { progress: TaskProgress }) {
+  const label = useMessages().status.running;
+  const settled = progress.completed + progress.failed;
+  if (progress.total < 2) return <>{label}</>;
+  return (
+    <div className={styles.running}>
+      <span>{label} · {settled} / {progress.total}</span>
+      <ToolProgress percent={Math.floor((settled / progress.total) * 100)} />
+    </div>
+  );
+}
+
+/** Says what went wrong in plain words; ``detail`` adds the original message. */
+export function FailureReason({ message, detail = false }: { message: string; detail?: boolean }) {
+  const reasons = useMessages().toolFailure;
+  const kind = classifyToolFailure(message);
+  const original = withoutExceptionName(message);
+  if (kind === "unknown") return <>{original}</>;
+  return detail ? (
+    <>{reasons[kind]} <span className={styles.failureDetail}>{original}</span></>
+  ) : (
+    <span title={original}>{reasons[kind]}</span>
+  );
+}
+
+export function ToolFailures({ title, failures }: { title: string; failures: FileFailure[] }) {
+  const copyLabel = useMessages().common.copyPath;
+  if (failures.length === 0) return null;
+  return (
+    <section className={styles.failures} role="alert">
+      <h2>{title} {failures.length}</h2>
+      <ul className={styles.files}>
+        {failures.map((failure, index) => (
+          <li key={index}>
+            {failure.path ? <CompactPath value={failure.path} displayMode="filename" copyLabel={copyLabel} /> : null}
+            <span className={styles.failureReason}><FailureReason message={failure.reason} /></span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

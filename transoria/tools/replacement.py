@@ -18,6 +18,7 @@ from transoria.formats.epub_parser import (
 )
 from transoria.formats.epub_writer import write_epub_slots_to_path
 from transoria.formats.text import decode_text_bytes, parse_txt_file
+from transoria.tools.epub_repair import readable_epub
 
 
 REPLACED_SUFFIX = "-Replaced"
@@ -389,7 +390,8 @@ def replace_epub_file(
     in_place: bool = False,
     on_rule: RuleProgress | None = None,
 ) -> FileReplacementResult:
-    document = parse_epub_file(source_path, buffer_archive=True)
+    with readable_epub(source_path) as readable:
+        document = parse_epub_file(readable, buffer_archive=True)
     replacements: dict[int, tuple[str, ...]] = {}
     replacement_count = 0
     errors: list[str] = []

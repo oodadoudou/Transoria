@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
 
 import {
-  BridgeError,
   dialogsBridge,
   epubCompressBridge,
   type EpubCompressAction,
-  type EpubCompressArtifacts,
   type EpubCompressOptions,
   type EpubCompressPlan,
   type EpubCompressReport,
@@ -15,31 +13,19 @@ import { Segmented } from "@/components/Segmented";
 import { FolderPickerRow } from "@/components/FolderPickerRow";
 import { CompactPath } from "@/components/CompactPath";
 import { epubCompressDefaultSuffixes, useMessages } from "@/locales";
-import {
-  hasShownCleanCompletionToast,
-  markCleanCompletionToastShown,
-  usePollRunSnapshot,
-  useRunSnapshot,
-  useRuntimeStore,
-} from "@/store/useRuntimeStore";
-import { useToastStore } from "@/store/useToastStore";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
 import { OptionGroup } from "@/components/Options";
 import { Select } from "@/components/Select";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
-import { FileField, Outcome, ToolEmpty, ToolLayout, ToolProgress, ToolStats, toolStyles } from "./ToolLayout";
+import { FileField, Outcome, ToolEmpty, ToolLayout, ToolFailures, ToolRunning, ToolStats, toolStyles } from "./ToolLayout";
 import { OutputFiles, ToolResults } from "./ToolResults";
+import { useToolRun, type FileFailure } from "./useToolRun";
 
 const NUM = new Intl.NumberFormat("en");
 const MODE_SESSION_KEY = "transoria.generalTools.epubCompress.mode";
 const INPUT_LOCAL_KEY = "transoria.generalTools.epubCompress.inputPath";
 const OPTIONS_SESSION_KEY = "transoria.generalTools.epubCompress.options";
-const TERMINAL: ReadonlySet<string> = new Set([
-  "completed",
-  "failed",
-  "stopped",
-]);
 
 function defaultOptions(suffix: string): EpubCompressOptions {
   return {
@@ -51,6 +37,12 @@ function defaultOptions(suffix: string): EpubCompressOptions {
     max_size: 1200,
     recursive: true,
   };
+}
+
+function readFailures(report: EpubCompressReport): FileFailure[] {
+  return report.results
+    .filter((row) => row.error)
+    .map((row) => ({ path: row.source_path, reason: row.error }));
 }
 
 export function EpubCompressPage() {
@@ -68,16 +60,9 @@ export function EpubCompressPage() {
   );
   const [plan, setPlan] = useState<EpubCompressPlan | null>(null);
   const [actions, setActions] = useState<EpubCompressAction[]>([]);
-  const [actionError, setActionError] = useState<BridgeError | null>(null);
-  const [artifacts, setArtifacts] = useState<EpubCompressArtifacts | null>(null);
-  const [report, setReport] = useState<EpubCompressReport | null>(null);
   const [showReport, setShowReport] = useState(false);
-  const snapshot = useRunSnapshot("epub_compress");
-  usePollRunSnapshot("epub_compress");
-  const setActiveTaskId = useRuntimeStore((state) => state.setActiveTaskId);
-  const activeTaskId = useRuntimeStore(
-    (state) => state.epub_compress.activeTaskId,
-  );
+  const run = useToolRun("epub_compress", epubCompressBridge, readFailures);
+  const { isRunning, result } = run;
 
   useEffect(() => {
     setOptions((prev) => {
@@ -90,147 +75,47 @@ export function EpubCompressPage() {
     });
   }, [text.defaultSuffix]);
 
-  useEffect(() => {
-    if (!activeTaskId) return;
-    if (snapshot.status !== "completed") return;
-    if (snapshot.progress.failed > 0) return;
-    if (snapshot.progress.completed <= 0) return;
-    if (hasShownCleanCompletionToast(activeTaskId)) return;
-    markCleanCompletionToastShown(activeTaskId);
-    useToastStore.getState().push({
-      variant: "success",
-      title: messages.runCompleted.title,
-    });
-  }, [
-    activeTaskId,
-    snapshot.status,
-    snapshot.progress.failed,
-    snapshot.progress.completed,
-    messages.runCompleted.title,
-  ]);
-
-  useEffect(() => {
-    if (!activeTaskId || !TERMINAL.has(snapshot.status)) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const result = await epubCompressBridge.readArtifacts(activeTaskId);
-        if (!cancelled) setArtifacts(result);
-      } catch (error) {
-        if (BridgeError.isBridgeError(error) && !cancelled) {
-          setActionError(error);
-        }
-      }
-      try {
-        const result = await epubCompressBridge.readReport(activeTaskId);
-        if (!cancelled) setReport(result);
-      } catch (error) {
-        if (
-          BridgeError.isBridgeError(error) &&
-          error.code !== "bridge.not_found" &&
-          !cancelled
-        ) {
-          setActionError(error);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTaskId, snapshot.status]);
-
   const selectedCount = actions.filter((action) => action.selected).length;
   const structureIssueCount = actions.filter(
     (action) => action.structure_check?.status !== "ok",
   ).length;
-  const isRunning =
-    activeTaskId !== null &&
-    (snapshot.status === "running" || snapshot.status === "pending");
-  const settled = snapshot.progress.completed;
-  const percent =
-    snapshot.progress.total > 0
-      ? Math.floor((settled / snapshot.progress.total) * 100)
-      : 0;
-  const stage = isRunning
-    ? "progress"
-    : artifacts
-      ? "result"
-      : plan
-        ? "preview"
-        : activeTaskId
-          ? "progress"
-          : "idle";
 
   const handleChooseFile = async () => {
-    try {
+    await run.attempt(async () => {
       const result = await dialogsBridge.chooseEpubFile(inputPath || undefined);
       if (result.path) {
         setMode("file");
         setInputPath(result.path);
       }
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
-    }
+    });
   };
 
   const handlePreview = async () => {
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
     setShowReport(false);
     const requestOptions = normalizeOptions(options, text.defaultSuffix);
     setOptions(requestOptions);
-    try {
+    await run.attempt(async () => {
+      run.clear();
       const next = await epubCompressBridge.preview(inputPath, mode, requestOptions);
       setPlan(next);
       setActions(next.actions);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+    });
   };
 
   const handleExecute = async () => {
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
     setShowReport(false);
     const requestOptions = normalizeOptions(options, text.defaultSuffix);
     setOptions(requestOptions);
-    try {
+    await run.begin(async () => {
       const requestId = `epub-compress-${Date.now().toString(36)}`;
-      const { task_id } = await epubCompressBridge.startTask(
+      return epubCompressBridge.startTask(
         requestId,
         inputPath,
         mode,
         requestOptions,
         actions,
       );
-      setActiveTaskId("epub_compress", task_id);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
-  };
-
-  const handleStop = async () => {
-    if (!activeTaskId) return;
-    setActionError(null);
-    try {
-      await epubCompressBridge.stopTask(activeTaskId);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+    });
   };
 
   const patchAction = (id: string, patch: Partial<EpubCompressAction>) => {
@@ -245,12 +130,17 @@ export function EpubCompressPage() {
     <ToolLayout
       title={text.title}
       help={text.sub}
-      error={actionError}
+      error={run.error}
       status={
-        stage === "progress"
-          ? messages.status[snapshot.status]
-          : stage === "result" && report
-            ? <Outcome status={report.outcome} text={text} />
+        isRunning
+          ? <ToolRunning progress={run.progress} />
+          : result?.report
+            ? <Outcome
+                status={result.failures.length > 0 && result.artifacts.output_files.length > 0
+                  ? "success_with_warnings"
+                  : result.report.outcome}
+                text={text}
+              />
             : null
       }
       options={
@@ -323,13 +213,13 @@ export function EpubCompressPage() {
               />
             </label>
           </OptionGroup>
-          {stage === "result" && artifacts ? (
+          {result && result.artifacts.output_files.length > 0 ? (
             <ToolResults
               text={text}
-              folder={artifacts.output_folder}
-              files={artifacts.output_files}
+              folder={result.artifacts.output_folder}
+              files={result.artifacts.output_files}
               reveal={text.revealOutput}
-              report={report ? {
+              report={result.report ? {
                 label: showReport ? text.hideReport : text.viewReport,
                 onClick: () => setShowReport((open) => !open),
               } : undefined}
@@ -339,7 +229,7 @@ export function EpubCompressPage() {
       }
       actions={
         <>
-          <Button variant="quiet" onClick={handleStop} disabled={!isRunning}>
+          <Button variant="quiet" onClick={() => void run.stop()} disabled={!isRunning}>
             {text.stop}
           </Button>
           <Button variant="quiet" onClick={handlePreview} disabled={!inputPath || isRunning}>
@@ -351,9 +241,9 @@ export function EpubCompressPage() {
         </>
       }
     >
-      {stage === "idle" ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
+      {!result && !plan && !isRunning ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
 
-      {stage === "preview" && plan ? (
+      {!result && plan ? (
         <>
           <ToolStats
             items={[
@@ -402,28 +292,15 @@ export function EpubCompressPage() {
         </>
       ) : null}
 
-      {stage === "progress" ? (
+      {result ? (
         <>
           <ToolStats
             items={[
-              { label: text.processedFiles, value: `${NUM.format(settled)} / ${NUM.format(snapshot.progress.total)}` },
-              { label: text.failedFiles, value: NUM.format(snapshot.progress.failed) },
+              { label: text.compressedCount, value: NUM.format(result.artifacts.compressed_count) },
+              { label: text.outputFiles, value: NUM.format(result.artifacts.output_files.length) },
             ]}
           />
-          <ToolProgress percent={percent} />
-        </>
-      ) : null}
-
-      {stage === "result" && artifacts ? (
-        <>
-          <ToolStats
-            items={[
-              { label: text.compressedCount, value: NUM.format(artifacts.compressed_count) },
-              { label: text.failedFiles, value: NUM.format(artifacts.failed_count) },
-              { label: text.outputFiles, value: NUM.format(artifacts.output_files.length) },
-            ]}
-          />
-          {showReport && report ? (
+          {showReport && result.report ? (
             <div className={toolStyles.tableWrap}>
               <table className={toolStyles.table}>
                 <thead>
@@ -437,7 +314,7 @@ export function EpubCompressPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {report.results.map((row) => (
+                  {result.report.results.map((row) => (
                     <tr key={row.action_id}>
                       <td>
                         <CompactPath value={row.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
@@ -455,8 +332,9 @@ export function EpubCompressPage() {
               </table>
             </div>
           ) : (
-            <OutputFiles files={artifacts.output_files} />
+            <OutputFiles files={result.artifacts.output_files} />
           )}
+          <ToolFailures title={text.failedFiles} failures={result.failures} />
         </>
       ) : null}
     </ToolLayout>

@@ -1,10 +1,8 @@
 import { useEffect, useState } from "react";
 
 import {
-  BridgeError,
   epubMergeBridge,
   type EpubMergeAction,
-  type EpubMergeArtifacts,
   type EpubMergeOptions,
   type EpubMergePlan,
   type EpubMergeReport,
@@ -14,14 +12,6 @@ import { CompactPath } from "@/components/CompactPath";
 import { HelpTip } from "@/components/HelpTip";
 import { Button } from "@/components/Button";
 import { useMessages } from "@/locales";
-import {
-  hasShownCleanCompletionToast,
-  markCleanCompletionToastShown,
-  usePollRunSnapshot,
-  useRunSnapshot,
-  useRuntimeStore,
-} from "@/store/useRuntimeStore";
-import { useToastStore } from "@/store/useToastStore";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
 import { Field } from "@/components/Field";
@@ -29,8 +19,9 @@ import { OptionGroup } from "@/components/Options";
 import { Segmented } from "@/components/Segmented";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { GripVertical } from "lucide-react";
-import { Outcome, ToolEmpty, ToolLayout, ToolProgress, ToolStats, toolStyles } from "./ToolLayout";
+import { Outcome, ToolEmpty, ToolLayout, ToolFailures, ToolRunning, ToolStats, toolStyles } from "./ToolLayout";
 import { OutputFiles, ToolResults } from "./ToolResults";
+import { useToolRun, type FileFailure } from "./useToolRun";
 import styles from "./EpubMergePage.module.css";
 
 const NUM = new Intl.NumberFormat("en");
@@ -39,11 +30,6 @@ const OUTPUT_DIR_LOCAL_KEY = "transoria.generalTools.epubMerge.outputDir";
 const OUTPUT_FILENAME_SESSION_KEY =
   "transoria.generalTools.epubMerge.outputFilename";
 const OPTIONS_SESSION_KEY = "transoria.generalTools.epubMerge.options";
-const TERMINAL: ReadonlySet<string> = new Set([
-  "completed",
-  "failed",
-  "stopped",
-]);
 
 function defaultOptions(): EpubMergeOptions {
   return {
@@ -55,6 +41,16 @@ function defaultOptions(): EpubMergeOptions {
     smart_cover: true,
     recursive: true,
   };
+}
+
+function readFailures({ result }: EpubMergeReport): FileFailure[] {
+  const skipped = result.processed_files
+    .filter((row) => row.status === "skipped")
+    .map((row) => ({ path: row.source_path, reason: row.warnings.at(-1) ?? "" }));
+  const everySourceFailed = skipped.length > 0 && skipped.length === result.processed_files.length;
+  return result.error && !everySourceFailed
+    ? [{ path: result.output_path, reason: result.error }, ...skipped]
+    : skipped;
 }
 
 export function EpubMergePage() {
@@ -73,15 +69,10 @@ export function EpubMergePage() {
   );
   const [plan, setPlan] = useState<EpubMergePlan | null>(null);
   const [actions, setActions] = useState<EpubMergeAction[]>([]);
-  const [actionError, setActionError] = useState<BridgeError | null>(null);
-  const [artifacts, setArtifacts] = useState<EpubMergeArtifacts | null>(null);
-  const [report, setReport] = useState<EpubMergeReport | null>(null);
   const [showReport, setShowReport] = useState(false);
   const [draggingActionId, setDraggingActionId] = useState<string | null>(null);
-  const snapshot = useRunSnapshot("epub_merge");
-  usePollRunSnapshot("epub_merge");
-  const setActiveTaskId = useRuntimeStore((state) => state.setActiveTaskId);
-  const activeTaskId = useRuntimeStore((state) => state.epub_merge.activeTaskId);
+  const run = useToolRun("epub_merge", epubMergeBridge, readFailures);
+  const { isRunning, result } = run;
   const outputFormat: "epub" | "txt" =
     options.output_format === "txt" ? "txt" : "epub";
 
@@ -99,81 +90,15 @@ export function EpubMergePage() {
     );
   }, [outputFormat, setOutputFilename, text.defaultOutputFilename]);
 
-  useEffect(() => {
-    if (!activeTaskId) return;
-    if (snapshot.status !== "completed") return;
-    if (snapshot.progress.failed > 0) return;
-    if (snapshot.progress.completed <= 0) return;
-    if (hasShownCleanCompletionToast(activeTaskId)) return;
-    markCleanCompletionToastShown(activeTaskId);
-    useToastStore.getState().push({
-      variant: "success",
-      title: messages.runCompleted.title,
-    });
-  }, [
-    activeTaskId,
-    snapshot.status,
-    snapshot.progress.failed,
-    snapshot.progress.completed,
-    messages.runCompleted.title,
-  ]);
-
-  useEffect(() => {
-    if (!activeTaskId || !TERMINAL.has(snapshot.status)) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const result = await epubMergeBridge.readArtifacts(activeTaskId);
-        if (!cancelled) setArtifacts(result);
-      } catch (error) {
-        if (BridgeError.isBridgeError(error) && !cancelled) {
-          setActionError(error);
-        }
-      }
-      try {
-        const result = await epubMergeBridge.readReport(activeTaskId);
-        if (!cancelled) setReport(result);
-      } catch (error) {
-        if (
-          BridgeError.isBridgeError(error) &&
-          error.code !== "bridge.not_found" &&
-          !cancelled
-        ) {
-          setActionError(error);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTaskId, snapshot.status]);
-
   const selectedCount = actions.filter((action) => action.selected).length;
   const structureIssueCount = actions.filter(
     (action) => action.structure_check && action.structure_check.status !== "ok",
   ).length;
-  const isRunning =
-    activeTaskId !== null &&
-    (snapshot.status === "running" || snapshot.status === "pending");
-  const settled = snapshot.progress.completed;
-  const percent =
-    snapshot.progress.total > 0
-      ? Math.floor((settled / snapshot.progress.total) * 100)
-      : 0;
-  const stage = isRunning
-    ? "progress"
-    : artifacts
-      ? "result"
-      : plan
-        ? "preview"
-        : "idle";
 
   const handlePreview = async () => {
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
     setShowReport(false);
-    try {
+    await run.attempt(async () => {
+      run.clear();
       const requestedOutput = composeOutputPath(
         outputDir,
         outputFilename,
@@ -191,21 +116,12 @@ export function EpubMergePage() {
       setOutputDir((prev) => prev || outputParts.dir);
       setOutputFilename((prev) => prev || outputParts.name);
       setOptions((prev) => ({ ...prev, output_path: next.output_path }));
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+    });
   };
 
   const handleExecute = async () => {
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
     setShowReport(false);
-    try {
+    await run.begin(async () => {
       const requestId = `epub-merge-${Date.now().toString(36)}`;
       const outputPath =
         composeOutputPath(outputDir, outputFilename, inputDir) ||
@@ -216,35 +132,14 @@ export function EpubMergePage() {
         output_format: outputFormat,
         output_path: outputPath,
       };
-      const { task_id } = await epubMergeBridge.startTask(
+      return epubMergeBridge.startTask(
         requestId,
         inputDir,
         outputPath,
         executeOptions,
         actions,
       );
-      setActiveTaskId("epub_merge", task_id);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
-  };
-
-  const handleStop = async () => {
-    if (!activeTaskId) return;
-    setActionError(null);
-    try {
-      await epubMergeBridge.stopTask(activeTaskId);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+    });
   };
 
   const patchAction = (id: string, patch: Partial<EpubMergeAction>) => {
@@ -293,12 +188,12 @@ export function EpubMergePage() {
     <ToolLayout
       title={text.title}
       help={text.sub}
-      error={actionError}
+      error={run.error}
       status={
-        stage === "progress" ? (
-          messages.status[snapshot.status]
-        ) : stage === "result" && report ? (
-          <Outcome status={report.outcome} text={text} />
+        isRunning ? (
+          <ToolRunning progress={run.progress} />
+        ) : result?.report ? (
+          <Outcome status={result.report.outcome} text={text} />
         ) : plan ? (
           <CompactPath
             value={composeOutputPath(outputDir, outputFilename, inputDir) || plan.output_path}
@@ -366,13 +261,13 @@ export function EpubMergePage() {
               />
             </Field>
           </OptionGroup>
-          {stage === "result" && artifacts ? (
+          {result && result.artifacts.output_files.length > 0 ? (
             <ToolResults
               text={text}
-              folder={artifacts.output_folder}
-              files={artifacts.output_files}
+              folder={result.artifacts.output_folder}
+              files={result.artifacts.output_files}
               reveal={text.revealOutput}
-              report={report ? {
+              report={result.report ? {
                 label: showReport ? text.hideReport : text.viewReport,
                 onClick: () => setShowReport((open) => !open),
               } : undefined}
@@ -382,7 +277,7 @@ export function EpubMergePage() {
       }
       actions={
         <>
-          <Button variant="quiet" onClick={handleStop} disabled={!isRunning}>
+          <Button variant="quiet" onClick={() => void run.stop()} disabled={!isRunning}>
             {text.stop}
           </Button>
           <Button variant="quiet" onClick={handlePreview} disabled={!inputDir || isRunning}>
@@ -394,9 +289,9 @@ export function EpubMergePage() {
         </>
       }
     >
-      {stage === "idle" ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
+      {!result && !plan && !isRunning ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
 
-      {stage === "preview" && plan ? (
+      {!result && plan ? (
         <>
           <ToolStats
             items={[
@@ -495,27 +390,15 @@ export function EpubMergePage() {
         </>
       ) : null}
 
-      {stage === "progress" ? (
+      {result ? (
         <>
           <ToolStats
             items={[
-              { label: text.processedFiles, value: NUM.format(snapshot.progress.completed) },
-              { label: text.failedFiles, value: NUM.format(snapshot.progress.failed) },
+              { label: text.mergedCount, value: NUM.format(result.report?.result.merged_files ?? result.artifacts.merged_count) },
+              { label: text.outputFiles, value: NUM.format(result.artifacts.output_files.length) },
             ]}
           />
-          <ToolProgress percent={percent} />
-        </>
-      ) : null}
-
-      {stage === "result" && artifacts ? (
-        <>
-          <ToolStats
-            items={[
-              { label: text.mergedCount, value: NUM.format(artifacts.merged_count) },
-              { label: text.outputFiles, value: NUM.format(artifacts.output_files.length) },
-            ]}
-          />
-          {showReport && report ? (
+          {showReport && result.report ? (
             <div className={toolStyles.tableWrap}>
               <table className={toolStyles.table}>
                 <thead>
@@ -529,7 +412,7 @@ export function EpubMergePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {report.result.processed_files.map((row) => (
+                  {result.report.result.processed_files.map((row) => (
                     <tr key={row.source_path}>
                       <td>
                         <CompactPath value={row.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
@@ -545,8 +428,9 @@ export function EpubMergePage() {
               </table>
             </div>
           ) : (
-            <OutputFiles files={artifacts.output_files} />
+            <OutputFiles files={result.artifacts.output_files} />
           )}
+          <ToolFailures title={text.failedFiles} failures={result.failures} />
         </>
       ) : null}
     </ToolLayout>

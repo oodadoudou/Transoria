@@ -1,0 +1,23 @@
+.failed {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 16px;
+  place-content: center;
+  justify-items: center;
+  min-height: 320px;
+  padding: 24px;
+  text-align: center;
+}
+
+.failed h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+}
+
+.failed code {
+  max-width: 560px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}

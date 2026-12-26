@@ -6,7 +6,6 @@ import {
   BridgeError,
   dialogsBridge,
   txtToEpubBridge,
-  type TxtToEpubArtifacts,
   type TxtToEpubOptions,
   type TxtToEpubPreset,
   type TxtToEpubReport,
@@ -24,18 +23,12 @@ import { Select } from "@/components/Select";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
 import { Button } from "@/components/Button";
 import { useMessages } from "@/locales";
-import {
-  hasShownCleanCompletionToast,
-  markCleanCompletionToastShown,
-  usePollRunSnapshot,
-  useRunSnapshot,
-  useRuntimeStore,
-} from "@/store/useRuntimeStore";
-import { useToastStore } from "@/store/useToastStore";
+import { asBridgeError } from "@/store/useRuntimeStore";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
-import { FileField, ToolEmpty, ToolLayout, ToolProgress, toolStyles } from "./ToolLayout";
+import { FileField, ToolEmpty, ToolLayout, ToolRunning, toolStyles } from "./ToolLayout";
 import { OutputFiles, ToolResults } from "./ToolResults";
+import { useToolRun, type FileFailure } from "./useToolRun";
 import { displayStyle, TxtToEpubStyleDialog, validateCss, VISIBLE_STYLE_IDS } from "./TxtToEpubStyle";
 import styles from "./TxtToEpubPage.module.css";
 
@@ -44,11 +37,6 @@ const INPUT_LOCAL_KEY = "transoria.generalTools.txtToEpub.inputPath";
 const OUTPUT_LOCAL_KEY = "transoria.generalTools.txtToEpub.outputDir";
 const COVER_LOCAL_KEY = "transoria.generalTools.txtToEpub.coverPath";
 const DRAFT_SESSION_KEY = "transoria.generalTools.txtToEpub.draft";
-const TERMINAL: ReadonlySet<string> = new Set([
-  "completed",
-  "failed",
-  "stopped",
-]);
 const SIMPLE_RULE_LEVELS = [1, 2, 3, 4] as const;
 const CHINESE_PRESET_IDS = new Set(["zh_novel", "zh_webnovel", "zh_published", "extra"]);
 const EN_PRESET_TEXT: Record<string, { label: string; description: string }> = {
@@ -139,6 +127,12 @@ function normalizeOutputFilename(
   return name.toLowerCase().endsWith(".epub") ? name : `${name}.epub`;
 }
 
+function readFailures(report: TxtToEpubReport): FileFailure[] {
+  return report.results
+    .filter((row) => row.error)
+    .map((row) => ({ path: row.source_path, reason: row.error }));
+}
+
 export function TxtToEpubPage() {
   const messages = useMessages();
   const pageText = messages.generalTools.txtToEpub;
@@ -163,18 +157,11 @@ export function TxtToEpubPage() {
     lineCount: number;
     characterCount: number;
   } | null>(null);
-  const [actionError, setActionError] = useState<BridgeError | null>(null);
-  const [artifacts, setArtifacts] = useState<TxtToEpubArtifacts | null>(null);
-  const [report, setReport] = useState<TxtToEpubReport | null>(null);
   const [styleOpen, setStyleOpen] = useState(false);
   const [templateCopied, setTemplateCopied] = useState(false);
   const cssFileInputRef = useRef<HTMLInputElement | null>(null);
-  const snapshot = useRunSnapshot("txt_to_epub");
-  usePollRunSnapshot("txt_to_epub");
-  const setActiveTaskId = useRuntimeStore((state) => state.setActiveTaskId);
-  const activeTaskId = useRuntimeStore(
-    (state) => state.txt_to_epub.activeTaskId,
-  );
+  const run = useToolRun("txt_to_epub", txtToEpubBridge, readFailures);
+  const { isRunning, result, setError, attempt } = run;
   const tocPresets = useMemo(() => mergeChinesePresets(presets), [presets]);
 
   useEffect(() => {
@@ -201,15 +188,13 @@ export function TxtToEpubPage() {
               : "basic:classic",
         }));
       } catch (error) {
-        if (BridgeError.isBridgeError(error) && !cancelled) {
-          setActionError(error);
-        }
+        if (!cancelled) setError(asBridgeError(error));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [setDraft]);
+  }, [setDraft, setError]);
 
   useEffect(() => {
     if (tocPresets.length === 0) return;
@@ -221,53 +206,6 @@ export function TxtToEpubPage() {
       setDraft((prev) => ({ ...prev, presetId: tocPresets[0].id }));
     }
   }, [draft.presetId, tocPresets, setDraft]);
-
-  useEffect(() => {
-    if (!activeTaskId) return;
-    if (snapshot.status !== "completed") return;
-    if (snapshot.progress.failed > 0) return;
-    if (snapshot.progress.completed <= 0) return;
-    if (hasShownCleanCompletionToast(activeTaskId)) return;
-    markCleanCompletionToastShown(activeTaskId);
-    useToastStore.getState().push({
-      variant: "success",
-      title: messages.runCompleted.title,
-    });
-  }, [
-    activeTaskId,
-    snapshot.status,
-    snapshot.progress.failed,
-    snapshot.progress.completed,
-    messages.runCompleted.title,
-  ]);
-
-  useEffect(() => {
-    if (!activeTaskId || !TERMINAL.has(snapshot.status)) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const result = await txtToEpubBridge.readArtifacts(activeTaskId);
-        if (!cancelled) setArtifacts(result);
-      } catch (error) {
-        if (BridgeError.isBridgeError(error) && !cancelled) setActionError(error);
-      }
-      try {
-        const result = await txtToEpubBridge.readReport(activeTaskId);
-        if (!cancelled) setReport(result);
-      } catch (error) {
-        if (
-          BridgeError.isBridgeError(error) &&
-          error.code !== "bridge.not_found" &&
-          !cancelled
-        ) {
-          setActionError(error);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTaskId, snapshot.status]);
 
   const selectedStyle = useMemo(
     () => styleOptions.find((style) => style.id === draft.styleId) ?? null,
@@ -285,14 +223,6 @@ export function TxtToEpubPage() {
   const selectedTocCount = selectedTocIds.length;
   const allTocSelected =
     tocEntries.length > 0 && selectedTocCount === tocEntries.length;
-  const isRunning =
-    activeTaskId !== null &&
-    (snapshot.status === "running" || snapshot.status === "pending");
-  const settled = snapshot.progress.completed;
-  const percent =
-    snapshot.progress.total > 0
-      ? Math.floor((settled / snapshot.progress.total) * 100)
-      : 0;
   const englishUi = messages.generalTools.crumb === "General Tools";
   const syncOutputFilename = draft.syncOutputFilename !== false;
   const customOutputFilename = draft.customOutputFilename ?? "";
@@ -314,33 +244,25 @@ export function TxtToEpubPage() {
     setSelectedTocIds([]);
     setScanInfo(null);
     setManualTocText("");
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
+    run.clear();
   };
 
   const handleChooseTxt = async () => {
-    try {
+    await attempt(async () => {
       const result = await dialogsBridge.chooseTxtFile(inputPath || undefined);
       if (result.path) updateInputPath(result.path);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
-    }
+    });
   };
 
   const handleChooseCover = async () => {
-    try {
+    await attempt(async () => {
       const result = await dialogsBridge.chooseImageFile(coverPath || undefined);
       if (result.path) setCoverPath(result.path);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
-    }
+    });
   };
 
   const handleScan = async () => {
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
+    run.clear();
     try {
       const presetRules =
         draft.regexMode === "preset" && draft.presetId === "zh_novel"
@@ -362,21 +284,7 @@ export function TxtToEpubPage() {
         setDraft((prev) => ({ ...prev, title: result.title }));
       }
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        if (error.message.includes("cannot find TOC text")) {
-          setActionError(
-            new BridgeError({
-              code: error.code,
-              message: text.addTocNotFound,
-              retryable: false,
-            }),
-          );
-        } else {
-          setActionError(error);
-        }
-      } else {
-        throw error;
-      }
+      setError(asBridgeError(error));
     }
   };
 
@@ -397,11 +305,9 @@ export function TxtToEpubPage() {
   });
 
   const handleExecute = async () => {
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
+    run.clear();
     if (cssError) {
-      setActionError(
+      setError(
         new BridgeError({
           code: "bridge.invalid_argument",
           message: cssError,
@@ -410,38 +316,19 @@ export function TxtToEpubPage() {
       );
       return;
     }
-    try {
-      let overwrite = false;
+    let overwrite: boolean | null = false;
+    await attempt(async () => {
+      overwrite = null;
       const plan = await txtToEpubBridge.preview(optionsForRun(false));
-      if (plan.output_exists) {
-        overwrite = await askConfirm(
-          text.overwriteConfirm.replace("{path}", plan.output_path),
-        );
-        if (!overwrite) return;
-      }
-      const requestId = `txt-to-epub-${Date.now().toString(36)}`;
-      const { task_id } = await txtToEpubBridge.startTask(
-        requestId,
-        optionsForRun(overwrite),
-      );
-      setActiveTaskId("txt_to_epub", task_id);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
-  };
-
-  const handleStop = async () => {
-    if (!activeTaskId) return;
-    setActionError(null);
-    try {
-      await txtToEpubBridge.stopTask(activeTaskId);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
-    }
+      overwrite = plan.output_exists
+        ? (await askConfirm(text.overwriteConfirm.replace("{path}", plan.output_path))) || null
+        : false;
+    });
+    if (overwrite === null) return;
+    await run.begin(() => txtToEpubBridge.startTask(
+      `txt-to-epub-${Date.now().toString(36)}`,
+      optionsForRun(overwrite === true),
+    ));
   };
 
   const patchEntry = (id: string, patch: Partial<TxtToEpubTocEntry>) => {
@@ -480,7 +367,7 @@ export function TxtToEpubPage() {
   const handleAddTocEntry = async () => {
     const query = manualTocText.trim();
     if (!query) return;
-    setActionError(null);
+    setError(null);
     try {
       const entry = await txtToEpubBridge.locateTocEntry(
         inputPath,
@@ -494,11 +381,12 @@ export function TxtToEpubPage() {
       );
       setManualTocText("");
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
+      const cause = asBridgeError(error);
+      setError(
+        cause.message.includes("cannot find TOC text")
+          ? new BridgeError({ code: cause.code, message: text.addTocNotFound, retryable: false })
+          : cause,
+      );
     }
   };
 
@@ -553,15 +441,15 @@ export function TxtToEpubPage() {
     <ToolLayout
       title={pageText.title}
       help={pageText.sub}
-      error={actionError}
+      error={run.error}
       status={
         isRunning
-          ? `${messages.status[snapshot.status]} · ${settled} / ${snapshot.progress.total || 1}`
-          : report
+          ? <ToolRunning progress={run.progress} />
+          : result?.report
             ? text.reportSummary
-                .replace("{chapters}", NUM.format(report.totals.chapters_written))
-                .replace("{toc}", NUM.format(report.totals.toc_entries))
-                .replace("{characters}", NUM.format(report.totals.characters_written))
+                .replace("{chapters}", NUM.format(result.report.totals.chapters_written))
+                .replace("{toc}", NUM.format(result.report.totals.toc_entries))
+                .replace("{characters}", NUM.format(result.report.totals.characters_written))
             : null
       }
       floating={
@@ -601,7 +489,7 @@ export function TxtToEpubPage() {
               value={outputDir}
               variant="output"
               onChange={setOutputDir}
-              onError={setActionError}
+              onError={setError}
               historyKey="general_tools:txt_to_epub:output_folder"
             />
           </OptionGroup>
@@ -757,7 +645,7 @@ export function TxtToEpubPage() {
               }}
             />
           </OptionGroup>
-          {artifacts ? (
+          {result ? (
             <ToolResults
               text={{
                 artifactsLabel: text.output,
@@ -765,12 +653,12 @@ export function TxtToEpubPage() {
                 copyOutputPaths: text.copyPath,
                 copyOutputPathsDone: text.copiedPath,
               }}
-              folder={artifacts.output_folder}
-              files={artifacts.output_files}
+              folder={result.artifacts.output_folder}
+              files={result.artifacts.output_files}
             >
               <div className={styles.outputFiles}>
-                {artifacts.output_files.length > 0 ? (
-                  <OutputFiles files={artifacts.output_files} />
+                {result.artifacts.output_files.length > 0 ? (
+                  <OutputFiles files={result.artifacts.output_files} />
                 ) : (
                   text.noOutput
                 )}
@@ -781,7 +669,7 @@ export function TxtToEpubPage() {
       }
       actions={
         <>
-          <Button variant="quiet" onClick={handleStop} disabled={!isRunning}>
+          <Button variant="quiet" onClick={() => void run.stop()} disabled={!isRunning}>
             {text.stop}
           </Button>
           <Button variant="quiet" onClick={handleScan} disabled={isRunning}>
@@ -821,7 +709,6 @@ export function TxtToEpubPage() {
           </span>
         ) : null}
       </div>
-      {isRunning ? <ToolProgress percent={percent} /> : null}
       {tocEntries.length === 0 ? (
         <ToolEmpty>{text.noToc}</ToolEmpty>
       ) : (

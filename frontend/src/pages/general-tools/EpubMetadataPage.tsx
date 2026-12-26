@@ -10,6 +10,7 @@ import {
 import { Button } from "@/components/Button";
 import { CompactPath } from "@/components/CompactPath";
 import { useMessages } from "@/locales";
+import { asBridgeError } from "@/store/useRuntimeStore";
 import { useLocalState } from "@/utils/localState";
 import { BookOpen, FolderOpen, Image } from "lucide-react";
 import { askConfirm } from "@/components/confirm";
@@ -131,11 +132,7 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
         setOutputFolderPath(defaultOutputFolder(path));
       }
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
+      setActionError(asBridgeError(error));
     } finally {
       setLoading(false);
     }
@@ -146,7 +143,7 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
       const selected = await dialogsBridge.chooseEpubFile(inputPath || undefined);
       if (selected.path) await loadMetadata(selected.path, true);
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
+      setActionError(asBridgeError(error));
     }
   };
 
@@ -157,7 +154,7 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
       );
       if (selected.path) setOutputFolderPath(selected.path);
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
+      setActionError(asBridgeError(error));
     }
   };
 
@@ -170,7 +167,7 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
         setCoverPreviewUrl(preview.data_url);
       }
     } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
+      setActionError(asBridgeError(error));
     }
   };
 
@@ -206,10 +203,8 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
           if (confirmed) await applyMetadata(true);
           return;
         }
-        setActionError(error);
-      } else {
-        throw error;
       }
+      setActionError(asBridgeError(error));
     } finally {
       setLoading(false);
     }
@@ -235,7 +230,7 @@ export function EpubMetadataPage({ onEditContent }: { onEditContent?: (path: str
     } catch {
       const folder = outputFolder(path) || resolvedOutputFolder;
       if (!folder) return;
-      await dialogsBridge.openDirectory(folder);
+      await dialogsBridge.openDirectory(folder).catch((error) => setActionError(asBridgeError(error)));
     }
   };
 

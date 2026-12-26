@@ -160,7 +160,7 @@ function withKind(
   >;
 }
 
-function asBridgeError(error: unknown): BridgeError {
+export function asBridgeError(error: unknown): BridgeError {
   if (BridgeError.isBridgeError(error)) return error;
   return new BridgeError({
     code: "bridge.io_error",

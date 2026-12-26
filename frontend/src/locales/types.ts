@@ -2326,6 +2326,24 @@ export interface Messages {
     bodySuffix: string;
     acceptAction: string;
   };
+  pageError: {
+    title: string;
+    reload: string;
+  };
+  toolFailure: {
+    drm: string;
+    damaged: string;
+    noText: string;
+    inUse: string;
+    permission: string;
+    diskFull: string;
+    missing: string;
+    sameFile: string;
+    outputExists: string;
+    nothingSelected: string;
+    noFiles: string;
+    image: string;
+  };
   runCompleted: {
     title: string;
   };

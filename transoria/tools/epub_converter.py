@@ -15,6 +15,7 @@ from transoria.formats.epub_parser import (
     parse_xhtml_or_html,
     read_archive_entry,
 )
+from transoria.tools.epub_repair import readable_epub
 
 
 _EPUB_SUFFIX = ".epub"
@@ -228,8 +229,11 @@ def export_epub_text(path: Path) -> EpubTextExport:
     documents: list[str] = []
     segments_written = 0
     spine_documents = 0
-    with zipfile.ZipFile(path, "r") as archive:
-        package = parse_package(archive)
+    with readable_epub(path) as readable, zipfile.ZipFile(readable, "r") as archive:
+        try:
+            package = parse_package(archive)
+        except KeyError as exc:
+            raise ValueError(f"Invalid EPUB structure: {exc.args[0]}") from exc
         for doc_path in package.spine_paths:
             if not is_html_document_path(doc_path):
                 continue
@@ -238,6 +242,8 @@ def export_epub_text(path: Path) -> EpubTextExport:
             if text:
                 documents.append(text)
                 segments_written += len([line for line in text.split("\n\n") if line.strip()])
+    if not spine_documents:
+        raise ValueError("no readable spine documents found")
     return EpubTextExport(
         text="\n\n".join(documents).rstrip() + ("\n" if documents else ""),
         segments_written=segments_written,
@@ -286,8 +292,10 @@ def _render_block_children(elem: etree._Element) -> list[str]:
     direct = _normalize_inline_text(elem.text or "")
     if direct.strip():
         blocks.append(direct.strip())
-    for child in iter_children_elements(elem):
-        blocks.extend(_render_element(child))
+    # Comments are children too, and the text after one is part of the page.
+    for child in elem:
+        if isinstance(child.tag, str):
+            blocks.extend(_render_element(child))
         tail = _normalize_inline_text(child.tail or "")
         if tail.strip():
             blocks.append(tail.strip())
@@ -317,8 +325,10 @@ def _render_inline(elem: etree._Element) -> str:
     parts: list[str] = []
     if elem.text:
         parts.append(_normalize_inline_text(elem.text))
-    for child in iter_children_elements(elem):
-        if local_name(child.tag) == "br":
+    for child in elem:
+        if not isinstance(child.tag, str):
+            pass
+        elif local_name(child.tag) == "br":
             parts.append("\n")
         elif local_name(child.tag) in _BLOCK_TAGS:
             nested = _render_inline(child).strip()

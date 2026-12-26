@@ -1,11 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import {
-  BridgeError,
   dialogsBridge,
   epubConvertBridge,
   type EpubConvertAction,
-  type EpubConvertArtifacts,
   type EpubConvertOptions,
   type EpubConvertPlan,
   type EpubConvertReport,
@@ -15,36 +13,30 @@ import { FolderPickerRow } from "@/components/FolderPickerRow";
 import { CompactPath } from "@/components/CompactPath";
 import { Button } from "@/components/Button";
 import { useMessages } from "@/locales";
-import {
-  hasShownCleanCompletionToast,
-  markCleanCompletionToastShown,
-  usePollRunSnapshot,
-  useRunSnapshot,
-  useRuntimeStore,
-} from "@/store/useRuntimeStore";
-import { useToastStore } from "@/store/useToastStore";
 import { useLocalState } from "@/utils/localState";
 import { useSessionState } from "@/utils/sessionState";
 import { OptionGroup } from "@/components/Options";
 import { ToggleSwitch } from "@/components/ToggleSwitch";
-import { FileField, ToolEmpty, ToolLayout, ToolProgress, ToolStats, toolStyles } from "./ToolLayout";
+import { FileField, ToolEmpty, ToolLayout, ToolFailures, ToolRunning, ToolStats, toolStyles } from "./ToolLayout";
 import { OutputFiles, ToolResults } from "./ToolResults";
+import { useToolRun, type FileFailure } from "./useToolRun";
 
 const NUM = new Intl.NumberFormat("en");
 const MODE_SESSION_KEY = "transoria.generalTools.epubConvert.mode";
 const INPUT_LOCAL_KEY = "transoria.generalTools.epubConvert.inputPath";
 const OPTIONS_SESSION_KEY = "transoria.generalTools.epubConvert.options";
-const TERMINAL: ReadonlySet<string> = new Set([
-  "completed",
-  "failed",
-  "stopped",
-]);
 
 function defaultOptions(): EpubConvertOptions {
   return {
     output_dir: "",
     recursive: true,
   };
+}
+
+function readFailures(report: EpubConvertReport): FileFailure[] {
+  return report.results
+    .filter((row) => row.error)
+    .map((row) => ({ path: row.source_path, reason: row.error }));
 }
 
 export function EpubConvertPage() {
@@ -62,93 +54,18 @@ export function EpubConvertPage() {
   );
   const [plan, setPlan] = useState<EpubConvertPlan | null>(null);
   const [actions, setActions] = useState<EpubConvertAction[]>([]);
-  const [actionError, setActionError] = useState<BridgeError | null>(null);
-  const [artifacts, setArtifacts] = useState<EpubConvertArtifacts | null>(null);
-  const [report, setReport] = useState<EpubConvertReport | null>(null);
   const [showReport, setShowReport] = useState(false);
-  const snapshot = useRunSnapshot("epub_convert");
-  usePollRunSnapshot("epub_convert");
-  const setActiveTaskId = useRuntimeStore((state) => state.setActiveTaskId);
-  const activeTaskId = useRuntimeStore(
-    (state) => state.epub_convert.activeTaskId,
-  );
-
-  useEffect(() => {
-    if (!activeTaskId) return;
-    if (snapshot.status !== "completed") return;
-    if (snapshot.progress.failed > 0) return;
-    if (snapshot.progress.completed <= 0) return;
-    if (hasShownCleanCompletionToast(activeTaskId)) return;
-    markCleanCompletionToastShown(activeTaskId);
-    useToastStore.getState().push({
-      variant: "success",
-      title: messages.runCompleted.title,
-    });
-  }, [
-    activeTaskId,
-    snapshot.status,
-    snapshot.progress.failed,
-    snapshot.progress.completed,
-    messages.runCompleted.title,
-  ]);
-
-  useEffect(() => {
-    if (!activeTaskId || !TERMINAL.has(snapshot.status)) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const result = await epubConvertBridge.readArtifacts(activeTaskId);
-        if (!cancelled) setArtifacts(result);
-      } catch (error) {
-        if (BridgeError.isBridgeError(error) && !cancelled) {
-          setActionError(error);
-        }
-      }
-      try {
-        const result = await epubConvertBridge.readReport(activeTaskId);
-        if (!cancelled) setReport(result);
-      } catch (error) {
-        if (
-          BridgeError.isBridgeError(error) &&
-          error.code !== "bridge.not_found" &&
-          !cancelled
-        ) {
-          setActionError(error);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTaskId, snapshot.status]);
+  const run = useToolRun("epub_convert", epubConvertBridge, readFailures);
+  const { isRunning, result } = run;
 
   const selectedCount = actions.filter((action) => action.selected).length;
-  const isRunning =
-    activeTaskId !== null &&
-    (snapshot.status === "running" || snapshot.status === "pending");
-  const settled = snapshot.progress.completed;
-  const percent =
-    snapshot.progress.total > 0
-      ? Math.floor((settled / snapshot.progress.total) * 100)
-      : 0;
   const canExecute =
     Boolean(inputPath) && !isRunning && (mode === "file" || selectedCount > 0);
-  const stage = isRunning
-    ? "progress"
-    : artifacts
-      ? "result"
-      : mode === "folder"
-        ? "preview"
-        : activeTaskId
-          ? "progress"
-          : "idle";
 
   const clearPreviewState = () => {
+    run.clear();
     setPlan(null);
     setActions([]);
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
     setShowReport(false);
   };
 
@@ -164,43 +81,30 @@ export function EpubConvertPage() {
   };
 
   const handleChooseFile = async () => {
-    try {
+    await run.attempt(async () => {
       const result = await dialogsBridge.chooseEpubFile(inputPath || undefined);
       if (result.path) {
         setMode("file");
         handleInputPathChange(result.path);
       }
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) setActionError(error);
-    }
+    });
   };
 
   const handlePreview = async () => {
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
     setShowReport(false);
-    try {
+    await run.attempt(async () => {
+      run.clear();
       const next = await epubConvertBridge.preview(inputPath, mode, {
         ...options,
       });
       setPlan(next);
       setActions(next.actions);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+    });
   };
 
   const handleExecute = async () => {
-    setActionError(null);
-    setArtifacts(null);
-    setReport(null);
     setShowReport(false);
-    try {
+    await run.begin(async () => {
       let executionActions = actions;
       if (mode === "file") {
         const next = await epubConvertBridge.preview(inputPath, mode, {
@@ -211,35 +115,14 @@ export function EpubConvertPage() {
         setActions(next.actions);
       }
       const requestId = `epub-convert-${Date.now().toString(36)}`;
-      const { task_id } = await epubConvertBridge.startTask(
+      return epubConvertBridge.startTask(
         requestId,
         inputPath,
         mode,
         { ...options },
         executionActions,
       );
-      setActiveTaskId("epub_convert", task_id);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
-  };
-
-  const handleStop = async () => {
-    if (!activeTaskId) return;
-    setActionError(null);
-    try {
-      await epubConvertBridge.stopTask(activeTaskId);
-    } catch (error) {
-      if (BridgeError.isBridgeError(error)) {
-        setActionError(error);
-      } else {
-        throw error;
-      }
-    }
+    });
   };
 
   const patchAction = (id: string, patch: Partial<EpubConvertAction>) => {
@@ -254,8 +137,8 @@ export function EpubConvertPage() {
     <ToolLayout
       title={text.title}
       help={text.sub}
-      error={actionError}
-      status={stage === "progress" || stage === "result" ? messages.status[snapshot.status] : null}
+      error={run.error}
+      status={isRunning ? <ToolRunning progress={run.progress} /> : result ? messages.status[result.status] : null}
       options={
         <>
           <OptionGroup title={sections.source} fields>
@@ -302,12 +185,12 @@ export function EpubConvertPage() {
               help={text.outputHint}
             />
           </OptionGroup>
-          {stage === "result" && artifacts ? (
+          {result && result.artifacts.output_files.length > 0 ? (
             <ToolResults
               text={text}
-              folder={artifacts.output_folder}
-              files={artifacts.output_files}
-              report={report ? {
+              folder={result.artifacts.output_folder}
+              files={result.artifacts.output_files}
+              report={result.report ? {
                 label: showReport ? text.hideReport : text.viewReport,
                 onClick: () => setShowReport((open) => !open),
               } : undefined}
@@ -317,7 +200,7 @@ export function EpubConvertPage() {
       }
       actions={
         <>
-          <Button variant="quiet" onClick={handleStop} disabled={!isRunning}>
+          <Button variant="quiet" onClick={() => void run.stop()} disabled={!isRunning}>
             {text.stop}
           </Button>
           {mode === "folder" ? (
@@ -331,9 +214,9 @@ export function EpubConvertPage() {
         </>
       }
     >
-      {stage === "idle" || (stage === "preview" && !plan) ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
+      {!result && !plan && !isRunning ? <ToolEmpty>{text.noPlan}</ToolEmpty> : null}
 
-      {stage === "preview" && plan ? (
+      {!result && plan ? (
         <>
           <ToolStats
             items={[
@@ -379,28 +262,15 @@ export function EpubConvertPage() {
         </>
       ) : null}
 
-      {stage === "progress" ? (
+      {result ? (
         <>
           <ToolStats
             items={[
-              { label: text.processedFiles, value: `${NUM.format(settled)} / ${NUM.format(snapshot.progress.total)}` },
-              { label: text.failedFiles, value: NUM.format(snapshot.progress.failed) },
+              { label: text.convertedCount, value: NUM.format(result.artifacts.converted_count) },
+              { label: text.outputFiles, value: NUM.format(result.artifacts.output_files.length) },
             ]}
           />
-          <ToolProgress percent={percent} />
-        </>
-      ) : null}
-
-      {stage === "result" && artifacts ? (
-        <>
-          <ToolStats
-            items={[
-              { label: text.convertedCount, value: NUM.format(artifacts.converted_count) },
-              { label: text.failedFiles, value: NUM.format(artifacts.failed_count) },
-              { label: text.outputFiles, value: NUM.format(artifacts.output_files.length) },
-            ]}
-          />
-          {showReport && report ? (
+          {showReport && result.report ? (
             <div className={toolStyles.tableWrap}>
               <table className={toolStyles.table}>
                 <thead>
@@ -414,7 +284,7 @@ export function EpubConvertPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {report.results.map((row) => (
+                  {result.report.results.map((row) => (
                     <tr key={row.action_id}>
                       <td>
                         <CompactPath value={row.source_path} displayMode="filename" copyLabel={messages.common.copyPath} />
@@ -432,8 +302,9 @@ export function EpubConvertPage() {
               </table>
             </div>
           ) : (
-            <OutputFiles files={artifacts.output_files} />
+            <OutputFiles files={result.artifacts.output_files} />
           )}
+          <ToolFailures title={text.failedFiles} failures={result.failures} />
         </>
       ) : null}
     </ToolLayout>
